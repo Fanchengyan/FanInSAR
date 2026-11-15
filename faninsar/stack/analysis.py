@@ -76,11 +76,12 @@ def _resolve_device(stack: Stack, device: str | None) -> str:
 
 def _scene_pair_store(stack: Stack, date_id: str) -> CoregisteredSceneStore:
     """Open one qualified single-unit radar-domain scene generation."""
-    store = stack.scenes.get(date_id)
-    if store is None:
+    view = stack.scenes.get(date_id)
+    if view is None:
         reject_invalid_state(
             f"Stack scene product missing for {date_id}; run coregister_scenes first"
         )
+    store = view.store
     if store.domain != "radar":
         reject_invalid_state(
             "ionosphere estimation requires radar-domain scene generations"

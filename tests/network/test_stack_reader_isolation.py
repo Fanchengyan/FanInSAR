@@ -18,6 +18,7 @@ import pytest
 
 from faninsar.io.storage import ifg_store
 from faninsar.io.storage.ifg_store import InterferogramArtifactStore, write_ifg_artifact
+from faninsar.io.storage.product import open_product
 from faninsar.missions.s1 import S1Stack
 from faninsar.network.readers.stack import StackInterferogramCollection
 from faninsar.processing.errors import InvalidProcessingStateError
@@ -134,7 +135,11 @@ def test_pair_queries_ignore_missing_other_pair_product(tmp_path: Path) -> None:
         coherence,
     )
     complex_path = collection.path(TARGET, "complex")
-    assert complex_path == collection.root / TARGET / "complex.zarr"
+    assert complex_path == open_product(collection.root / TARGET).asset_path("complex")
+    assert (
+        complex_path
+        == collection.root / TARGET / "complex_20240101-20240113_radar.zarr"
+    )
     assert complex_path.is_dir()
     assets = collection.item(TARGET)["assets"]
     assert {"complex", "coherence"}.issubset(assets)

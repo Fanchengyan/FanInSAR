@@ -1,8 +1,6 @@
-"""StackSceneCollection session-binding tests (PROPOSAL-0063)."""
+"""StackSceneCollection read-view, metadata, and display tests."""
 
 from __future__ import annotations
-
-from tests.support.local_stack import LocalStack
 
 from typing import TYPE_CHECKING
 
@@ -10,15 +8,22 @@ import numpy as np
 import pytest
 
 from faninsar.io.storage.scene_store import CoregisteredSceneStore, SceneLayers
-from faninsar.missions.s1 import S1Stack
 from faninsar.network.readers.stack import StackSceneCollection
+from faninsar.processing.errors import InvalidProcessingStateError
+from tests.support.local_stack import LocalStack
 
 if TYPE_CHECKING:
     from pathlib import Path
 
 
-def _stack_with_scenes(tmp_path: Path) -> S1Stack:
-    """Build a two-date S1 Stack with committed scene products."""
+class _MissionLocalStack(LocalStack):
+    """Fixture Stack that explicitly declares its Sentinel-1 scene vocabulary."""
+
+    _sensor_registry_key = "sentinel1"
+
+
+def _stack_with_scenes(tmp_path: Path, *, mission: bool = True) -> LocalStack:
+    """Build a two-date Stack with committed scene products."""
     from faninsar import Pairs
 
     dates = ("20240101", "20240113", "20240125")
@@ -27,7 +32,8 @@ def _stack_with_scenes(tmp_path: Path) -> S1Stack:
         path = tmp_path / f"S1A_IW_SLC__1SDV_{date_id}T000000.SAFE"
         path.mkdir()
         paths.append(path)
-    stack = LocalStack.from_paths(
+    stack_cls = _MissionLocalStack if mission else LocalStack
+    stack = stack_cls.from_paths(
         paths,
         work_dir=tmp_path / "out",
         pairs=Pairs.from_names(["20240101_20240113", "20240113_20240125"]),
@@ -78,16 +84,16 @@ def _stack_with_scenes(tmp_path: Path) -> S1Stack:
     return stack
 
 
-def test_scenes_returns_collection_and_binds_session(tmp_path: Path) -> None:
-    """Scenes returns the collection with session-bound layer views."""
+def test_scenes_returns_collection_and_scalar_read_view(tmp_path: Path) -> None:
+    """Scenes returns the collection; a date returns a bound read view."""
     stack = _stack_with_scenes(tmp_path)
     scenes = stack.scenes
     assert isinstance(scenes, StackSceneCollection)
-    store = scenes["20240113"]
-    assert isinstance(store, CoregisteredSceneStore)
-    layers = store.layers
-    assert layers._session is stack
-    assert layers.slc._session is stack
+    view = scenes["20240113"]
+    assert isinstance(view, SceneLayers)
+    assert isinstance(view.store, CoregisteredSceneStore)
+    assert view._session is stack
+    assert view.slc._session is stack
 
 
 def test_scenes_getitem_acquisition_index(tmp_path: Path) -> None:
@@ -101,6 +107,7 @@ def test_scenes_getitem_acquisition_index(tmp_path: Path) -> None:
     out = stack.scenes[index]
     assert set(out) == {"20240101", "20240113"}
     for view in out.values():
+        assert isinstance(view, SceneLayers)
         assert view._session is stack
 
 
@@ -140,13 +147,11 @@ def test_scenes_sel_scalar_agrees_with_subscript(tmp_path: Path) -> None:
     selected = scenes.sel(dates="20240113")
     subscripted = scenes["20240113"]
 
-    assert isinstance(selected, CoregisteredSceneStore)
+    assert isinstance(selected, SceneLayers)
     assert type(selected) is type(subscripted)
-    assert selected.date_id == subscripted.date_id
-    assert selected.write_id == subscripted.write_id
-    # The read view is reachable identically from either.
-    assert selected.layers._session is stack
-    assert selected.layers.slc.extent == subscripted.layers.slc.extent
+    assert selected.store.date_id == subscripted.store.date_id
+    assert selected.store.write_id == subscripted.store.write_id
+    assert selected.slc.extent == subscripted.slc.extent
 
 
 def test_scenes_sel_rejects_invalid_args(tmp_path: Path) -> None:
@@ -166,18 +171,34 @@ def test_scenes_sel_rejects_invalid_args(tmp_path: Path) -> None:
         scenes.sel(dates=123)
 
 
-def test_scenes_getitem_date_list(tmp_path: Path) -> None:
-    """A list of date strings returns stores keyed on dates."""
+def test_scenes_mapping_retrieval_exits_return_read_views(tmp_path: Path) -> None:
+    """values/items/get/list-subscript keep the same view vocabulary."""
     stack = _stack_with_scenes(tmp_path)
-    stores = stack.scenes[["2024-01-13", "2024-01-25"]]
+    scenes = stack.scenes
+
+    stores = scenes[["2024-01-13", "2024-01-25"]]
     assert set(stores) == {"20240113", "20240125"}
-    for store in stores.values():
-        assert isinstance(store, CoregisteredSceneStore)
-        assert store.layers._session is stack
+    for view in stores.values():
+        assert isinstance(view, SceneLayers)
+
+    for view in scenes.values():
+        assert isinstance(view, SceneLayers)
+    for date, view in scenes.items():
+        assert date in scenes.dates
+        assert isinstance(view, SceneLayers)
+
+    got = scenes.get("20240113")
+    assert isinstance(got, SceneLayers)
+    assert got.store.date_id == "20240113"
+    assert scenes.get("20250101") is None
+    assert scenes.sel(dates="20240113").store is not None
+
+    assert isinstance(scenes.reference, str)
+    assert scenes.reference == stack.reference
 
 
 def test_scenes_getitem_acquisition_record(tmp_path: Path) -> None:
-    """A record-shaped Acquisition returns the bound scene store."""
+    """A record-shaped Acquisition returns the bound read view."""
     import pandas as pd
 
     from faninsar.core.acquisition import Acquisition
@@ -192,14 +213,14 @@ def test_scenes_getitem_acquisition_record(tmp_path: Path) -> None:
         polarization="VV",
     )
     record = Acquisition(key, pd.Timestamp("2024-01-13"))
-    store = stack.scenes[record]
-    assert isinstance(store, CoregisteredSceneStore)
-    assert store.date_id == "20240113"
-    assert store.layers._session is stack
+    view = stack.scenes[record]
+    assert isinstance(view, SceneLayers)
+    assert view.store.date_id == "20240113"
+    assert view._session is stack
 
 
-def test_scenes_repr_shows_table(tmp_path: Path) -> None:
-    """Repr shows a Pairs-like table of committed scenes."""
+def test_scenes_repr_and_html_describe_the_date_axis(tmp_path: Path) -> None:
+    """Repr shows a Pairs-like table; HTML describes real dates, not a cube."""
     stack = _stack_with_scenes(tmp_path)
     text = repr(stack.scenes)
     assert "StackSceneCollection(3 scenes" in text
@@ -208,15 +229,141 @@ def test_scenes_repr_shows_table(tmp_path: Path) -> None:
     assert "reference" in text
     assert str(stack.scenes) == ("StackSceneCollection(3 scenes, reference='20240101')")
 
+    html = stack.scenes._repr_html_()
+    for section in (
+        "Dimensions",
+        "Coordinates",
+        "Raster layers",
+        "Indexes",
+        "Attributes",
+    ):
+        assert section in html
+    assert "20240113" in html
+
+
+def test_scene_view_exposes_xarray_style_metadata(tmp_path: Path) -> None:
+    """dims/sizes/coords/indexes/attrs are genuine and detached."""
+    import pandas as pd
+
+    stack = _stack_with_scenes(tmp_path)
+    view = stack.scenes["20240113"]
+
+    assert dict(view.dims) == {"unit": 2, "y": 8, "x": 16}
+    assert dict(view.sizes) == dict(view.dims)
+    with pytest.raises(TypeError):
+        view.dims["unit"] = 99  # type: ignore[index]
+
+    assert tuple(view.coords["unit"].values) == ("f0_IW1_b0", "f0_IW2_b0")
+    assert view.coords["date"].values.item() == "20240113"
+    assert tuple(view.coords["swath"].values) == ("IW1", "IW2")
+    unit_index = view.indexes["unit"]
+    assert isinstance(unit_index, pd.Index)
+    assert list(unit_index) == ["f0_IW1_b0", "f0_IW2_b0"]
+    assert "swath" not in view.indexes
+
+    attrs = view.attrs
+    assert attrs["mission"] == "sentinel1"
+    assert attrs["domain"] == "radar"
+    assert attrs["date"] == "20240113"
+    assert attrs["reference"] == "20240101"
+    assert attrs["common_grid_shape"] == (8, 16)
+    assert attrs["source_write_id"] == view.store.write_id
+    assert attrs["aliases"] == ("bursts", "swaths")
+    attrs["date"] = "changed"
+    assert view.attrs["date"] == "20240113"
+
+
+def test_scene_layers_list_is_a_flat_name_list(tmp_path: Path) -> None:
+    """Layer discovery is a list of names, never a navigation hop."""
+    stack = _stack_with_scenes(tmp_path)
+    view = stack.scenes["20240113"]
+
+    assert isinstance(view.layers, list)
+    assert view.layers == ["amplitude", "intensity", "phase", "slc"]
+
+
+def test_scene_reference_lists_only_committed_geometry(tmp_path: Path) -> None:
+    """Uncommitted geometry is not advertised as available data."""
+    stack = _stack_with_scenes(tmp_path)
+    reference = stack.scenes[stack.reference]
+    assert "latitude" not in reference.layers
+    assert "los_east" not in reference.layers
+    html = reference._repr_html_()
+    assert "Dimensions without coordinates: y, x" in html
+
+
+def test_scene_view_selection_uses_unit_and_mission_aliases(tmp_path: Path) -> None:
+    """unit= is canonical; bursts= aliases units; swaths= intersects."""
+    stack = _stack_with_scenes(tmp_path)
+    view = stack.scenes["20240113"]
+
+    canonical = view.sel(unit="f0_IW1_b0")
+    assert canonical.unit_tags == ("f0_IW1_b0",)
+    aliased = view.sel(bursts=("f0_IW2_b0",))
+    assert aliased.unit_tags == ("f0_IW2_b0",)
+    burst_chars = view.sel(unit="f0_IW1_b0")
+    assert burst_chars.unit_tags == ("f0_IW1_b0",)
+
+    swath = view.sel(swaths=("IW1",))
+    assert swath.unit_tags == ("f0_IW1_b0",)
+    intersection = view.sel(units=("f0_IW1_b0", "f0_IW2_b0"), swaths=("IW2",))
+    assert intersection.unit_tags == ("f0_IW2_b0",)
+
+    with pytest.raises(InvalidProcessingStateError, match="unknown scene selector"):
+        view.sel(tiles=("x",))
+    with pytest.raises(InvalidProcessingStateError, match="cannot be combined"):
+        view.sel(units=("f0_IW1_b0",), bursts=("f0_IW2_b0",))
+    with pytest.raises(InvalidProcessingStateError, match="not in this view"):
+        view.sel(unit=("nope",))
+    with pytest.raises(
+        InvalidProcessingStateError, match="requires at least one selector"
+    ):
+        view.sel()
+
+
+def test_unknown_mission_stays_neutral(tmp_path: Path) -> None:
+    """S1-looking tags are not inferred as a mission vocabulary."""
+    stack = _stack_with_scenes(tmp_path, mission=False)
+    view = stack.scenes["20240113"]
+    assert view.mission is None
+    assert view.unit_kind == "unit"
+    assert view.attrs["aliases"] == ()
+    assert view.swaths == ()
+    with pytest.raises(InvalidProcessingStateError, match="unknown scene selector"):
+        view.sel(bursts=("f0_IW1_b0",))
+    narrowed = view.sel(units=("f0_IW1_b0",))
+    assert narrowed.unit_tags == ("f0_IW1_b0",)
+
+
+def test_scene_metadata_display_does_not_read_or_materialize(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """repr/HTML never read a raster or materialize Reference geometry."""
+    stack = _stack_with_scenes(tmp_path)
+    view = stack.scenes[stack.reference]
+
+    def explode(*_args: object, **_kwargs: object) -> None:
+        msg = "metadata display must not read samples"
+        raise AssertionError(msg)
+
+    monkeypatch.setattr(CoregisteredSceneStore, "read", explode)
+    monkeypatch.setattr(CoregisteredSceneStore, "read_valid_mask", explode)
+    before = sorted(path.name for path in view.store.root.iterdir())
+    text = repr(view)
+    assert "Raster layers" in view._repr_html_()
+    after = sorted(path.name for path in view.store.root.iterdir())
+    assert "SceneLayers" in text
+    assert "latitude" not in view.layers
+    assert before == after
+
 
 def test_scenes_getitem_str_binds_geocode(tmp_path: Path) -> None:
-    """A str date returns the store bound to the geocode session."""
+    """A str date returns a view bound to the geocode session."""
     stack = _stack_with_scenes(tmp_path)
-    store = stack.scenes["20240113"]
-    # The bound store's layers reach geocode through the injected session.
-    assert store.layers.slc._session is stack
-    assert store.layers.slc.extent == (8, 16)  # union bbox of both bursts
-    assert store.layers.slc.values.shape == (8, 16)
+    view = stack.scenes["20240113"]
+    assert view.slc._session is stack
+    assert view.slc.extent == (8, 16)  # union bbox of both bursts
+    assert view.slc.values.shape == (8, 16)
 
 
 def test_unbound_store_layers_geocode_raises(tmp_path: Path) -> None:
@@ -225,14 +372,16 @@ def test_unbound_store_layers_geocode_raises(tmp_path: Path) -> None:
     store = CoregisteredSceneStore.open(stack.config.work_dir / "coreg" / "20240113")
     layer = store.layers.slc
     assert layer._session is None
-    with pytest.raises(Exception, match="not bound to a Stack session"):
+    with pytest.raises(
+        InvalidProcessingStateError, match="not bound to a Stack session"
+    ):
         layer.geocode()
 
 
 def test_scene_layer_extent_and_origin(tmp_path: Path) -> None:
     """sel(bursts=) narrows the layer extent to the union bbox."""
     stack = _stack_with_scenes(tmp_path)
-    sel = stack.scenes["20240113"].layers.sel(bursts=("f0_IW1_b0",))
+    sel = stack.scenes["20240113"].sel(bursts=("f0_IW1_b0",))
     assert sel.slc.extent == (8, 8)
     assert sel.slc.origin == (0, 0)
     assert sel.slc.values.shape == (8, 8)
@@ -243,54 +392,53 @@ def test_store_owns_complete_inventory_and_view_owns_selection(
 ) -> None:
     """A product names the whole acquisition; only the view can narrow."""
     stack = _stack_with_scenes(tmp_path)
-    store = stack.scenes["20240113"]
+    view = stack.scenes["20240113"]
+    store = view.store
     everything = tuple(unit.tag for unit in store.units)
 
-    # The product is the complete committed inventory.
     assert everything
     assert type(store.units[0]).__name__ == "SceneUnit"
-
-    # Selection lives on the view, and the view never leaves the product.
-    assert store.layers.unit_tags == everything
-    narrowed = store.layers.sel(units=(everything[0],))
+    assert view.unit_tags == everything
+    narrowed = view.sel(units=(everything[0],))
     assert narrowed.unit_tags == (everything[0],)
-    assert store.layers.unit_tags == everything, "narrowing must not touch the product"
+    assert view.unit_tags == everything, "narrowing must not touch the product"
     assert tuple(unit.tag for unit in store.units) == everything
     assert narrowed.store is store
 
-    # A product cannot manufacture a reduced copy of itself.
     assert not hasattr(store, "select_units")
     assert not hasattr(store, "sel")
 
-    # Identity is read from the product, through the view's one pointer.
     assert narrowed.store.write_id == store.write_id
     assert narrowed.store.date_id == store.date_id
 
 
-def test_store_and_view_share_only_the_read_seam(tmp_path: Path) -> None:
-    """The two types must not drift back into mirroring each other.
+def test_store_and_view_keep_their_own_responsibilities(tmp_path: Path) -> None:
+    """The view is an immutable selection over one complete committed store."""
+    from faninsar.io.storage.scene_store import CoregisteredSceneStore, SceneLayers
 
-    Only the windowed read helpers and the export shortcuts are shared. A view
-    reads through the same seam as the product it came from, and export is
-    deliberately offered on both because a caller holding either object should
-    be able to write a COG. Everything else belongs to exactly one of them, so
-    adding a new mirrored member breaks this.
-    """
-    from faninsar.io.storage.scene_store import (
-        CoregisteredSceneStore,
-        SceneLayers,
-    )
+    stack = _stack_with_scenes(tmp_path)
+    view = stack.scenes["20240113"]
+    store = view.store
 
-    def public_names(cls: type) -> set[str]:
-        return {name for name in dir(cls) if not name.startswith("_")}
+    assert isinstance(store, CoregisteredSceneStore)
+    assert isinstance(view, SceneLayers)
+    assert view.root == store.root
+    assert view.date_id == store.date_id
+    assert view.domain == store.domain
+    assert view.crs == store.crs
+    assert view.store is store
+    assert not hasattr(store, "select_units")
+    assert not hasattr(store, "sel")
+    assert not hasattr(store, "export_cog")
+    assert not hasattr(view, "export_cog")
 
-    shared = public_names(CoregisteredSceneStore) & public_names(SceneLayers)
-    assert shared == {
-        "export_cog",
-        "mosaic_slc",
-        "read",
-        "read_phase_screen",
-        "read_valid_mask",
-        "to_cog",
-        "unit_map",
-    }
+    narrowed = view.sel(unit="f0_IW1_b0")
+    assert narrowed.unit_tags == ("f0_IW1_b0",)
+    assert view.unit_tags == ("f0_IW1_b0", "f0_IW2_b0")
+    assert tuple(unit.tag for unit in store.units) == view.unit_tags
+    assert narrow_dims(narrowed) != narrow_dims(view)
+
+
+def narrow_dims(view: SceneLayers) -> tuple[int, int]:
+    """Return the selected view's y/x frame sizes."""
+    return (view.sizes["y"], view.sizes["x"])

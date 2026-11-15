@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import warnings
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
@@ -16,15 +17,15 @@ from faninsar.processing.errors import reject_invalid_state
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
-    from pathlib import Path
 
+    from faninsar.io.cog import CogExportReport
     from faninsar.processing.geocoding.geo_resample import GeocodeKind
     from faninsar.processing.geocoding.geocoder import GeocodedRaster
     from faninsar.processing.geocoding.product import GeocodeSession
     from faninsar.processing.geometry.grids import GridSpec
     from faninsar.processing.mosaicking import MergeLayoutWindow
 
-__all__ = ["InterferogramLayers", "MergedBurstLayers", "ProductLayer"]
+__all__ = ["InterferogramLayers", "ProductLayer"]
 
 #: Half-open raster window ``(r0, r1, c0, c1)`` in row/column coordinates.
 Window = tuple[int, int, int, int]
@@ -36,6 +37,75 @@ logger = setup_logger(__name__)
 #: :mod:`faninsar.io.storage.ifg_store`, whose ``InterferogramArtifactStore.
 #: read_layer`` computes them; no virtual payload is ever written.
 _VIRTUAL_IFG_LAYERS = ("wrapped_phase", "amplitude")
+
+#: Public IFG-family layer names accepted by ``to_cog``. Optional layers that
+#: are not committed fail per target rather than making the name unknown.
+_IFG_EXPORTABLE_LAYERS = (
+    "amplitude",
+    "complex",
+    "wrapped_phase",
+    "coherence",
+    "unwrapped_phase",
+    "connected_components",
+    "complex_ion",
+    "wrapped_ion",
+    "amplitude_ion",
+    "unwrapped_ion",
+    "connected_components_ion",
+)
+
+
+def _ifg_export_request(
+    product: Product,
+    *,
+    name: str,
+    looks: Looks,
+) -> Any:
+    """Return the COG destination label for one IFG-family layer."""
+    from faninsar.io.cog import ExportRequest
+    from faninsar.io.naming import date_token
+
+    properties = dict(product.properties or {})
+    pair = properties.get("faninsar:pair")
+    if isinstance(pair, (list, tuple)) and len(pair) == 2:
+        token = date_token(pair=(str(pair[0]), str(pair[1])))
+    else:
+        raw_date = properties.get("faninsar:date")
+        token = date_token(date=str(raw_date))
+    domain = properties.get("faninsar:domain")
+    if domain not in {"radar", "geo"}:
+        domain = "radar"
+    unit = None
+    if properties.get("faninsar:representation") == "burst":
+        raw_unit = properties.get("faninsar:burst_id")
+        if isinstance(raw_unit, str) and raw_unit:
+            unit = raw_unit
+    return ExportRequest(
+        label=name,
+        asset_key=name,
+        domain=domain,
+        looks=(looks.range, looks.azimuth),
+        date_token=token,
+        unit=unit,
+        default_root=str(product.path),
+    )
+
+
+def _ifg_export_grid(layer: ProductLayer) -> object | None:
+    """Return a layer's destination grid, or ``None`` for a radar product."""
+    if layer.crs is None:
+        return None
+    return layer._export_grid(layer.shape)
+
+
+def _pair_label(product: Product) -> str:
+    """Return the canonical underscore pair id or date label for a product."""
+    properties = dict(product.properties or {})
+    pair = properties.get("faninsar:pair")
+    if isinstance(pair, (list, tuple)) and len(pair) == 2:
+        return f"{pair[0]}_{pair[1]}"
+    return str(properties.get("faninsar:date", product.path.name))
+
 
 #: Scene layer names served through the SCENE_KIND read branch — the persisted
 #: per-unit ``slc`` zarr payloads plus the three read-time derivations and the
@@ -646,9 +716,9 @@ class ProductLayer:
         self,
         path: str | Path | None = None,
         *,
-        mask: bool = True,
+        mask: np.ndarray | None = None,
         overwrite: bool = False,
-    ) -> Path:
+    ) -> CogExportReport:
         """Export this layer as one Cloud Optimized GeoTIFF.
 
         Format conversion only: the samples, the grid, and the coordinate
@@ -658,100 +728,56 @@ class ProductLayer:
         Parameters
         ----------
         path : str or pathlib.Path, optional
-            Destination. A ``.tif``/``.tiff`` path names the file; anything
-            else is a directory. ``None`` writes to ``<product>/cog/``.
-        mask : bool, optional
-            Embed the committed support plane as the file's internal mask, so
-            a supported ``0``/``0j`` sample stays valid and an unsupported
-            finite sample stays masked. ``False`` writes no mask.
+            An exact ``.tif``/``.tiff`` file, an export root directory, or
+            ``None`` for the owning product root beside its Zarr payloads. A
+            directory receives ``<root>/<date-or-pair>/<generated>.cog.tif``.
+        mask : numpy.ndarray, optional
+            Additional 2-D boolean exclusion intersected with the committed
+            support. ``None`` embeds the authoritative persisted support, with
+            finiteness used only when the product has no plane.
         overwrite : bool, optional
-            Replace an existing destination written by a different export
-            request.
+            Replace an existing destination unconditionally.
 
         Returns
         -------
-        pathlib.Path
-            The written or reused file.
+        faninsar.io.cog.CogExportReport
+            One-item report with ``written``, ``skipped``, or ``failed``.
 
         Raises
         ------
         InvalidProcessingStateError
             If the owning product was replaced.
-        RuntimeError
-            If the export failed; the message carries the reason.
+        TypeError, ValueError
+            If the mask or destination is not valid.
 
         """
-        item = self.export_cog(path=path, mask=mask, overwrite=overwrite)
-        if item.status == "failed" or item.path is None:
-            message = f"COG export of layer {self.name!r} failed: {item.reason}"
-            raise RuntimeError(message)
-        return item.path
-
-    def export_cog(
-        self,
-        path: str | Path | None = None,
-        *,
-        mask: bool = True,
-        overwrite: bool = False,
-    ) -> Any:
-        """Export this layer and return the full receipt.
-
-        Unlike :meth:`to_cog` this reports whether the file was written or
-        reused, which a batch needs in order to describe what it did.
-
-        Parameters
-        ----------
-        path : str or pathlib.Path, optional
-            Destination, as in :meth:`to_cog`.
-        mask : bool, optional
-            Embed the committed support plane.
-        overwrite : bool, optional
-            Replace a destination written by a different export request.
-
-        Returns
-        -------
-        faninsar.io.cog.CogExportItem
-            Outcome, path, and identity of this one export.
-
-        """
-        from faninsar.io.cog import export_cog, request_from_product
+        from faninsar.io.cog import (
+            CogExportReport,
+            export_layer,
+            request_from_product,
+            resolve_export_target,
+            validate_mask_parameter,
+        )
 
         self.validate_source()
-        contributing: list[tuple[str, str]] = [
-            (f"upstream_{index}", upstream.write_id)
-            for index, upstream in enumerate(self._upstream)
-        ]
-        if self._layout_product is not None:
-            contributing.append(("layout", self._layout_product.write_id))
-        for index, burst in enumerate(self._burst_products):
-            contributing.append((f"burst_{index}", burst.write_id))
-        selection: list[tuple[str, str]] = []
-        if self._scene_selection is not None:
-            selection.extend(("unit", unit) for unit in sorted(self._scene_selection))
-        selection.append(("merge_on_read", "true" if self._merge_on_read else "false"))
-        selection.append(("name", self.name))
-
+        validate_mask_parameter(mask, self.shape)
         request = request_from_product(
             product=self._product,
             asset_key=self.name,
-            composition="merge-on-read" if self._merge_on_read else "identity",
-            selection=selection,
-            contributing=contributing,
-            origin=self.origin,
             looks=(self.multilook.range, self.multilook.azimuth),
         )
-
-        values = self.read()
-        support = self.valid_mask
-        grid = self._export_grid(values.shape) if self.crs is not None else None
-        return export_cog(
+        root, target = resolve_export_target(request, path)
+        grid = self._export_grid(self.shape) if self.crs is not None else None
+        item = export_layer(
+            self,
             request,
-            values,
-            path=path,
+            root=root,
+            target=target,
+            mask=mask,
             grid=grid,
-            mask=(support if mask and support is not None else mask),
             overwrite=overwrite,
         )
+        return CogExportReport(requested=(item.target,), items=(item,), root=root)
 
     def _export_grid(self, shape: tuple[int, int]) -> Any:
         """Return the destination grid of this view, cropped to its own frame."""
@@ -1987,87 +2013,6 @@ class ProductLayer:
 
 
 @dataclass(frozen=True, slots=True)
-class MergedBurstLayers:
-    """Lazy merged burst view of one scene or pair. Not a persisted product.
-
-    Collection ``merge_bursts()`` returns per-date or per-pair views of this
-    type's layer handles. Reads apply
-    :func:`faninsar.processing.mosaicking.merge_bursts` to bounded burst
-    windows and do not rewrite source products.
-    """
-
-    _product: Product = field(repr=False)
-    full_radar_shape: tuple[int, int]
-    multilook: Looks | tuple[int, int] = field(default_factory=lambda: Looks(1, 1))
-    origin: tuple[int, int] = (0, 0)
-    crs: str | None = None
-    extent: tuple[int, int] | None = None
-    _scene_selection: frozenset[str] | None = field(default=None, repr=False)
-    _upstream: tuple[Product, ...] = field(default=(), repr=False)
-    _session: GeocodeSession | None = field(default=None, repr=False, compare=False)
-    _merge_layout: MergeLayoutWindow | None = field(
-        default=None, repr=False, compare=False
-    )
-    _layout_product: Product | None = field(default=None, repr=False, compare=False)
-    _burst_products: tuple[Product, ...] = field(default=(), repr=False, compare=False)
-
-    def __post_init__(self) -> None:
-        """Normalize the look factors to range-first :class:`Looks`."""
-        object.__setattr__(self, "multilook", coerce_looks(self.multilook))
-
-    def _layer(self, name: str, asset_kind: AssetKind) -> ProductLayer:
-        """Return one merged lazy layer bound to this view."""
-        return ProductLayer(
-            self._product,
-            name,
-            asset_kind,
-            self.full_radar_shape,
-            self.multilook,
-            origin=self.origin,
-            crs=self.crs,
-            extent=self.extent,
-            _scene_selection=self._scene_selection,
-            _upstream=self._upstream,
-            _session=self._session,
-            _merge_on_read=True,
-            _merge_layout=self._merge_layout,
-            _layout_product=self._layout_product,
-            _burst_products=self._burst_products,
-        )
-
-    @property
-    def slc(self) -> ProductLayer:
-        """Return the merged complex SLC layer."""
-        return self._layer("slc", AssetKind.SLC)
-
-    @property
-    def amplitude(self) -> ProductLayer:
-        """Return merged amplitude."""
-        return self._layer("amplitude", AssetKind.AMPLITUDE)
-
-    @property
-    def intensity(self) -> ProductLayer:
-        """Return merged intensity."""
-        return self._layer("intensity", AssetKind.AMPLITUDE)
-
-    @property
-    def phase(self) -> ProductLayer:
-        """Return merged wrapped phase."""
-        name = "phase" if self._product.kind == "scene" else "wrapped_phase"
-        return self._layer(name, AssetKind.WRAPPED_PHASE)
-
-    @property
-    def complex(self) -> ProductLayer:
-        """Return the merged complex interferogram layer."""
-        return self._layer("complex", AssetKind.COMPLEX_INTERFEROGRAM)
-
-    @property
-    def wrapped_phase(self) -> ProductLayer:
-        """Return merged wrapped phase of an IFG view."""
-        return self._layer("wrapped_phase", AssetKind.WRAPPED_PHASE)
-
-
-@dataclass(frozen=True, slots=True)
 class InterferogramLayers:
     """Flat per-Pair IFG view of lazy rasters and its bound unwrap product.
 
@@ -2293,6 +2238,157 @@ class InterferogramLayers:
         """Return component labels of the ion-corrected unwrap product."""
         return self._unwrap_layer(
             "connected_components", AssetKind.LABEL, source="complex_ion"
+        )
+
+    def to_cog(
+        self,
+        path: str | Path | None = None,
+        *,
+        layers: str | tuple[str, ...] | list[str] = "complex",
+        mask: np.ndarray | None = None,
+        overwrite: bool = False,
+    ) -> CogExportReport:
+        """Export selected layers of this Pair as Cloud Optimized GeoTIFFs.
+
+        One file per requested layer. Existing regular-file targets are skipped
+        before any raster or support plane is read; optional layers that are
+        not committed fail per target.
+
+        Parameters
+        ----------
+        path : str or pathlib.Path, optional
+            Exact ``.tif``/``.tiff`` for one layer, an export root directory,
+            or ``None`` for the owning product root. A directory receives
+            ``<root>/<reference_secondary>/<generated>.cog.tif``.
+        layers : str or sequence of str, optional
+            Layer name(s), order-preserving and deduplicated.
+        mask : numpy.ndarray, optional
+            Additional boolean exclusion intersected with persisted support.
+        overwrite : bool, optional
+            Replace existing regular-file targets unconditionally.
+
+        Returns
+        -------
+        faninsar.io.cog.CogExportReport
+            One item per requested layer.
+
+        """
+        from faninsar.io.cog import (
+            CogExportItem,
+            _preflight_one,
+            export_layer,
+            finalize_report,
+            preflight_destinations,
+            validate_layer_names,
+            validate_mask_parameter,
+        )
+
+        requested = validate_layer_names(
+            layers,
+            available=tuple(self.layers),
+            constructible=_IFG_EXPORTABLE_LAYERS,
+        )
+        supplied = None if path is None else Path(path)
+        if (
+            supplied is not None
+            and supplied.suffix.lower() in {".tif", ".tiff"}
+            and len(requested) != 1
+        ):
+            message = (
+                "an exact .tif destination is only valid for one layer; "
+                f"use a directory for {list(requested)!r}"
+            )
+            raise ValueError(message)
+        planned = []
+        for name in requested:
+            request = _ifg_export_request(
+                self._product, name=name, looks=self.multilook
+            )
+            validate_mask_parameter(mask, self.full_radar_shape)
+            if supplied is None:
+                root = Path(request.default_root)
+                target = root / request.filename
+            elif supplied.suffix.lower() in {".tif", ".tiff"}:
+                root, target = supplied.parent, supplied
+            else:
+                root = supplied
+                target = supplied / request.group_id / request.filename
+            planned.append((name, request, root, target))
+
+        targets_by_root: dict[Path, list[Path]] = {}
+        for _name, _request, root, target in planned:
+            targets_by_root.setdefault(root, []).append(target)
+        for root, targets in targets_by_root.items():
+            preflight_destinations(root, targets)
+        for _name, _request, root, target in planned:
+            _preflight_one(root, target, self)
+        outcomes: dict[str, CogExportItem] = {}
+        resolved = []
+        pair_label = _pair_label(self._product)
+        for name, request, root, target in planned:
+            label = f"{pair_label}/{name}"
+            if (
+                target.exists()
+                and not overwrite
+                and target.is_file()
+                and not target.is_symlink()
+            ):
+                outcomes[label] = CogExportItem(
+                    target=label, path=target, status="skipped"
+                )
+                continue
+            try:
+                layer = getattr(self, name)
+            except Exception as error:
+                outcomes[label] = CogExportItem(
+                    target=label,
+                    path=None,
+                    status="failed",
+                    reason=str(error),
+                )
+                continue
+            validate_mask_parameter(mask, layer.shape)
+            resolved.append((name, request, root, target, layer))
+        for name, request, root, target, layer in resolved:
+            label = f"{pair_label}/{name}"
+            try:
+                grid = _ifg_export_grid(layer)
+            except Exception as error:
+                outcomes[label] = CogExportItem(
+                    target=label,
+                    path=None,
+                    status="failed",
+                    reason=str(error),
+                )
+                continue
+            item = export_layer(
+                layer,
+                request,
+                root=root,
+                target=target,
+                mask=mask,
+                grid=grid,
+                overwrite=overwrite,
+            )
+            outcomes[label] = CogExportItem(
+                target=label,
+                path=item.path,
+                status=item.status,
+                reason=item.reason,
+            )
+        report_root = (
+            None
+            if supplied is None
+            else (
+                supplied.parent
+                if supplied.suffix.lower() in {".tif", ".tiff"}
+                else supplied
+            )
+        )
+        return finalize_report(
+            tuple(f"{pair_label}/{name}" for name in requested),
+            outcomes,
+            report_root,
         )
 
     def __repr__(self) -> str:

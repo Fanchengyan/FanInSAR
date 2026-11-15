@@ -153,8 +153,8 @@ def _write_ifg(
 
     reference = stack.reference_scene
     assert reference is not None
-    secondary = stack.scenes.get("20240113")
-    if secondary is None:
+    secondary_view = stack.scenes.get("20240113")
+    if secondary_view is None:
         secondary = write_scene(
             stack.config.work_dir / "coreg" / "20240113",
             date_id="20240113",
@@ -171,6 +171,8 @@ def _write_ifg(
             ],
             inputs={"reference": reference.write_id},
         )
+    else:
+        secondary = secondary_view.store
     return write_ifg_artifact(
         stack.config.work_dir / "ifg" / "ml_1x1" / "20240101_20240113",
         pair=("20240101", "20240113"),
@@ -1478,29 +1480,36 @@ def test_geocoded_product_still_reads_the_legacy_two_file_layout(stack: Stack) -
 
 
 def test_layer_to_cog_exports_the_read_view_as_a_cog(stack: Stack, tmp_path: Path) -> None:
-    """A committed layer exports to one COG holding the values it reads."""
+    """A committed layer exports to one COG and reports its outcome."""
     import rasterio
 
     _write_ifg(stack)
     layer = stack.interferograms["20240101_20240113"].wrapped_phase
 
     out = tmp_path / "export"
-    written = layer.to_cog(path=out)
+    report = layer.to_cog(path=out)
 
-    assert written.parent == out
-    assert written.name.endswith(".cog.tif")
+    assert report.requested == ("wrapped_phase_20240101-20240113_radar",)
+    assert report.root == out
+    assert report.outcome == "complete"
+    assert len(report.paths) == 1
+    written = report.paths[0]
+    assert written.parent == out / "20240101_20240113"
+    assert written.name == "wrapped_phase_20240101-20240113_radar.cog.tif"
     # A radar-domain product writes an unreferenced COG, which is valid COG.
     with rasterio.open(written) as dataset:
         assert dataset.crs is None
         exported = dataset.read(1)
     np.testing.assert_allclose(exported, np.asarray(layer.read()), atol=1e-6)
 
-    # A repeated identical request is served from the same file.
+    # A repeated request skips the existing regular file on existence alone.
     again = layer.to_cog(path=out)
-    assert again == written
+    assert again.items[0].status == "skipped"
+    assert again.paths == report.paths
+    assert again.complete
 
-    # Changing the mask policy is a different request, not a silent overwrite.
-    with pytest.raises(RuntimeError, match="different export request"):
+    # A mask is an optional boolean exclusion, never a policy flag.
+    with pytest.raises(TypeError, match="mask must be None"):
         layer.to_cog(path=out, mask=False)
 
 
@@ -1509,7 +1518,9 @@ def test_collection_to_cog_reports_every_pair(stack: Stack, tmp_path: Path) -> N
     store = _write_ifg(stack)
     assert store.root.parent.name == "ml_1x1"
 
-    report = stack.interferograms.to_cog(("wrapped_phase",), path=tmp_path / "batch")
+    report = stack.interferograms.to_cog(
+        layers=("wrapped_phase",), path=tmp_path / "batch"
+    )
 
     assert report.requested == ("20240101_20240113/wrapped_phase",)
     assert report.outcome == "complete"
@@ -1520,11 +1531,11 @@ def test_collection_to_cog_reports_every_pair(stack: Stack, tmp_path: Path) -> N
     assert written.name == "wrapped_phase_20240101-20240113_radar.cog.tif"
 
 
-def test_collection_to_cog_requires_an_asset_name(stack: Stack) -> None:
+def test_collection_to_cog_requires_a_layer_name(stack: Stack) -> None:
     """An empty request is a caller error, not an empty success."""
     _write_ifg(stack)
-    with pytest.raises(ValueError, match="at least one asset name"):
-        stack.interferograms.to_cog(())
+    with pytest.raises(ValueError, match="at least one layer name"):
+        stack.interferograms.to_cog(layers=())
 
 
 def test_layer_to_cog_embeds_persisted_support_not_finiteness(
@@ -1563,7 +1574,8 @@ def test_layer_to_cog_embeds_persisted_support_not_finiteness(
         overwrite=True,
     )
 
-    written = stack.scenes["20240101"].layers.slc.to_cog(path=tmp_path / "support")
+    report = stack.scenes["20240101"].slc.to_cog(path=tmp_path / "support")
+    written = report.paths[0]
     with rasterio.open(written) as dataset:
         exported = dataset.read_masks(1).astype(bool)
     # The persisted plane wins over any finiteness inference.
@@ -1578,13 +1590,13 @@ def test_collection_to_cog_reports_reuse_on_a_second_run(
     _write_ifg(stack)
     out = tmp_path / "batch"
 
-    first = stack.interferograms.to_cog(("wrapped_phase",), path=out)
+    first = stack.interferograms.to_cog(layers=("wrapped_phase",), path=out)
     assert first.items[0].status == "written"
 
-    second = stack.interferograms.to_cog(("wrapped_phase",), path=out)
-    assert second.items[0].status == "reused"
-    assert second.reused == ("20240101_20240113/wrapped_phase",)
-    assert second.items[0].path == first.items[0].path
+    second = stack.interferograms.to_cog(layers=("wrapped_phase",), path=out)
+    assert second.items[0].status == "skipped"
+    assert second.paths == first.paths
+    assert second.complete
 
 
 def test_collection_to_cog_survives_an_unreadable_pair(
@@ -1598,7 +1610,9 @@ def test_collection_to_cog_survives_an_unreadable_pair(
     # product directory still exists.
     (store.root / "item.json").unlink()
 
-    report = stack.interferograms.to_cog(("wrapped_phase",), path=tmp_path / "batch")
+    report = stack.interferograms.to_cog(
+        layers=("wrapped_phase",), path=tmp_path / "batch"
+    )
     assert report.outcome == "failed"
     assert report.items[0].target == "20240101_20240113/wrapped_phase"
     assert report.items[0].status == "failed"
@@ -1606,10 +1620,15 @@ def test_collection_to_cog_survives_an_unreadable_pair(
 
 
 def test_scene_export_entry_points_agree(stack: Stack, tmp_path: Path) -> None:
-    """Store, layer view, and collection all export the same scene layer."""
+    """A scene date is one read view; subscript and scalar sel agree."""
     import rasterio
 
-    from faninsar.io.storage.scene_store import write_scene
+    from faninsar.io.storage.scene_store import (
+        CoregisteredSceneStore,
+        SceneLayers,
+        write_scene,
+    )
+    from faninsar.network.layers import ProductLayer
     from faninsar.processing.geometry.record import radar_geometry_record
 
     _write_ifg(stack)
@@ -1636,27 +1655,62 @@ def test_scene_export_entry_points_agree(stack: Stack, tmp_path: Path) -> None:
         overwrite=True,
     )
 
-    store = stack.scenes["20240101"]
-    # A scalar sel and a subscript are the same request: same type, same result.
-    assert isinstance(stack.scenes.sel(dates="20240101"), type(store))
-    from_store = store.to_cog(tmp_path / "a" / "scene.cog.tif", name="amplitude")
-    from_sel = stack.scenes.sel(dates="20240101").to_cog(
-        tmp_path / "b" / "scene.cog.tif", name="amplitude"
-    )
+    scene = stack.scenes["20240101"]
+    selected = stack.scenes.sel(dates="20240101")
+    assert isinstance(scene, SceneLayers)
+    assert isinstance(selected, SceneLayers)
+    assert scene.store.write_id == selected.store.write_id
+    assert isinstance(scene.store, CoregisteredSceneStore)
+    assert scene.store.write_id
+    # ``layers`` is the accessible-name list; the raster is a direct layer.
+    assert isinstance(scene.layers, list)
+    assert {"amplitude", "slc"} <= set(scene.layers)
+    assert isinstance(scene.slc, ProductLayer)
 
-    assert from_store.is_file()
-    assert from_sel.is_file()
-    with rasterio.open(from_store) as a, rasterio.open(from_sel) as b:
+    from_store = scene.to_cog(tmp_path / "a" / "scene.cog.tif", layers="amplitude")
+    from_sel = selected.to_cog(tmp_path / "b" / "scene.cog.tif", layers="amplitude")
+
+    assert from_store.paths == (tmp_path / "a" / "scene.cog.tif",)
+    assert from_sel.paths == (tmp_path / "b" / "scene.cog.tif",)
+    with (
+        rasterio.open(from_store.paths[0]) as a,
+        rasterio.open(from_sel.paths[0]) as b,
+    ):
         np.testing.assert_allclose(a.read(1), b.read(1))
         np.testing.assert_array_equal(a.read_masks(1), b.read_masks(1))
 
+    # The default destination sits beside the product payloads, not in cog/.
+    default = scene.slc.to_cog()
+    assert default.paths == (scene.store.root / "slc_20240101_radar.cog.tif",)
 
-def test_store_export_reports_reuse(stack: Stack, tmp_path: Path) -> None:
-    """The store entry point propagates the layer's reuse outcome."""
+
+def test_scene_export_skips_on_existence_and_export_cog_is_gone(
+    stack: Stack, tmp_path: Path
+) -> None:
+    """A repeat skips the bytes it finds; the removed export_cog alias stays gone."""
+    from faninsar.io.storage.scene_store import (
+        CoregisteredSceneStore,
+        SceneLayers,
+    )
+
     _write_ifg(stack)
-    store = stack.scenes[stack.reference]
+    scene = stack.scenes[stack.reference]
+    target = tmp_path / "s.cog.tif"
 
-    first = store.export_cog(tmp_path / "s.cog.tif", name="amplitude")
-    assert first.status == "written"
-    second = store.export_cog(tmp_path / "s.cog.tif", name="amplitude")
-    assert second.status == "reused"
+    first = scene.to_cog(target, layers="amplitude")
+    assert first.items[0].status == "written"
+
+    # overwrite=False skips on path existence alone, before any sample read.
+    target.write_bytes(b"not a raster")
+    second = scene.to_cog(target, layers="amplitude")
+    assert second.items[0].status == "skipped"
+    assert second.paths == (target,)
+    assert target.read_bytes() == b"not a raster"
+
+    # overwrite=True rewrites the same destination.
+    third = scene.to_cog(target, layers="amplitude", overwrite=True)
+    assert third.items[0].status == "written"
+    assert target.read_bytes() != b"not a raster"
+
+    assert not hasattr(CoregisteredSceneStore, "export_cog")
+    assert not hasattr(SceneLayers, "export_cog")

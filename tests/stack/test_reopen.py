@@ -304,10 +304,13 @@ def test_verify_detects_a_damaged_payload(tmp_path: Path) -> None:
     assert stack.verify() == []
 
     scene = stack.config.work_dir / "coreg" / "20240113"
-    array = zarr.open_array(store=str(scene / "f0_IW1_b0.slc.zarr"), mode="r+")
+    from faninsar.io.storage.scene_store import CoregisteredSceneStore
+
+    unit = CoregisteredSceneStore.open(scene).unit_map()["f0_IW1_b0"]
+    array = zarr.open_array(store=str(unit.payload_path), mode="r+")
     array[0, 0] = 9.0 + 9.0j
     assert stack.verify() == []
-    shutil.rmtree(scene / "f0_IW1_b0.slc.zarr")
+    shutil.rmtree(unit.payload_path)
     problems = stack.verify()
     assert problems == [f"{scene}: f0_IW1_b0"]
 
@@ -735,7 +738,10 @@ def test_verify_reports_a_foreign_item_and_keeps_scanning(
 
     # A real damaged product is still reported in the same scan.
     scene = stack.config.work_dir / "coreg" / "20240113"
-    shutil.rmtree(scene / "f0_IW1_b0.slc.zarr")
+    from faninsar.io.storage.scene_store import CoregisteredSceneStore
+
+    unit = CoregisteredSceneStore.open(scene).unit_map()["f0_IW1_b0"]
+    shutil.rmtree(unit.payload_path)
     problems = stack.verify()
     assert f"{scene}: f0_IW1_b0" in problems
     assert any(line.startswith(f"{foreign}: invalid-item") for line in problems)

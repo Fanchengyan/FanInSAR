@@ -22,6 +22,7 @@ from pathlib import Path
 
 import numpy as np
 
+from faninsar.io.naming import date_token, zarr_name
 from faninsar.io.storage._zarr_stac import (
     read_zarr_array,
     write_zarr_array,
@@ -179,17 +180,21 @@ def commit_scene_geometry(
     fields = _geometry_field_map(store)
 
     root = Path(store.root)
+    token = date_token(date=store.date_id)
+    hrefs = {
+        name: zarr_name(label=name, token=token, domain=store.domain)
+        for name in missing
+    }
     # Write the payloads first; item.json stays the commit signal, so a crash
     # before the rewrite leaves orphaned (unreferenced) zarr dirs, never a
     # product that names missing assets.
-    for name in missing:
-        write_zarr_array(root / f"{name}.zarr", fields[name])
+    for name, href in hrefs.items():
+        write_zarr_array(root / href, fields[name])
 
     item_path = root / ITEM_NAME
     item = json.loads(item_path.read_text(encoding="utf-8"))
     assets = dict(item.get("assets", {}))
-    for name in missing:
-        href = f"{name}.zarr"
+    for name, href in hrefs.items():
         assets[name] = {
             "href": href,
             "roles": ["data"],
@@ -222,7 +227,8 @@ def read_scene_geometry(store: CoregisteredSceneStore, name: str) -> np.ndarray:
         reject_invalid_state(f"unknown scene geometry layer {name!r}")
     if name not in _committed_assets(store):
         store = commit_scene_geometry(store)
-    return read_zarr_array(store.root / f"{name}.zarr")
+    product = open_product(store.root, kind=SCENE_KIND)
+    return read_zarr_array(product.asset_path(name))
 
 
 def los_unit_vector(store: CoregisteredSceneStore, name: str) -> np.ndarray:

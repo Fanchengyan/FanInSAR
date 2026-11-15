@@ -27,7 +27,7 @@ STATIC_FILES = (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Hashable, Mapping
+    from collections.abc import Callable, Hashable, Mapping, Sequence
 
     import numpy as np
     from xarray import DataArray, Dataset, Variable
@@ -160,6 +160,58 @@ def summarize_vars(variables: Mapping[Hashable, Variable]) -> str:
     return f"<ul class='xr-var-list'>{vars_li}</ul>"
 
 
+def summarize_raster_layers(layers: Sequence[Mapping[str, object]]) -> str:
+    """Return one HTML row per lazy raster layer.
+
+    Entries carry only names, declared shapes, and frame labels. Rendering a
+    layer entry never opens a raster or invokes an accessor that could
+    materialize geometry; every dynamic value is escaped because product labels
+    are data.
+
+    Parameters
+    ----------
+    layers : sequence of mapping
+        Each mapping has ``name``, ``shape``, ``frame``, and ``available``.
+
+    Returns
+    -------
+    str
+        HTML ``ul`` with one item per layer.
+
+    """
+    items: list[str] = []
+    for layer in layers:
+        name = escape(str(layer.get("name", "")))
+        shape = layer.get("shape")
+        if isinstance(shape, tuple) and len(shape) == 2:
+            shape_text = f"y: {int(shape[0])}, x: {int(shape[1])}"
+        else:
+            shape_text = escape(str(shape))
+        frame = escape(str(layer.get("frame", "")))
+        available = bool(layer.get("available", True))
+        state = "" if available else " (not committed)"
+        items.append(
+            "<li class='xr-var-item'>"
+            f"<div class='xr-var-name'><span>{name}</span></div>"
+            f"<div class='xr-var-dims'>({shape_text})</div>"
+            f"<div class='xr-var-dtype'>{frame}{state}</div>"
+            "</li>"
+        )
+    return f"<ul class='xr-var-list'>{''.join(items)}</ul>"
+
+
+def raster_layer_section(layers: Sequence[Mapping[str, object]]) -> str:
+    """Render the Raster layers section for a lazy scene view."""
+    entries = tuple(layers)
+    return collapsible_section(
+        "Raster layers",
+        details=summarize_raster_layers(entries),
+        n_items=len(entries),
+        enabled=bool(entries),
+        collapsed=False,
+    )
+
+
 def short_index_repr_html(index: Index) -> str:
     """Return a short repr of the index as HTML."""
     if hasattr(index, "_repr_html_"):
@@ -170,10 +222,11 @@ def short_index_repr_html(index: Index) -> str:
 
 def summarize_index(coord_names: Hashable, index: Index) -> str:
     """Return a summary of the index as HTML."""
-    name = "<br>".join([escape(str(n)) for n in coord_names])
+    names = (coord_names,) if isinstance(coord_names, str) else coord_names
+    name = "<br>".join([escape(str(n)) for n in names])
 
     index_id = f"index-{uuid.uuid4()}"
-    preview = escape(inline_index_repr(index))
+    preview = escape(inline_index_repr(index, 50))
     details = short_index_repr_html(index)
 
     data_icon = _icon("icon-database")

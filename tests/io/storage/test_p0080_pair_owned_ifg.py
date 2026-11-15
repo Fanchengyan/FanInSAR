@@ -232,9 +232,11 @@ def test_complex_ion_commits_before_unwrap_and_preserves_amplitude(
     assert product.path == ifg.root / "complex_ion"
     assert product.kind == "complex_ion"
     assert product.inputs == {"ifg": ifg.write_id, "ion": ion.write_id}
-    assert sorted(path.name for path in product.path.iterdir() if path.name != "item.json") == [
-        "complex.zarr",
-        "valid_mask.zarr",
+    assert sorted(
+        path.name for path in product.path.iterdir() if path.name != "item.json"
+    ) == [
+        "complex_ion_20240101-20240113_radar.zarr",
+        "valid_mask_ion_20240101-20240113_radar.zarr",
     ]
     stored = open_product(product.path, kind="complex_ion").read("complex")
     np.testing.assert_allclose(np.abs(stored), np.abs(original), atol=1e-6)

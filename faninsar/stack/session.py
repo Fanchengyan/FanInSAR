@@ -1766,7 +1766,7 @@ class Stack(NetworkContract, ABC):
     @property
     def coreg_paths(self) -> dict[str, Path]:
         """Return the scene product directory of every coregistered date."""
-        return {date_id: store.root for date_id, store in self.scenes.items()}
+        return {date_id: view.store.root for date_id, view in self.scenes.items()}
 
     @property
     def misreg(self) -> MisregRecord | None:
@@ -1837,7 +1837,8 @@ class Stack(NetworkContract, ABC):
             reference_id = None if reference_scene is None else reference_scene.write_id
         except InvalidProcessingStateError:
             reference_id = None
-        for date, store in sorted(self.scenes.items()):
+        for date, view in sorted(self.scenes.items()):
+            store = view.store
             scene_committed.append(date)
             if date != self.reference and store.inputs.get("reference") != reference_id:
                 scene_stale.append(date)
@@ -1859,8 +1860,8 @@ class Stack(NetworkContract, ABC):
         ifg_committed: list[str] = []
         ifg_stale: list[str] = []
         scene_write_ids: dict[str, str] = {}
-        for date, store in sorted(self.scenes.items()):
-            scene_write_ids[date] = store.write_id
+        for date, view in sorted(self.scenes.items()):
+            scene_write_ids[date] = view.store.write_id
         if ifg_root.is_dir():
             for path in sorted(ifg_root.glob("*/item.json")):
                 pair_id = path.parent.name
@@ -6734,8 +6735,6 @@ class Stack(NetworkContract, ABC):
         per-pair branches do not admit a view. Default inversion still
         requires the ordinary branch; ``phase='unwrapped_ion'`` is explicit.
         """
-        from faninsar.io.storage.ifg_store import unwrap_ion_root
-
         try:
             stores = self._pair_artifact_stores(looks=self.config.multilook)
         except InvalidProcessingStateError:
@@ -6771,15 +6770,11 @@ class Stack(NetworkContract, ABC):
         products: list[NetworkProduct] = []
         for store, unwrap in zip(stores, unwraps, strict=True):
             primary, secondary = _canonical_pair_strings(store.pair)
-            unwrap_location = (
-                store.unwrap_root / "unwrapped_phase.zarr"
-                if ordinary_complete
-                else unwrap_ion_root(store.root) / "unwrapped_phase.zarr"
-            )
+            unwrap_location = unwrap.asset_path("unwrapped_phase")
             for kind, location, digest, lineage in (
                 (
                     AssetKind.COMPLEX_INTERFEROGRAM,
-                    store.root / "complex.zarr",
+                    store.root / str(store._payloads["complex"]["href"]),
                     store.write_id,
                     (store.write_id,),
                 ),

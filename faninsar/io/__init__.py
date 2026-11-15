@@ -5,9 +5,6 @@ from __future__ import annotations
 from faninsar.io.cog import (
     CogExportItem,
     CogExportReport,
-    ExportRequest,
-    export_cog,
-    export_identity,
     export_label,
 )
 from faninsar.io.protocols import Catalog, Format, IOBackend, Store
@@ -23,13 +20,10 @@ __all__ = [
     "Catalog",
     "CogExportItem",
     "CogExportReport",
-    "ExportRequest",
     "Format",
     "IOBackend",
     "RasterGridSpec",
     "Store",
-    "export_cog",
-    "export_identity",
     "export_label",
     "open_stac",
     "open_zarr",

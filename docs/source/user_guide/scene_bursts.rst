@@ -1,9 +1,13 @@
 Scene burst inspection
 ======================
 
-``stack.scenes.bursts`` is a read-only collection of per-acquisition Sentinel-1
-scene units. Constructing it does not open annotation, read SLC samples, prepare
-inputs, or make network requests.
+``stack.scenes.bursts`` is a Sentinel-1 read-only collection of per-acquisition
+scene units. Constructing it does not open annotation, read SLC samples,
+prepare inputs, or make network requests.
+
+Other missions use the same scene read view with their own unit labels and
+metadata. There is no universal ``tiles`` selector, and unit tag strings are
+never parsed as Sentinel-1 burst or swath names.
 
 Collection vs scalar demotion
 -----------------------------
@@ -14,17 +18,58 @@ A date **list** keeps a scene collection, so ``.bursts`` stays available::
    stack.scenes.sel(dates=["20200110", "20200116"]).bursts
    stack.scenes.sel(track="128D").bursts
 
-A **scalar** date demotes the view to that scene's layers. Local burst tags
-remain the existing string tuple; this is not the observation collection::
+A **scalar** date returns a ``SceneLayers`` read view with the same type and
+semantics as ``stack.scenes[date]``. That is not a promised object identity
+or cache. ``stack.scenes.reference`` remains a date id, not that view::
 
-   stack.scenes["20200110"].layers            # SceneLayers
-   stack.scenes.sel(dates="20200110")         # CoregisteredSceneStore (same as ["20200110"])
-   stack.scenes["20200110"].layers.bursts     # tuple[str, ...], e.g. ("f0_IW1_b0", ...)
-   stack.scenes["20200110"].layers.sel(bursts=["f0_IW1_b0"], swaths=["IW1"])
+   scene = stack.scenes["20200110"]
+   scene = stack.scenes.sel(dates="20200110")  # SceneLayers, same type/semantics
+   scene.slc
+   scene.amplitude
+   scene.intensity
+   scene.phase
+   scene.layers     # list of raster names, not a navigation object
+   scene.store      # complete persistence store
 
-``scenes.sel(burst=integer)`` is still the optional absolute-ID **date filter**.
-It does not select a local unit tag. Missing official IDs do not block
-inspection.
+Selection does not mutate the store. Rasters are attributes of the scene, not
+``scene.layers.slc``. There is no ``scene.selectors`` property.
+
+``scenes.sel(burst=integer)`` is still the optional absolute-ID **date
+filter**. It does not select a local unit tag. Missing official IDs do not
+block inspection.
+
+Unit selection
+--------------
+
+``scene.sel(units=...)`` is retained. ``scene.sel(unit=...)`` is accepted
+because the coordinate index key is ``unit``. Sentinel-1 ``bursts=`` aliases
+units; ``swaths=`` is a metadata filter. Combined filters **intersect**.
+Unknown or inapplicable names fail with the available aliases::
+
+   scene.sel(units=["f0_IW1_b0"])
+   scene.sel(unit=["f0_IW1_b0"])
+   scene.sel(bursts=["f0_IW1_b0"], swaths=["IW1"])
+
+Inspection
+----------
+
+``scene.dims`` and ``scene.sizes`` are the immutable mapping
+``{"unit": N, "y": H, "x": W}``. ``y``/``x`` are the default SLC or
+derived-raster frame (bbox or full). Geometry and LOS keep their own
+full-grid frames. The view is not an ``xarray.Dataset`` subclass and is not
+one homogeneous cube of all variables.
+
+``scene.coords`` holds the real ``unit`` index, a scalar date, and optional
+mission metadata. ``scene.indexes`` contains only real indexes, normally
+``unit`` — not a fake swath, ``y``, or ``x`` index. ``scene.attrs`` holds
+common metadata and aliases.
+
+Notebook HTML and the text repr show Dimensions, Coordinates, Raster layers,
+Indexes, and Attributes, including ``Dimensions without coordinates: y, x``.
+They never read raster samples. A scene collection describes its date axis,
+not an invented raster cube.
+
+To write rasters, see :doc:`cog_export`.
 
 Handles
 -------
@@ -32,7 +77,7 @@ Handles
 Each handle exposes ``date``, ``track``, local ``burst`` tag, and
 ``absolute_burst_id`` (``None`` when the catalog/annotation did not provide an
 official ESA identifier). Internal ``faninsar:burst_id`` / ANX keys are never
-substituted.
+substituted. Local tags are never cross-date physical identities.
 
 Geographic coverage is not specified on this page. Geometry resolution and
 persistence are owned outside this inspection surface and are not yet a

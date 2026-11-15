@@ -112,8 +112,8 @@ def test_ifg_artifact_round_trip_records_provenance(tmp_path: Path) -> None:
     assert item["properties"]["faninsar:inputs"] == _SOURCES
     assert set(item["assets"]) == {"coherence", "complex"}
     assert sorted(path.name for path in root.iterdir()) == [
-        "coherence.zarr",
-        "complex.zarr",
+        "coherence_ml2x3_20240101-20240113_radar.zarr",
+        "complex_ml2x3_20240101-20240113_radar.zarr",
         "item.json",
     ]
     assert not [path for path in root.parent.iterdir() if path.name.startswith(".")]
@@ -157,10 +157,10 @@ def test_read_layer_derives_virtual_layers_and_writes_nothing(tmp_path: Path) ->
     np.testing.assert_array_equal(artifact.valid_mask, valid_mask)
     # Real assets only; virtual reads never write wrapped/amplitude stores.
     assert sorted(path.name for path in root.iterdir()) == [
-        "coherence.zarr",
-        "complex.zarr",
+        "coherence_ml2x3_20240101-20240113_radar.zarr",
+        "complex_ml2x3_20240101-20240113_radar.zarr",
         "item.json",
-        "valid_mask.zarr",
+        "valid_mask_ml2x3_20240101-20240113_radar.zarr",
     ]
     item = json.loads((root / "item.json").read_text())
     assert set(item["assets"]) == {"coherence", "complex", "valid_mask"}
@@ -184,14 +184,21 @@ def test_read_layer_focus_reads_only_the_requested_payloads(
 
     monkeypatch.setattr(ifg_store_module, "read_zarr_array", recording)
     store.read_layer("coherence")
-    assert seen == ["coherence.zarr"]
+    assert seen == ["coherence_ml2x3_20240101-20240113_radar.zarr"]
     seen.clear()
     store.read_layer("wrapped_phase")
-    assert seen == ["complex.zarr", "valid_mask.zarr"]
+    assert seen == [
+        "complex_ml2x3_20240101-20240113_radar.zarr",
+        "valid_mask_ml2x3_20240101-20240113_radar.zarr",
+    ]
     seen.clear()
     store.read()
     # The canonical complex IFG is loaded once per read bundle.
-    assert seen == ["complex.zarr", "coherence.zarr", "valid_mask.zarr"]
+    assert seen == [
+        "complex_ml2x3_20240101-20240113_radar.zarr",
+        "coherence_ml2x3_20240101-20240113_radar.zarr",
+        "valid_mask_ml2x3_20240101-20240113_radar.zarr",
+    ]
 
 
 def test_read_layer_rejects_unknown_missing_and_damaged_layers(
@@ -214,7 +221,10 @@ def test_read_layer_rejects_unknown_missing_and_damaged_layers(
 
     # A dtype-damaged canonical complex layer invalidates derived reads too.
     zarr.open_array(
-        store=str(root / "complex.zarr"), mode="w", shape=(2, 3), dtype=np.float32
+        store=str(open_product(root).asset_path("complex")),
+        mode="w",
+        shape=(2, 3),
+        dtype=np.float32,
     )
     for name in ("complex", "wrapped_phase", "amplitude"):
         with pytest.raises(InvalidProcessingStateError):
@@ -230,7 +240,10 @@ def test_read_layer_rejects_wrong_shape_mask_payload(tmp_path: Path) -> None:
     root = _ifg_dir(tmp_path)
     store = _write_base(root, valid_mask=np.ones((2, 3), dtype=bool))
     zarr.open_array(
-        store=str(root / "valid_mask.zarr"), mode="w", shape=(1, 1), dtype=bool
+        store=str(open_product(root).asset_path("valid_mask")),
+        mode="w",
+        shape=(1, 1),
+        dtype=bool,
     )
     with pytest.raises(InvalidProcessingStateError):
         store.read_layer("valid_mask")
@@ -250,7 +263,7 @@ def test_unwrap_is_a_separate_product_bound_to_the_ifg(tmp_path: Path) -> None:
     assert item["properties"]["faninsar:kind"] == "unwrap"
     assert item["properties"]["faninsar:inputs"] == {"ifg": store.write_id}
     assert not list(tmp_path.rglob("*.npy"))
-    assert not (root / "unwrapped_phase.zarr").exists()
+    assert not list(root.glob("unwrapped_phase*.zarr"))
 
 
 def test_ifg_artifact_records_phase_screen_lineage(tmp_path: Path) -> None:
@@ -353,7 +366,7 @@ def test_ifg_artifact_payload_damage_fails_closed(
     """Missing, corrupt, and wrong-shape payloads cannot be consumed."""
     root = _ifg_dir(tmp_path)
     _write_base(root)
-    payload = root / "coherence.zarr"
+    payload = open_product(root).asset_path("coherence")
     if failure == "missing":
         shutil.rmtree(payload)
     elif failure == "corrupt":
@@ -391,12 +404,17 @@ def test_verify_detects_modified_payload(tmp_path: Path) -> None:
     assert verify_product(root) == []
     import zarr
 
-    array = zarr.open_array(store=str(root / "coherence.zarr"), mode="r+")
+    array = zarr.open_array(
+        store=str(open_product(root).asset_path("coherence")), mode="r+"
+    )
     array[0, 0] = 99.0
     assert verify_product(root) == []
-    write_zarr_array(root / "coherence.zarr", np.ones((1, 1), dtype=np.float32))
+    write_zarr_array(
+        open_product(root).asset_path("coherence"),
+        np.ones((1, 1), dtype=np.float32),
+    )
     assert verify_product(root) == ["coherence"]
-    shutil.rmtree(root / "complex.zarr")
+    shutil.rmtree(open_product(root).asset_path("complex"))
     assert verify_product(root) == ["coherence", "complex"]
 
 
@@ -504,7 +522,7 @@ def test_unwrapped_artifact_damage_fails_closed(tmp_path: Path) -> None:
     root = _ifg_dir(tmp_path)
     store = _write_base(root)
     _unwrap(store)
-    shutil.rmtree(unwrap_root(root) / "connected_components.zarr")
+    shutil.rmtree(open_product(unwrap_root(root)).asset_path("connected_components"))
 
     with pytest.raises(InvalidProcessingStateError):
         InterferogramArtifactStore.open(root).read_unwrapped()

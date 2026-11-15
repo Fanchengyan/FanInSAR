@@ -185,7 +185,7 @@ def test_apply_ionosphere_correction_writes_complex_ion_without_unwrap(
     published = stack.apply_ionosphere_correction(ion_multilook=(1, 1))
     pair_root = stack.config.work_dir / "ifg" / "ml_1x1" / _PAIR_ID
     assert published[_PAIR_ID] == pair_root / "complex_ion"
-    assert (pair_root / "complex_ion" / "complex.zarr").exists()
+    assert open_product(pair_root / "complex_ion").asset_path("complex").exists()
     assert not (pair_root / "unwrap").exists()
     corrected = stack.interferograms.open(_PAIR_ID, "complex_ion").values
     np.testing.assert_allclose(np.abs(corrected), 2.0, atol=1e-5)

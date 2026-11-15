@@ -70,7 +70,8 @@ def test_scenes_bursts_respects_parent_date_selection(tmp_path: Path) -> None:
 def test_scene_layers_bursts_remains_tuple_of_strings(tmp_path: Path) -> None:
     """SceneLayers.bursts stays the existing local-tag tuple."""
     stack = _stack_with_scenes(tmp_path)
-    layers = stack.scenes["20240101"].layers
+    layers = stack.scenes["20240101"]
+    assert isinstance(layers.layers, list)
     assert isinstance(layers.bursts, tuple)
     assert layers.bursts == ("f0_IW1_b0", "f0_IW2_b0")
     selected = layers.sel(bursts=["f0_IW1_b0"])
@@ -217,7 +218,7 @@ def test_unsupported_mission_burst_inspection_is_descriptive() -> None:
 def test_existing_local_sel_bursts_and_swaths_unchanged(tmp_path: Path) -> None:
     """SceneLayers.sel(bursts=/swaths=) still selects local unit tags."""
     stack = _stack_with_scenes(tmp_path)
-    layers = stack.scenes["20240101"].layers
+    layers = stack.scenes["20240101"]
     selected = layers.sel(bursts=["f0_IW1_b0"])
     assert selected._selection == frozenset({"f0_IW1_b0"})
     by_swath = layers.sel(swaths=["IW1"])

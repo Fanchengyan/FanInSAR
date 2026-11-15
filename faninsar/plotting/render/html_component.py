@@ -156,6 +156,9 @@ class HtmlProperties(BaseHTML):
                 f"{self.description}:", style="color: gray;margin-left: 1em;"
             )
         body_tag = body()
+        if not self.properties:
+            div_tag += table_tag
+            return div_tag
         for i, (key, value) in enumerate(self.properties.items()):
             if i % self.column == 0:
                 row = tr()

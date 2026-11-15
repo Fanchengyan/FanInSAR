@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any, Self
 import numpy as np
 
 from faninsar.core.sar_tools import Looks, coerce_looks
+from faninsar.io.naming import date_token, zarr_name
 from faninsar.io.storage._zarr_stac import (
     read_zarr_array,
     require_basename,
@@ -61,6 +62,7 @@ _VIRTUAL_IFG_LAYERS = ("wrapped_phase", "amplitude")
 _UNWRAP_LAYERS = ("unwrapped_phase", "connected_components")
 _MASKED_BILINEAR = "masked_bilinear_unwrapped"
 _UNWRAP_SOURCES = ("complex", "complex_ion")
+_ION_PRODUCT_KINDS = frozenset({COMPLEX_ION_KIND, UNWRAP_ION_KIND})
 #: Public layer name → (branch, real asset, derivation).
 _LAYER_SPECS: dict[str, tuple[str, str, str]] = {
     "complex": ("ifg", "complex", "identity"),
@@ -79,6 +81,37 @@ _LAYER_SPECS: dict[str, tuple[str, str, str]] = {
     "unwrapped_ion": ("unwrap_ion", "unwrapped_phase", "identity"),
     "connected_components_ion": ("unwrap_ion", "connected_components", "identity"),
 }
+
+
+def _raster_label(asset_key: str, *, kind: str) -> str:
+    """Return the filename label for one asset, distinguishing ion branches.
+
+    Logical asset keys stay ``complex`` / ``valid_mask`` / ``unwrapped_phase``.
+    Ion products append ``_ion`` so their payloads cannot be confused with the
+    ordinary sibling, matching :func:`faninsar.io.cog.export_label`.
+    """
+    if kind in _ION_PRODUCT_KINDS and not asset_key.endswith("_ion"):
+        return f"{asset_key}_ion"
+    return asset_key
+
+
+def _raster_zarr_name(
+    *,
+    asset_key: str,
+    pair: tuple[str, str],
+    domain: str,
+    looks: Looks,
+    kind: str = IFG_KIND,
+    unit: str | None = None,
+) -> str:
+    """Return the self-describing Zarr basename for one IFG-family raster."""
+    return zarr_name(
+        label=_raster_label(asset_key, kind=kind),
+        token=date_token(pair=pair),
+        domain=domain,
+        looks=(looks.range, looks.azimuth),
+        unit=unit,
+    )
 
 
 def _derive_virtual_layer(
@@ -630,7 +663,8 @@ class InterferogramArtifactStore:
     def _layer(
         self, name: str, window: tuple[int, int, int, int] | None = None
     ) -> np.ndarray:
-        path = self.root / str(self._payloads[name]["href"])
+        href = require_basename(self._payloads[name].get("href"), f"IFG {name} href")
+        path = self.root / href
         try:
             array = (
                 read_zarr_array(path)
@@ -1218,12 +1252,21 @@ def write_ifg_artifact(
         properties["proj:code"] = resolved_crs
         properties["proj:transform"] = list(resolved_transform or ())
 
+    unit = resolved_burst_id if representation == BURST_REPRESENTATION else None
+
     def write(staging: Path) -> dict[str, dict[str, Any]]:
         assets = {}
         for name in _IFG_LAYERS:
             if name in arrays:
-                write_zarr_array(staging / f"{name}.zarr", arrays[name])
-                assets[name] = {"href": f"{name}.zarr"}
+                href = _raster_zarr_name(
+                    asset_key=name,
+                    pair=pair,
+                    domain=domain,
+                    looks=looks,
+                    unit=unit,
+                )
+                write_zarr_array(staging / href, arrays[name])
+                assets[name] = {"href": href}
         return assets
 
     product = publish_product(
@@ -1266,7 +1309,7 @@ def write_complex_ion_artifact(
     """Commit the ion-corrected complex IFG sibling of one pair.
 
     The product is ``<ifg>/complex_ion`` (kind ``complex_ion``) with a
-    persisted ``complex.zarr`` written before any full-band unwrap. It binds
+    persisted complex raster written before any full-band unwrap. It binds
     the IFG write id and the ion write id; replacing the parent IFG removes
     it, replacing the shared ion makes it stale.
 
@@ -1336,11 +1379,25 @@ def write_complex_ion_artifact(
         item_properties["proj:transform"] = list(store.transform or ())
 
     def write(staging: Path) -> dict[str, dict[str, Any]]:
-        write_zarr_array(staging / "complex.zarr", array)
-        assets: dict[str, dict[str, Any]] = {"complex": {"href": "complex.zarr"}}
+        href = _raster_zarr_name(
+            asset_key="complex",
+            pair=store.pair,
+            domain=store.domain,
+            looks=store.looks,
+            kind=COMPLEX_ION_KIND,
+        )
+        write_zarr_array(staging / href, array)
+        assets: dict[str, dict[str, Any]] = {"complex": {"href": href}}
         if mask is not None:
-            write_zarr_array(staging / "valid_mask.zarr", mask)
-            assets["valid_mask"] = {"href": "valid_mask.zarr"}
+            mask_href = _raster_zarr_name(
+                asset_key="valid_mask",
+                pair=store.pair,
+                domain=store.domain,
+                looks=store.looks,
+                kind=COMPLEX_ION_KIND,
+            )
+            write_zarr_array(staging / mask_href, mask)
+            assets["valid_mask"] = {"href": mask_href}
         return assets
 
     product = publish_product(
@@ -1469,9 +1526,21 @@ def write_unwrapped_artifact(
             "connected_components": components,
             **extras,
         }
+        assets: dict[str, dict[str, Any]] = {}
         for name, array in layers.items():
-            write_zarr_array(staging / f"{name}.zarr", array)
-        return {name: {"href": f"{name}.zarr"} for name in layers}
+            if array.ndim == 2 and array.shape == store.shape:
+                href = _raster_zarr_name(
+                    asset_key=name,
+                    pair=store.pair,
+                    domain=store.domain,
+                    looks=store.looks,
+                    kind=kind,
+                )
+            else:
+                href = f"{name}.zarr"
+            write_zarr_array(staging / href, array)
+            assets[name] = {"href": href}
+        return assets
 
     target.parent.mkdir(parents=True, exist_ok=True)
     product = publish_product(

@@ -1048,6 +1048,7 @@ def prepare_s1_reference(
             domain=coregistration_grid,
             grid_shape=grid_shape,
             wavelength_m=float(scene.geometry.wavelength_m),
+            mission="sentinel1",
             overwrite=overwrite or replace_stale_validity or reuse,
             **header,
         )
@@ -2026,6 +2027,7 @@ def coregister_s1_secondary(
             domain=domain,
             grid_shape=context.grid_shape,
             wavelength_m=reference.wavelength_m,
+            mission="sentinel1",
             overwrite=overwrite,
             **header,
         ) as writer:

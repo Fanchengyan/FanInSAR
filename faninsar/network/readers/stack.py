@@ -30,6 +30,7 @@ from faninsar.network.readers.interferogram import InterferogramCollection
 if TYPE_CHECKING:
     from faninsar.core.acquisition import Acquisition
     from faninsar.core.baseline import Baselines
+    from faninsar.io.cog import CogExportReport
     from faninsar.io.storage.ifg_store import InterferogramArtifactStore
     from faninsar.io.storage.product import Product
     from faninsar.io.storage.scene_store import (
@@ -795,7 +796,7 @@ class StackInterferogramCollection(InterferogramCollection):
         scenes = self._stack.scenes
         dates = list(self.pairs.dates)
         values = [
-            scenes[date.strftime("%Y%m%d")].baseline["perpendicular_m"]
+            scenes[date.strftime("%Y%m%d")].store.baseline["perpendicular_m"]
             for date in dates
         ]
         return Baselines(dates, np.asarray(values, dtype=np.float32))
@@ -997,17 +998,14 @@ class StackInterferogramCollection(InterferogramCollection):
         if canonical == "unw_phase":
             if not selected.has_unwrapped():
                 raise FileNotFoundError(selected.unwrap_root)
-            return selected.unwrap_root / "unwrapped_phase.zarr"
+            product = selected.unwrap_product()
+            return product.asset_path("unwrapped_phase")
         if canonical == "unwrapped_ion":
-            from faninsar.io.storage.ifg_store import unwrap_ion_root
-
-            selected.unwrap_ion_product()
-            return unwrap_ion_root(selected.root) / "unwrapped_phase.zarr"
+            product = selected.unwrap_ion_product()
+            return product.asset_path("unwrapped_phase")
         if canonical == "complex_ion":
-            from faninsar.io.storage.ifg_store import complex_ion_root
-
-            selected.complex_ion_product()
-            return complex_ion_root(selected.root) / "complex.zarr"
+            product = selected.complex_ion_product()
+            return product.asset_path("complex")
         payload = selected._payloads.get(canonical)
         if payload is None:
             message = f"{canonical} is not present in the IFG product {selected.root}"
@@ -1107,113 +1105,190 @@ class StackInterferogramCollection(InterferogramCollection):
 
     def to_cog(
         self,
-        assets: tuple[str, ...] | list[str],
-        *,
         path: str | Path | None = None,
-        mask: bool = True,
+        *,
+        layers: str | tuple[str, ...] | list[str] = "complex",
+        mask: np.ndarray | None = None,
         overwrite: bool = False,
-    ) -> Any:
-        """Export selected assets of every Pair in this view as COGs.
+    ) -> CogExportReport:
+        """Export selected layers of every Pair in this view as COGs.
 
-        One target failing does not stop the batch: the returned report records
-        it and the remaining Pairs are still exported.
+        One file per Pair and layer, grouped once under
+        ``<root>/<reference_secondary>/``. Existing regular-file targets are
+        skipped before any raster or support plane is read. One target failing
+        does not stop the batch.
 
         Parameters
         ----------
-        assets : tuple or list of str
-            Asset names to export, for example ``("unwrapped_phase",)``.
         path : str or pathlib.Path, optional
-            Export root. ``None`` writes under each Pair product's own ``cog/``
-            directory.
-        mask : bool, optional
-            Embed validity as the internal mask.
+            Export root directory. Collections do not accept an exact file.
+            ``None`` writes under each Pair product's own root.
+        layers : str or sequence of str, optional
+            Layer name(s), order-preserving and deduplicated.
+        mask : numpy.ndarray, optional
+            One additional boolean exclusion shared by the batch; every target
+            must share the same final grid and origin.
         overwrite : bool, optional
-            Replace a destination written by a different export request.
+            Replace existing regular-file targets unconditionally.
 
         Returns
         -------
         faninsar.io.cog.CogExportReport
-            One item per pair and asset.
+            One item per Pair and layer.
 
         Examples
         --------
-        >>> report = stack.interferograms.to_cog(("unwrapped_phase",))
+        >>> report = stack.interferograms.to_cog(layers="unwrapped_phase")
         >>> report.outcome  # doctest: +SKIP
 
         """
-        from faninsar.io.cog import CogExportItem, CogExportReport
+        from faninsar.io.cog import (
+            CogExportItem,
+            _preflight_one,
+            export_layer,
+            finalize_report,
+            grid_key,
+            preflight_destinations,
+            validate_layer_names,
+            validate_mask_parameter,
+        )
+        from faninsar.network.layers import (
+            _IFG_EXPORTABLE_LAYERS,
+            _ifg_export_grid,
+            _ifg_export_request,
+        )
 
-        requested_assets = tuple(assets)
-        if not requested_assets:
-            message = "to_cog requires at least one asset name"
+        requested = validate_layer_names(
+            layers,
+            available=tuple(_IFG_EXPORTABLE_LAYERS),
+            constructible=tuple(_IFG_EXPORTABLE_LAYERS),
+        )
+        supplied = None if path is None else Path(path)
+        if supplied is not None and supplied.suffix.lower() in {".tif", ".tiff"}:
+            message = (
+                "an IFG collection requires an export root directory, not an "
+                f"exact file: {supplied}"
+            )
             raise ValueError(message)
 
         pair_names = self.pairs.to_names().tolist()
-        items: list[CogExportItem] = []
-        root: Path | None = Path(path) if path is not None else None
+        planned: list[
+            tuple[str, str, object, object, Path, Path, tuple[object, ...], object]
+        ] = []
+        open_errors: dict[str, str] = {}
         for pair in pair_names:
-            # Opening one source product can fail on its own; that must not cost
-            # the batch its remaining pairs.
             try:
-                layers = self[pair]
+                view = self[pair]
             except Exception as error:
-                items.extend(
-                    CogExportItem(
-                        target=f"{pair}/{asset}",
-                        path=None,
-                        status="failed",
-                        reason=str(error),
-                    )
-                    for asset in requested_assets
+                open_errors[pair] = str(error)
+                continue
+            properties = dict(view._product.properties or {})
+            for name in requested:
+                request = _ifg_export_request(
+                    view._product, name=name, looks=view.multilook
+                )
+                validate_mask_parameter(mask, view.full_radar_shape)
+                key = grid_key(
+                    shape=view.full_radar_shape,
+                    origin=(0, 0),
+                    domain=properties.get("faninsar:domain"),
+                    grid_identity=properties.get("faninsar:grid_identity"),
+                    crs=properties.get("proj:code") or view.crs,
+                    transform=properties.get("proj:transform"),
+                )
+                if supplied is None:
+                    root = Path(request.default_root)
+                    target = root / request.filename
+                else:
+                    root = supplied
+                    target = supplied / pair / request.filename
+                planned.append((pair, name, view, request, root, target, key, view))
+        if mask is not None:
+            keys = {key for *_, key, _view in planned}
+            if len(keys) > 1:
+                message = (
+                    "one custom mask cannot be shared by targets with different "
+                    f"final grids; export them separately: {sorted(keys, key=repr)!r}"
+                )
+                raise ValueError(message)
+
+        targets_by_root: dict[Path, list[Path]] = {}
+        for _pair, _name, _view, _request, root, target, _key, _source in planned:
+            targets_by_root.setdefault(root, []).append(target)
+        for root, targets in targets_by_root.items():
+            preflight_destinations(root, targets)
+        for _pair, _name, view, _request, root, target, _key, _source in planned:
+            _preflight_one(root, target, view)
+
+        outcomes: dict[str, CogExportItem] = {}
+        resolved: list[tuple[str, str, object, object, Path, Path, object]] = []
+        for pair, name, view, request, root, target, _key, _source in planned:
+            label = f"{pair}/{name}"
+            if (
+                target.exists()
+                and not overwrite
+                and target.is_file()
+                and not target.is_symlink()
+            ):
+                outcomes[label] = CogExportItem(
+                    target=label, path=target, status="skipped"
                 )
                 continue
-            for asset in requested_assets:
-                target_label = f"{pair}/{asset}"
-                try:
-                    layer = getattr(layers, asset)
-                except (AttributeError, FileNotFoundError) as error:
-                    items.append(
-                        CogExportItem(
-                            target=target_label,
-                            path=None,
-                            status="failed",
-                            reason=str(error),
-                        )
-                    )
-                    continue
-                destination = None if root is None else root / str(pair)
-                try:
-                    receipt = layer.export_cog(
-                        path=destination, mask=mask, overwrite=overwrite
-                    )
-                except Exception as error:
-                    items.append(
-                        CogExportItem(
-                            target=target_label,
-                            path=None,
-                            status="failed",
-                            reason=str(error),
-                        )
-                    )
-                else:
-                    # Preserve the layer's own outcome: a target served from an
-                    # existing identical file is ``reused``, not ``written``.
-                    items.append(
-                        CogExportItem(
-                            target=target_label,
-                            path=receipt.path,
-                            status=receipt.status,
-                            identity=receipt.identity,
-                            reason=receipt.reason,
-                        )
-                    )
-        return CogExportReport(
-            requested=tuple(
-                f"{pair}/{asset}" for pair in pair_names for asset in requested_assets
-            ),
-            items=tuple(items),
-            root=root,
+            try:
+                layer = getattr(view, name)
+            except Exception as error:
+                outcomes[label] = CogExportItem(
+                    target=label,
+                    path=None,
+                    status="failed",
+                    reason=str(error),
+                )
+                continue
+            validate_mask_parameter(mask, layer.shape)
+            resolved.append((pair, name, view, request, root, target, layer))
+        for pair, name, _view, request, root, target, layer in resolved:
+            label = f"{pair}/{name}"
+            try:
+                grid = _ifg_export_grid(layer)
+            except Exception as error:
+                outcomes[label] = CogExportItem(
+                    target=label,
+                    path=None,
+                    status="failed",
+                    reason=str(error),
+                )
+                continue
+            item = export_layer(
+                layer,
+                request,
+                root=root,
+                target=target,
+                mask=mask,
+                grid=grid,
+                overwrite=overwrite,
+            )
+            outcomes[label] = CogExportItem(
+                target=label,
+                path=item.path,
+                status=item.status,
+                reason=item.reason,
+            )
+        for pair, error in open_errors.items():
+            for name in requested:
+                label = f"{pair}/{name}"
+                outcomes.setdefault(
+                    label,
+                    CogExportItem(
+                        target=label,
+                        path=None,
+                        status="failed",
+                        reason=error,
+                    ),
+                )
+        requested_labels = tuple(
+            f"{pair}/{name}" for pair in pair_names for name in requested
         )
+        return finalize_report(requested_labels, outcomes, supplied)
 
     def __str__(self) -> str:
         """Return a one-line summary of this view."""
@@ -1357,58 +1432,16 @@ def _opened_merge_layout(
     return open_merge_layout(product), product
 
 
-class _MergeBoundSceneStore:
-    """Scene store proxy whose ``.layers`` apply merge-on-read."""
-
-    def __init__(
-        self,
-        store: CoregisteredSceneStore,
-        layout: MergeLayoutWindow | None,
-        session: Stack,
-        upstream: tuple[Any, ...],
-        layout_product: Product | None = None,
-    ) -> None:
-        self._store = store
-        self._layout = layout
-        self._layout_product = layout_product
-        self._session = session
-        self._upstream = upstream
-
-    def __getattr__(self, name: str) -> Any:
-        """Forward store attributes that this proxy does not override."""
-        return getattr(self._store, name)
-
-    @property
-    def layers(self) -> Any:
-        """Return the lazy merged scene layer view."""
-        from faninsar.io.storage.product import open_product
-        from faninsar.io.storage.scene_store import SCENE_KIND
-        from faninsar.network.layers import MergedBurstLayers
-
-        product = open_product(self._store.root, kind=SCENE_KIND)
-        return MergedBurstLayers(
-            product,
-            self._store.grid_shape,
-            origin=(0, 0),
-            crs=self._store.crs,
-            extent=self._store.grid_shape,
-            _upstream=self._upstream,
-            _session=self._session,
-            _merge_layout=self._layout,
-            _layout_product=self._layout_product,
-        )
-
-
 class StackSceneCollection(dict):
     """Dict of committed scene products with session-bound layer views.
 
-    ``stack.scenes`` returns this ``dict`` subclass — ``["date"]`` still
-    returns a :class:`CoregisteredSceneStore`, but bound to the Stack so
-    its ``.layers`` view carries ``_session``/``_upstream``. Beyond the
-    dict behaviour it mirrors :class:`StackInterferogramCollection`:
-    :attr:`acquisitions` exposes the date axis as an :class:`Acquisition`
-    index and :meth:`sel` returns immutable date-subset views (or demotes
-    to one date's :class:`SceneLayers` on a scalar key).
+    ``stack.scenes`` returns this ``dict`` subclass — ``["date"]`` returns
+    the bound :class:`SceneLayers` read view and complete persistence stays at
+    ``view.store``. Beyond the dict behaviour it mirrors
+    :class:`StackInterferogramCollection`: :attr:`acquisitions` exposes the
+    date axis as an :class:`Acquisition` index and :meth:`sel` returns
+    immutable date-subset views (or demotes to one date's
+    :class:`SceneLayers` on a scalar key).
     """
 
     def __init__(
@@ -1489,6 +1522,15 @@ class StackSceneCollection(dict):
 
         return Acquisition(pd.to_datetime(self.dates, format="%Y%m%d"))
 
+    def _raw_stores(self) -> dict[str, CoregisteredSceneStore]:
+        """Return the committed stores without the overridden subscript.
+
+        ``dict(self)`` on a dict subclass copies through keys and
+        :meth:`__getitem__`, which now returns bound read views. Clone paths
+        need the complete products, so copy the underlying rows explicitly.
+        """
+        return {key: dict.__getitem__(self, key) for key in dict.keys(self)}
+
     @property
     def reference(self) -> str | None:
         """Return the Reference acquisition date, when it is committed."""
@@ -1511,7 +1553,7 @@ class StackSceneCollection(dict):
                 "the Stack Reference scene is not committed; run "
                 "coregister_scenes before reading geometry layers"
             )
-        return self._bound(reference).layers
+        return self._bound(reference)
 
     def _los_layer(self, name: str) -> ProductLayer:
         """Return one cached virtual LOS unit-vector layer.
@@ -1605,7 +1647,7 @@ class StackSceneCollection(dict):
         layout, layout_product = _opened_merge_layout(self._stack)
         return StackSceneCollection(
             self._stack,
-            dict(self),
+            self._raw_stores(),
             selected=self._selected,
             merge_on_read=True,
             merge_layout=layout,
@@ -1616,7 +1658,7 @@ class StackSceneCollection(dict):
 
     def _selected_stores(self) -> dict[str, CoregisteredSceneStore]:
         """Return committed stores of this view's selected dates."""
-        return {date: self[date] for date in self.dates if date in self}
+        return {date: self[date].store for date in self.dates if date in self}
 
     def sel(
         self,
@@ -1626,7 +1668,7 @@ class StackSceneCollection(dict):
         direction: str | None = None,
         pol: str | list[str] | tuple[str, ...] | None = None,
         burst: int | list[int] | tuple[int, ...] | None = None,
-    ) -> StackSceneCollection | CoregisteredSceneStore:
+    ) -> StackSceneCollection | SceneLayers:
         """Return a view narrowed to a date subset.
 
         Parameters
@@ -1636,10 +1678,8 @@ class StackSceneCollection(dict):
             of date bounds selects a subset and returns a new
             :class:`StackSceneCollection`; a scalar date string or a
             record-shaped ``Acquisition`` returns that date's
-            :class:`CoregisteredSceneStore` — the same object
-            ``collection[date]`` returns. A scalar selection and a subscript
-            are the same request, so they agree on the type; reach the read
-            view with ``.layers`` on either.
+            :class:`SceneLayers` — the same view ``collection[date]`` returns.
+            Complete persistence is ``view.store``.
         track : str, optional
             Track label (``"88A"``, or a bare relative-orbit number
             selecting both direction letters). Keeps the committed dates
@@ -1658,9 +1698,9 @@ class StackSceneCollection(dict):
 
         Returns
         -------
-        StackSceneCollection or CoregisteredSceneStore
-            A new collection for multi-date selections, or the scene product
-            for a scalar date selection.
+        StackSceneCollection or SceneLayers
+            A new collection for multi-date selections, or the bound read
+            view for a scalar date selection.
 
         Raises
         ------
@@ -1690,7 +1730,7 @@ class StackSceneCollection(dict):
                 raise TypeError(message)
             return StackSceneCollection(
                 self._stack,
-                dict(self),
+                self._raw_stores(),
                 selected=frozenset(track_subset),
                 merge_on_read=self._merge_on_read,
                 merge_layout=self._merge_layout,
@@ -1712,9 +1752,8 @@ class StackSceneCollection(dict):
                 )
                 raise KeyError(message)
             # Same object subscripting returns: ``scenes[date]`` and
-            # ``scenes.sel(dates=date)`` are the same request, so they must not
-            # hand back different types. The store already exposes ``.layers``
-            # for the read view, so nothing is lost by agreeing here.
+            # ``scenes.sel(dates=date)`` are the same request and return the
+            # bound read view. Persistence stays at ``view.store``.
             return self[scalar_id]
 
         if isinstance(dates, slice):
@@ -1744,7 +1783,7 @@ class StackSceneCollection(dict):
             raise ValueError(message)
         return StackSceneCollection(
             self._stack,
-            dict(self),
+            self._raw_stores(),
             selected=frozenset(subset),
             merge_on_read=self._merge_on_read,
             merge_layout=self._merge_layout,
@@ -1801,8 +1840,8 @@ class StackSceneCollection(dict):
 
     # ---- mapping --------------------------------------------------------
 
-    def _bound(self, store: CoregisteredSceneStore) -> CoregisteredSceneStore:
-        """Return the store re-bound to this Stack's session."""
+    def _bound(self, store: CoregisteredSceneStore) -> SceneLayers:
+        """Return the read view of *store* bound to this Stack's session."""
         from dataclasses import replace
 
         from faninsar.io.storage.product import open_product
@@ -1811,7 +1850,7 @@ class StackSceneCollection(dict):
         upstream = (open_product(reference.root),) if reference is not None else ()
         bound = replace(store, _session=self._stack, _upstream=upstream)
         if not self._merge_on_read:
-            return bound
+            return bound.layers
         if reference is not None:
             _validate_layout_against_reference(
                 self._merge_layout,
@@ -1819,26 +1858,36 @@ class StackSceneCollection(dict):
                 reference=reference,
                 stack=self._stack,
             )
-        return _MergeBoundSceneStore(
-            bound,
-            self._merge_layout,
-            self._stack,
-            upstream,
-            layout_product=self._layout_product,
+        return replace(
+            bound.layers,
+            _merge_on_read=True,
+            _merge_layout=self._merge_layout,
+            _layout_product=self._layout_product,
         )
+
+    def __contains__(self, key: object) -> bool:
+        """Return whether *key* is a date in this view's selection."""
+        date = str(key)
+        if self._selected is not None and date not in self._selected:
+            return False
+        return dict.__contains__(self, date)
+
+    def __len__(self) -> int:
+        """Return the number of dates in this view's selection."""
+        return len(self.dates)
 
     def __getitem__(
         self, key: str | Acquisition
-    ) -> CoregisteredSceneStore | dict[str, SceneLayers]:
-        """Return one scene store, or per-date ``SceneLayers`` for an index.
+    ) -> SceneLayers | dict[str, SceneLayers]:
+        """Return one scene read view, or per-date views for an index.
 
         Parameters
         ----------
         key : str or Acquisition
             A ``str`` date id or a single ``Acquisition`` record returns the
-            committed :class:`CoregisteredSceneStore`; an ``Acquisition``
-            index (``pd.DatetimeIndex``) returns ``dict[date, SceneLayers]``
-            keyed on the dates it names.
+            bound :class:`SceneLayers` read view; an ``Acquisition`` index
+            (``pd.DatetimeIndex``) returns ``dict[date, SceneLayers]`` keyed on
+            the dates it names. Complete persistence is always ``view.store``.
 
         """
         from faninsar.core.acquisition import Acquisition
@@ -1846,18 +1895,24 @@ class StackSceneCollection(dict):
         if isinstance(key, Acquisition):
             if hasattr(key, "_physical_key"):
                 date_id = str(key.strftime("%Y%m%d")[0])
-                return self._bound(dict.__getitem__(self, date_id))
+                return self._bound(self._require_selected(date_id))
             return {
-                date: self._bound(dict.__getitem__(self, date)).layers
+                date: self._bound(dict.__getitem__(self, date))
                 for date in self.dates
                 if date in {item.strftime("%Y%m%d") for item in key} and date in self
             }
         if isinstance(key, Iterable) and not isinstance(key, str):
             return {
-                date: self._bound(dict.__getitem__(self, date))
+                date: self._bound(self._require_selected(date))
                 for date in self._normalize_dates(key)
             }
-        return self._bound(dict.__getitem__(self, str(key)))
+        return self._bound(self._require_selected(str(key)))
+
+    def _require_selected(self, date_id: str) -> CoregisteredSceneStore:
+        """Return one selected committed store, rejecting excluded dates."""
+        if self._selected is not None and date_id not in self._selected:
+            raise KeyError(date_id)
+        return dict.__getitem__(self, date_id)
 
     def __iter__(self) -> Iterator[str]:
         """Iterate over this view's selected date ids."""
@@ -1867,18 +1922,16 @@ class StackSceneCollection(dict):
         """Return this view's selected date ids."""
         return self.dates
 
-    def values(self) -> list[CoregisteredSceneStore]:
-        """Return the committed stores of this view's selected dates."""
+    def values(self) -> list[SceneLayers]:
+        """Return the bound read views of this view's selected dates."""
         return [self[date] for date in self.dates]
 
-    def items(self) -> list[tuple[str, CoregisteredSceneStore]]:
-        """Return ``(date, store)`` pairs of this view's selected dates."""
+    def items(self) -> list[tuple[str, SceneLayers]]:
+        """Return ``(date, read view)`` pairs of this view's selected dates."""
         return [(date, self[date]) for date in self.dates]
 
-    def get(
-        self, key: str, default: CoregisteredSceneStore | None = None
-    ) -> CoregisteredSceneStore | None:
-        """Return the scene store of *key*, honouring the view's selection."""
+    def get(self, key: str, default: SceneLayers | None = None) -> SceneLayers | None:
+        """Return the scene read view of *key*, honouring the view's selection."""
         if self._selected is not None and str(key) not in self._selected:
             return default
         store = dict.get(self, str(key))
@@ -1893,11 +1946,11 @@ class StackSceneCollection(dict):
         rows = [
             {
                 "date": date,
-                "role": store.role,
-                "units": len(store.units),
-                "shape": "x".join(str(size) for size in store.grid_shape),
+                "role": view.store.role,
+                "units": len(view.store.units),
+                "shape": "x".join(str(size) for size in view.store.grid_shape),
             }
-            for date, store in (
+            for date, view in (
                 (date, self[date]) for date in self.dates if date in self
             )
         ]
@@ -1907,111 +1960,198 @@ class StackSceneCollection(dict):
 
     def to_cog(
         self,
-        assets: tuple[str, ...] | list[str],
-        *,
         path: str | Path | None = None,
-        mask: bool = True,
+        *,
+        layers: str | tuple[str, ...] | list[str] = "slc",
+        mask: np.ndarray | None = None,
         overwrite: bool = False,
-    ) -> Any:
-        """Export selected layers of every committed scene as COGs.
+    ) -> CogExportReport:
+        """Export selected raster layers of every committed scene as COGs.
 
-        Each scene contributes one file per asset, taken from its merged read
-        view so the exported samples are what the layer yields.
+        Each date contributes one file per layer, grouped once under
+        ``<root>/<date>/``. An existing regular-file target is skipped before
+        any raster, support plane, or geometry materialization is touched. A
+        missing optional layer or unreadable source costs only its own target.
 
         Parameters
         ----------
-        assets : tuple or list of str
-            Layer names to export, for example ``("slc", "amplitude")``.
         path : str or pathlib.Path, optional
-            Export root. ``None`` writes under each scene product's own
-            ``cog/`` directory.
-        mask : bool, optional
-            Embed persisted support as the internal mask.
+            Export root directory. Collections do not accept an exact file.
+            ``None`` writes beside each scene product's canonical Zarr payloads.
+        layers : str or sequence of str, optional
+            Layer name(s), order-preserving and deduplicated.
+        mask : numpy.ndarray, optional
+            One additional boolean exclusion shared by the whole batch; every
+            target must share the same final grid and origin.
         overwrite : bool, optional
-            Replace a destination written by a different export request.
+            Replace existing regular-file targets unconditionally.
 
         Returns
         -------
         faninsar.io.cog.CogExportReport
-            One item per scene date and asset.
+            One item per scene date and layer.
 
         Examples
         --------
-        >>> report = stack.scenes.to_cog(("amplitude",))
+        >>> report = stack.scenes.to_cog(layers=("amplitude",))
         >>> report.outcome  # doctest: +SKIP
 
         """
-        from faninsar.io.cog import CogExportItem, CogExportReport
+        from faninsar.io.cog import (
+            CogExportItem,
+            ExportRequest,
+            _preflight_one,
+            export_layer,
+            finalize_report,
+            grid_key,
+            preflight_destinations,
+            validate_layer_names,
+            validate_mask_parameter,
+        )
+        from faninsar.io.storage.scene_store import (
+            _SCENE_EXPORTABLE_LAYERS,
+            _scene_export_grid,
+        )
 
-        requested_assets = tuple(assets)
-        if not requested_assets:
-            message = "to_cog requires at least one layer name"
+        requested = validate_layer_names(
+            layers,
+            available=tuple(_SCENE_EXPORTABLE_LAYERS),
+            constructible=tuple(_SCENE_EXPORTABLE_LAYERS),
+        )
+        supplied = None if path is None else Path(path)
+        if supplied is not None and supplied.suffix.lower() in {".tif", ".tiff"}:
+            message = (
+                "a scene collection requires an export root directory, not an "
+                f"exact file: {supplied}"
+            )
             raise ValueError(message)
 
-        dates = list(self.dates)
-        items: list[CogExportItem] = []
-        root: Path | None = Path(path) if path is not None else None
-        for date_id in dates:
+        planned: list[
+            tuple[str, str, ExportRequest, Path, Path, tuple[object, ...], object]
+        ] = []
+        open_errors: dict[str, str] = {}
+        for date in self.dates:
             try:
-                layers = self[date_id].layers
+                view = self[date]
             except Exception as error:
-                items.extend(
-                    CogExportItem(
-                        target=f"{date_id}/{asset}",
-                        path=None,
-                        status="failed",
-                        reason=str(error),
-                    )
-                    for asset in requested_assets
+                open_errors[date] = str(error)
+                continue
+            store = view.store
+            for name in requested:
+                shape = view._layer_shape(name)
+                origin = view.attrs["origin"]
+                validate_mask_parameter(mask, shape)
+                key = grid_key(
+                    shape=shape,
+                    origin=origin,
+                    domain=store.domain,
+                    grid_identity=store.grid_identity,
+                    crs=store.crs,
+                    transform=store.transform,
+                )
+                request = ExportRequest(
+                    label=name,
+                    asset_key=name,
+                    domain=store.domain,
+                    looks=(1, 1),
+                    date_token=store.date_id,
+                    default_root=str(store.root),
+                )
+                if supplied is None:
+                    root = Path(request.default_root)
+                    target = root / request.filename
+                else:
+                    root = supplied
+                    target = supplied / date / request.filename
+                planned.append((date, name, request, root, target, key, view))
+        if mask is not None:
+            keys = {key for *_, key, _view in planned}
+            if len(keys) > 1:
+                message = (
+                    "one custom mask cannot be shared by targets with different "
+                    f"final grids; export them separately: {sorted(keys, key=repr)!r}"
+                )
+                raise ValueError(message)
+
+        # The whole batch's destinations are one preflight decision before any
+        # raster, support plane, or lazy geometry materialization is touched.
+        targets_by_root: dict[Path, list[Path]] = {}
+        for _date, _name, _request, root, target, _key, _view in planned:
+            targets_by_root.setdefault(root, []).append(target)
+        for root, targets in targets_by_root.items():
+            preflight_destinations(root, targets)
+        for _date, _name, _request, root, target, _key, view in planned:
+            _preflight_one(root, target, view)
+
+        outcomes: dict[str, CogExportItem] = {}
+        resolved: list[tuple[str, str, ExportRequest, Path, Path, object]] = []
+        for date, name, request, root, target, _key, view in planned:
+            label = f"{date}/{name}"
+            if (
+                target.exists()
+                and not overwrite
+                and target.is_file()
+                and not target.is_symlink()
+            ):
+                outcomes[label] = CogExportItem(
+                    target=label, path=target, status="skipped"
                 )
                 continue
-            for asset in requested_assets:
-                target_label = f"{date_id}/{asset}"
-                try:
-                    layer = getattr(layers, asset)
-                except (AttributeError, FileNotFoundError) as error:
-                    items.append(
-                        CogExportItem(
-                            target=target_label,
-                            path=None,
-                            status="failed",
-                            reason=str(error),
-                        )
-                    )
-                    continue
-                destination = None if root is None else root / str(date_id)
-                try:
-                    receipt = layer.export_cog(
-                        path=destination, mask=mask, overwrite=overwrite
-                    )
-                except Exception as error:
-                    items.append(
-                        CogExportItem(
-                            target=target_label,
-                            path=None,
-                            status="failed",
-                            reason=str(error),
-                        )
-                    )
-                else:
-                    # Preserve the layer's own outcome: a target served from an
-                    # existing identical file is ``reused``, not ``written``.
-                    items.append(
-                        CogExportItem(
-                            target=target_label,
-                            path=receipt.path,
-                            status=receipt.status,
-                            identity=receipt.identity,
-                            reason=receipt.reason,
-                        )
-                    )
-        return CogExportReport(
-            requested=tuple(
-                f"{date_id}/{asset}" for date_id in dates for asset in requested_assets
-            ),
-            items=tuple(items),
-            root=root,
+            try:
+                layer = getattr(view, name)
+            except Exception as error:
+                outcomes[label] = CogExportItem(
+                    target=label,
+                    path=None,
+                    status="failed",
+                    reason=str(error),
+                )
+                continue
+            validate_mask_parameter(mask, layer.shape)
+            resolved.append((date, name, request, root, target, layer))
+        for date, name, request, root, target, layer in resolved:
+            label = f"{date}/{name}"
+            try:
+                grid = _scene_export_grid(layer)
+            except Exception as error:
+                outcomes[label] = CogExportItem(
+                    target=label,
+                    path=None,
+                    status="failed",
+                    reason=str(error),
+                )
+                continue
+            item = export_layer(
+                layer,
+                request,
+                root=root,
+                target=target,
+                mask=mask,
+                grid=grid,
+                overwrite=overwrite,
+            )
+            outcomes[label] = CogExportItem(
+                target=label,
+                path=item.path,
+                status=item.status,
+                reason=item.reason,
+            )
+        for date, error in open_errors.items():
+            for name in requested:
+                label = f"{date}/{name}"
+                outcomes.setdefault(
+                    label,
+                    CogExportItem(
+                        target=label,
+                        path=None,
+                        status="failed",
+                        reason=error,
+                    ),
+                )
+        requested_labels = tuple(
+            f"{date}/{name}" for date in self.dates for name in requested
         )
+        return finalize_report(requested_labels, outcomes, supplied)
 
     def __str__(self) -> str:
         """Return a one-line summary of this view."""
@@ -2028,3 +2168,57 @@ class StackSceneCollection(dict):
             f"root={self._stack.config.work_dir / 'coreg'!r})"
         )
         return f"{header}\n{self._frame().__repr__()}"
+
+    def _repr_html_(self) -> str:
+        """Return an xarray-style summary of the actual date axis."""
+        from html import escape
+        from importlib import import_module
+
+        from xarray.core.options import OPTIONS
+
+        formatting_html = import_module("faninsar.plotting.render.formatting_html")
+        if OPTIONS["display_style"] == "text":
+            return f"<pre>{escape(repr(self))}</pre>"
+        dates = self.dates
+        dims = {"date": len(dates)}
+        date_index = pd.Index(dates)
+        coords = xr.Coordinates(
+            {"date": ("date", list(dates)), "reference": self.reference}
+        )
+        header = [
+            "<div class='xr-obj-type'>faninsar.StackSceneCollection</div>",
+            f"<div class='xr-array-name'>{escape(repr(self.reference))}</div>",
+            formatting_html.format_dims(dims, {"date": date_index}),
+        ]
+        entries = []
+        for date in dates:
+            view = self[date]
+            height, width = view.sizes["y"], view.sizes["x"]
+            entries.append(
+                {
+                    "name": date,
+                    "shape": (height, width),
+                    "frame": view.attrs["frame"],
+                    "available": True,
+                }
+            )
+        sections = [
+            formatting_html.collapsible_section(
+                "Dimensions",
+                inline_details=formatting_html.format_dims(dims, {"date": date_index}),
+                enabled=False,
+                collapsed=True,
+            ),
+            formatting_html.coord_section(coords),
+            formatting_html.raster_layer_section(entries),
+            formatting_html.index_section({"date": date_index}),
+            formatting_html.attr_section(
+                {
+                    "reference": self.reference,
+                    "dates": tuple(dates),
+                    "merge_on_read": self._merge_on_read,
+                    "layers": ("slc", "amplitude", "intensity", "phase"),
+                }
+            ),
+        ]
+        return formatting_html._obj_repr(self, header, sections)

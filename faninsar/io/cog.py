@@ -1,54 +1,40 @@
-"""COG export seam: one committed layer or product to one Cloud Optimized GeoTIFF.
+"""COG export seam: committed layers to Cloud Optimized GeoTIFF files.
 
 Export is format conversion only. It never geocodes, resamples, or reprojects:
 a caller who needs a different grid or a geographic frame uses
 :meth:`faninsar.stack.session.Stack.geocode` instead.
 
-Reuse is governed by an identity digest rather than a filename. A filename is a
-human label; two requests that would write different bytes must never share one
-file, and a request whose bytes cannot be proven identical is refused rather
-than assumed stale. Only layers whose values are owned by a committed product
-are exported, because that product is what makes the identity provable.
-
+A destination is a file, not an identity. ``overwrite=False`` skips an existing
+regular-file destination before any raster or support plane is read; ``True``
+stages and replaces it atomically through :func:`faninsar.io.raster.write_cog`.
+Nothing hashes the samples, so a skipped file is neither certified valid nor
+proven to match the current selection.
 """
 
 from __future__ import annotations
 
-import hashlib
-import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 
+from faninsar.io.naming import cog_filename, date_token, raster_stem
 from faninsar.io.raster import write_cog
 from faninsar.logging import reject, setup_logger
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping, Sequence
+    from collections.abc import Mapping, Sequence
 
 logger = setup_logger(__name__)
 
 __all__ = [
-    "COG_FORMAT_VERSION",
     "CogExportItem",
     "CogExportReport",
     "ExportRequest",
-    "export_cog",
-    "export_identity",
     "export_label",
     "preflight_destinations",
-    "resolved_writer_profile",
 ]
-
-COG_FORMAT_VERSION = 1
-"""Schema marker for the COG writer's output layout.
-
-Reuse does not depend on this constant alone: the identity digest also covers
-the resolved writer profile, so a changed block size or compression invalidates
-reuse without a manual bump. This marker exists for coarse schema changes.
-"""
 
 _DOMAIN_BY_KIND: dict[str, str] = {
     "scene": "radar",
@@ -63,75 +49,76 @@ _ION_ASSETS: frozenset[str] = frozenset({"complex_ion", "unwrap_ion", "ion_corre
 
 @dataclass(frozen=True, slots=True)
 class ExportRequest:
-    """One export target resolved from a layer handle.
+    """One export destination label resolved from a layer handle.
 
     Attributes
     ----------
     label : str
-        Human-facing label written into the filename, derived from the owning
-        product kind and the committed asset key. It is not the storage key.
+        Human-facing layer label written into the filename.
     asset_key : str
-        The committed asset key the export reads.
-    source_write_id : str
-        Write id of the product that owns the exported bytes.
-    contributing_write_ids : tuple of (str, str)
-        Every other product whose commit contributed to the exported bytes,
-        as ``(role, write_id)`` pairs. A merge-on-read layer depends on its
-        layout product and on each participating burst product.
-    composition : str
-        Normalized read mode, which decides overlap handling.
-    selection : tuple of (str, str)
-        Normalized view selection: the selected units, track, or pair.
-    domain : str
-        ``"radar"`` or ``"geo"``.
-    looks : tuple of (int, int)
+        Committed asset key the export reads.
+    domain : {"radar", "geo"}
+        Coordinate domain.
+    looks : tuple of int
         Range-first look factors.
     date_token : str
-        ``YYYYMMDD`` or ``<ref>-<sec>``.
+        ``YYYYMMDD`` for a scene, or ``<reference>-<secondary>`` for a pair.
+    unit : str, optional
+        Per-unit token for a burst product, omitted for merged products.
+    default_root : str
+        Product root used when no destination is supplied; the generated COG
+        sits beside the canonical Zarr payloads.
 
     """
 
     label: str
     asset_key: str
-    source_write_id: str
     domain: str
     looks: tuple[int, int]
     date_token: str
-    contributing_write_ids: tuple[tuple[str, str], ...] = ()
-    composition: str = "identity"
-    selection: tuple[tuple[str, str], ...] = ()
-    default_root: str = "cog"
+    unit: str | None = None
+    default_root: str = "."
 
     @property
     def stem(self) -> str:
         """Return the filename stem without the ``.cog.tif`` suffix."""
-        parts = [self.label]
-        if self.looks != (1, 1):
-            parts.append(f"ml{self.looks[0]}x{self.looks[1]}")
-        parts.append(self.date_token)
-        parts.append(self.domain)
-        return "_".join(part for part in parts if part)
+        return raster_stem(
+            label=self.label,
+            token=self.date_token,
+            domain=self.domain,
+            looks=self.looks,
+            unit=self.unit,
+        )
 
     @property
     def filename(self) -> str:
         """Return the export filename."""
-        return f"{self.stem}.cog.tif"
+        return cog_filename(
+            label=self.label,
+            token=self.date_token,
+            domain=self.domain,
+            looks=self.looks,
+            unit=self.unit,
+        )
+
+    @property
+    def group_id(self) -> str:
+        """Return the destination subdirectory for an explicit export root."""
+        return self.date_token.replace("-", "_")
 
 
 @dataclass(frozen=True, slots=True)
 class CogExportItem:
-    """One written COG and its outcome.
+    """One COG target and its outcome.
 
     Attributes
     ----------
     target : str
-        Stable label of the request that produced this file.
+        Stable label of the request that produced this target.
     path : pathlib.Path or None
-        Written file, or ``None`` when the export failed.
-    status : {"written", "reused", "failed"}
+        Written or skipped file, or ``None`` when the export failed.
+    status : {"written", "skipped", "failed"}
         Outcome.
-    identity : str
-        Export identity digest, empty for a failed export.
     reason : str
         Failure detail, empty otherwise.
 
@@ -139,18 +126,13 @@ class CogExportItem:
 
     target: str
     path: Path | None
-    status: Literal["written", "reused", "failed"]
-    identity: str = ""
+    status: Literal["written", "skipped", "failed"]
     reason: str = ""
 
 
 @dataclass(frozen=True, slots=True)
 class CogExportReport:
-    """Requested, written, reused, and failed exports.
-
-    The vocabulary mirrors :class:`~faninsar.stack.preparation.PreparationReport`
-    without importing it: this is an operation receipt, not a scientific
-    product.
+    """Requested and resolved exports for one call.
 
     Attributes
     ----------
@@ -159,7 +141,7 @@ class CogExportReport:
     items : tuple of CogExportItem
         One entry per target.
     root : pathlib.Path or None
-        Export root, when the request named a directory.
+        Export root, when the call named one.
 
     """
 
@@ -168,21 +150,29 @@ class CogExportReport:
     root: Path | None = None
 
     @property
-    def ready(self) -> tuple[str, ...]:
-        """Return targets that produced a file, written or reused."""
+    def paths(self) -> tuple[Path, ...]:
+        """Return written and skipped files, excluding failed targets."""
         return tuple(
-            item.target for item in self.items if item.status in {"written", "reused"}
+            item.path
+            for item in self.items
+            if item.status in {"written", "skipped"} and item.path is not None
+        )
+
+    @property
+    def ready(self) -> tuple[str, ...]:
+        """Return targets with a written or skipped path.
+
+        A skipped path only proves an existing regular file; it is not
+        certified valid or matched to the current selection.
+        """
+        return tuple(
+            item.target for item in self.items if item.status in {"written", "skipped"}
         )
 
     @property
     def failed(self) -> tuple[CogExportItem, ...]:
-        """Return the items that failed."""
+        """Return the items that failed operationally."""
         return tuple(item for item in self.items if item.status == "failed")
-
-    @property
-    def reused(self) -> tuple[str, ...]:
-        """Return targets served from an existing matching file."""
-        return tuple(item.target for item in self.items if item.status == "reused")
 
     @property
     def outcome(self) -> Literal["complete", "partial", "failed"]:
@@ -195,126 +185,6 @@ class CogExportReport:
     def complete(self) -> bool:
         """Return whether every requested target produced a file."""
         return self.outcome == "complete"
-
-
-def export_identity(
-    request: ExportRequest,
-    *,
-    mask: str | bool,
-    writer: Mapping[str, object],
-) -> str:
-    """Return a stable digest over every input that decides output bytes.
-
-    The digest covers the owning product, every contributing product, the
-    committed asset key, the normalized view selection, the read composition
-    mode, the mask policy, and the **resolved** writer profile. A requested
-    block size that GDAL clamps to its own grid does not change the digest,
-    because the resolved profile is what a reader sees.
-
-    Parameters
-    ----------
-    request : ExportRequest
-        Resolved export target.
-    mask : str or bool
-        Mask policy: ``True``/``"derived"`` for finiteness, ``"explicit"`` for a
-        caller-supplied support plane, ``False``/``"none"`` for no mask. An
-        explicit plane is recorded as a policy, not as its contents, because
-        the plane is derivable from the same committed product.
-    writer : mapping
-        Resolved writer profile returned by
-        :func:`faninsar.io.raster.write_cog`, or the profile the request would
-        resolve to when deciding reuse before writing.
-
-    Returns
-    -------
-    str
-        Lowercase hexadecimal SHA-256 digest.
-
-    """
-    payload = {
-        "asset_key": request.asset_key,
-        "composition": request.composition,
-        "contributing": [list(pair) for pair in request.contributing_write_ids],
-        "format_version": COG_FORMAT_VERSION,
-        "mask": mask if isinstance(mask, str) else bool(mask),
-        "selection": [list(pair) for pair in request.selection],
-        "source_write_id": request.source_write_id,
-        "writer": {str(key): _json_safe(value) for key, value in writer.items()},
-    }
-    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-
-
-def resolved_writer_profile(
-    *,
-    dtype: object,
-    nodata: float | None = None,
-    georeferenced: bool = False,
-    compress: str = "DEFLATE",
-    blocksize: int = 512,
-    overview_resampling: str = "average",
-) -> dict[str, object]:
-    """Predict the writer profile GDAL will produce for a COG.
-
-    Identity has to be known before the file exists and again when a later
-    request asks whether it may reuse that file. Both need one deterministic
-    answer, and rewriting tags on a published COG is not an option: opening a
-    finalized COG for update raises a layout-break error, and forcing it
-    through invalidates the file (verified). So this function normalizes the
-    request to what the driver actually emits.
-
-    The COG driver clamps block size to its own grid — a requested 256 and 512
-    both produce 512x512 blocks (verified) — and stores overview resampling in
-    the ``IMAGE_STRUCTURE`` domain rather than in ``profile``.
-
-    Parameters
-    ----------
-    dtype : str or numpy.dtype
-        Written sample dtype.
-    nodata : float or None, optional
-        NoData value written into the file. It is part of the identity because
-        a file written with one value serves different bytes to a reader than
-        the same samples written with another.
-    georeferenced : bool, optional
-        Whether a grid was supplied. An unreferenced file and a georeferenced
-        one with identical samples are not interchangeable.
-    compress : str, optional
-        Requested compression.
-    blocksize : int, optional
-        Requested tile size.
-    overview_resampling : str, optional
-        Requested overview kernel.
-
-    Returns
-    -------
-    dict
-        Normalized profile used for the identity digest.
-
-    """
-    return {
-        "driver": "COG",
-        "dtype": str(np.dtype(dtype)),
-        "compress": compress.casefold(),
-        "blocksize": int(blocksize),
-        "nodata": None if nodata is None else str(float(nodata)),
-        "georeferenced": bool(georeferenced),
-        "overview_resampling": overview_resampling.casefold(),
-    }
-
-
-def _json_safe(value: object) -> object:
-    """Convert one value into a JSON-stable form."""
-    if isinstance(value, np.generic):
-        return value.item()
-    if isinstance(value, np.ndarray):
-        return value.tolist()
-    if isinstance(value, dict):
-        return {str(key): _json_safe(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_json_safe(item) for item in value]
-    if isinstance(value, float) and not np.isfinite(value):
-        return str(value)
-    return value
 
 
 def export_label(asset_key: str, *, product_kind: str) -> str:
@@ -343,16 +213,8 @@ def export_label(asset_key: str, *, product_kind: str) -> str:
     return asset_key
 
 
-def _filesystem_key(path: Path) -> tuple[str, int] | str:
-    """Return a key that is equal for two paths naming one filesystem object.
-
-    ``Path.resolve()`` is not sufficient on a case-insensitive volume: two
-    differently-cased names resolve differently yet name the same file. For an
-    existing target the inode identifies it; for a target that does not exist
-    yet, the case-folded resolved path is the best available proxy, which is
-    what this workspace's filesystem will collapse.
-
-    """
+def _filesystem_key(path: Path) -> tuple[str, int] | tuple[str, str]:
+    """Return a key that is equal for two paths naming one filesystem object."""
     try:
         stat = path.stat()
     except OSError:
@@ -361,14 +223,14 @@ def _filesystem_key(path: Path) -> tuple[str, int] | str:
 
 
 def preflight_destinations(root: Path, destinations: Sequence[Path]) -> None:
-    """Reject unsafe or colliding destinations before any write.
+    """Reject unsafe, colliding, or directory destinations before any write.
 
-    Three conditions are checked in one pass, because each is cheap and each
-    must hold before the first payload or Item is written:
+    Every condition is checked in one pass because each must hold before the
+    first payload is written:
 
     - every destination stays inside ``root`` once resolved;
-    - no destination path component is a symlink, so a planted link cannot
-      redirect the write outside the export tree;
+    - no destination path component is a symlink;
+    - no destination names an existing directory;
     - no two destinations name one filesystem object, including case-variant
       names and hardlinks.
 
@@ -382,8 +244,8 @@ def preflight_destinations(root: Path, destinations: Sequence[Path]) -> None:
     Raises
     ------
     ValueError
-        If a destination escapes the root, a component is a symlink, or two
-        destinations alias.
+        If a destination escapes the root, a component is a symlink, the
+        target is a directory, or two destinations alias.
 
     """
     resolved_root = root.resolve()
@@ -395,6 +257,11 @@ def preflight_destinations(root: Path, destinations: Sequence[Path]) -> None:
                     f"destination path component is a symlink: {parent}",
                     ValueError,
                 )
+        if destination.is_dir():
+            reject(
+                f"destination is a directory, not a replaceable file: {destination}",
+                ValueError,
+            )
         resolved = destination.resolve()
         if resolved != resolved_root and resolved_root not in resolved.parents:
             reject(
@@ -412,156 +279,300 @@ def preflight_destinations(root: Path, destinations: Sequence[Path]) -> None:
 
 
 def _tags_for(request: ExportRequest) -> dict[str, object]:
-    """Return the allowlisted dataset tags for one export."""
+    """Return the allowlisted descriptive dataset tags for one export."""
     tags: dict[str, object] = {
         "ASSET": request.asset_key,
         "DOMAIN": request.domain,
-        "COG_FORMAT_VERSION": COG_FORMAT_VERSION,
-        "SOURCE_WRITE_ID": request.source_write_id,
-        "COMPOSITION": request.composition,
     }
-    date_token = request.date_token.replace("-", "_")
     if "-" in request.date_token:
         tags["PAIR"] = request.date_token
     else:
-        tags["DATE"] = date_token
+        tags["DATE"] = request.date_token
     if request.looks != (1, 1):
         tags["RANGE_LOOKS"] = request.looks[0]
         tags["AZIMUTH_LOOKS"] = request.looks[1]
-    for role, write_id in request.contributing_write_ids:
-        tags[f"INPUT_{role.upper()}"] = write_id
     return tags
 
 
-def export_cog(
+def resolve_export_target(
     request: ExportRequest,
-    values: np.ndarray,
+    path: str | Path | None,
     *,
-    path: str | Path | None = None,
-    grid: object | None = None,
-    mask: np.ndarray | bool = True,
-    nodata: float | None = None,
-    overwrite: bool = False,
-) -> CogExportItem:
-    """Write one resolved export request as a single COG.
-
-    Reuse is decided by the identity digest recorded in the file, so a caller
-    that changes the source, the selection, the mask policy, or an effective
-    writer setting gets a recompute rather than another request's bytes.
+    group_by_product: bool = True,
+) -> tuple[Path, Path]:
+    """Return ``(root, target)`` for one export request.
 
     Parameters
     ----------
     request : ExportRequest
-        Resolved export target.
-    values : numpy.ndarray
-        2-D samples to write.
+        Resolved destination label.
     path : str or pathlib.Path, optional
-        Destination file, or a directory to receive the generated filename.
-    grid : RasterGridSpec, optional
+        Exact ``.tif``/``.tiff`` file, explicit export root, or ``None`` for
+        the owning product's default root.
+    group_by_product : bool, optional
+        When an explicit directory is given and this is true, group the file
+        under ``<root>/<date-or-pair>/``. Collection callers resolve that
+        directory themselves and pass ``False`` so grouping happens once.
+
+    Returns
+    -------
+    tuple of (pathlib.Path, pathlib.Path)
+        Export root and complete destination file.
+
+    """
+    if path is None:
+        root = Path(request.default_root)
+        return root, root / request.filename
+    supplied = Path(path)
+    if supplied.suffix.lower() in {".tif", ".tiff"}:
+        return supplied.parent, supplied
+    if not group_by_product:
+        return supplied.parent, supplied / request.filename
+    return supplied, supplied / request.group_id / request.filename
+
+
+def _source_aliases(source: object) -> tuple[Path, ...]:
+    """Return existing raster paths owned by the source view and its inputs."""
+    products: list[object] = [
+        owner
+        for owner in (
+            getattr(source, "source", None),
+            getattr(source, "_product", None),
+            getattr(source, "_layout_product", None),
+        )
+        if owner is not None
+    ]
+    products.extend(getattr(source, "_upstream", ()) or ())
+    products.extend(getattr(source, "_burst_products", ()) or ())
+
+    aliases: list[Path] = []
+    for product in products:
+        assets = dict(getattr(product, "assets", {}) or {})
+        product_path = getattr(product, "path", None)
+        if product_path is None:
+            continue
+        for asset in assets.values():
+            href = asset.get("href") if isinstance(asset, dict) else None
+            if not isinstance(href, str):
+                continue
+            candidate = Path(product_path) / href
+            if candidate.suffix.lower() in {".tif", ".tiff"}:
+                aliases.append(candidate)
+    return tuple(aliases)
+
+
+def _preflight_one(root: Path, target: Path, source: object) -> None:
+    """Reject one unsafe target and source-file overwrite before reading."""
+    preflight_destinations(root, [target])
+    target_key = _filesystem_key(target)
+    for alias in _source_aliases(source):
+        if alias.resolve() == target.resolve() or _filesystem_key(alias) == target_key:
+            reject(
+                f"export destination would overwrite a source raster: {target}",
+                ValueError,
+            )
+
+
+def _finite_support(values: np.ndarray) -> np.ndarray:
+    """Return the finiteness fallback support of one sample array."""
+    if np.iscomplexobj(values):
+        return np.asarray(np.isfinite(values.real) & np.isfinite(values.imag))
+    return np.asarray(np.isfinite(values))
+
+
+def validate_mask_parameter(mask: np.ndarray | None, shape: tuple[int, int]) -> None:
+    """Reject a non-boolean, scalar, or shape-incompatible custom mask.
+
+    Parameters
+    ----------
+    mask : numpy.ndarray or None
+        Additional boolean exclusion, or ``None`` for automatic support.
+    shape : tuple of int
+        Final 2-D raster shape the mask must match.
+
+    Raises
+    ------
+    TypeError
+        If *mask* is not ``None`` or a numpy array.
+    ValueError
+        If the array is not boolean, not 2-D, or has the wrong shape.
+
+    """
+    if mask is None:
+        return
+    if not isinstance(mask, np.ndarray):
+        message = (
+            "mask must be None or a 2-D boolean numpy.ndarray additional "
+            f"exclusion; got {type(mask).__name__}"
+        )
+        raise TypeError(message)
+    if mask.dtype != np.bool_ or mask.ndim != 2:
+        message = (
+            "mask must be a 2-D boolean numpy.ndarray additional exclusion; "
+            f"got dtype={mask.dtype}, shape={mask.shape}"
+        )
+        raise ValueError(message)
+    if tuple(mask.shape) != tuple(shape):
+        message = (
+            f"mask shape {mask.shape} does not match the exported raster "
+            f"shape {tuple(shape)}"
+        )
+        raise ValueError(message)
+
+
+def grid_key(
+    *,
+    shape: tuple[int, int],
+    origin: tuple[int, int],
+    domain: object,
+    grid_identity: object,
+    crs: object,
+    transform: object,
+) -> tuple[object, ...]:
+    """Return the full final-grid identity needed to share one custom mask."""
+    transform_key = (
+        None if transform is None else tuple(float(value) for value in transform)  # type: ignore[union-attr]
+    )
+    return (
+        tuple(int(value) for value in shape),
+        tuple(int(value) for value in origin),
+        str(domain) if domain is not None else None,
+        str(grid_identity) if grid_identity is not None else None,
+        str(crs) if crs is not None else None,
+        transform_key,
+    )
+
+
+def finalize_report(
+    requested: Sequence[str],
+    outcomes: Mapping[str, CogExportItem],
+    root: Path | None,
+) -> CogExportReport:
+    """Return one report in request order and log a failure summary."""
+    items = tuple(outcomes[label] for label in requested if label in outcomes)
+    report = CogExportReport(
+        requested=tuple(requested),
+        items=items,
+        root=root,
+    )
+    if report.failed:
+        logger.warning(
+            "COG export: %d of %d targets failed",
+            len(report.failed),
+            len(items),
+        )
+    return report
+
+
+def _combined_support(
+    values: np.ndarray,
+    support: np.ndarray | None,
+    custom: np.ndarray | None,
+) -> np.ndarray:
+    """Return the mask written into the COG.
+
+    ``support`` is the authoritative persisted plane when the product has one;
+    finiteness is only a fallback. A custom mask is an additional exclusion,
+    never a replacement, and is rejected if it is not a boolean plane matching
+    the final raster.
+    """
+    validate_mask_parameter(custom, values.shape)
+    if support is not None:
+        resolved = np.asarray(support)
+        if resolved.shape != values.shape or resolved.dtype != np.bool_:
+            reject(
+                "source support plane does not match the exported raster",
+                ValueError,
+            )
+    else:
+        resolved = _finite_support(values)
+    if custom is None:
+        return resolved
+    return np.asarray(resolved & custom)
+
+
+def export_layer(
+    layer: object,
+    request: ExportRequest,
+    *,
+    root: Path,
+    target: Path,
+    mask: np.ndarray | None = None,
+    grid: object | None = None,
+    overwrite: bool = False,
+) -> CogExportItem:
+    """Export one already-resolved layer to an already-preflighted target.
+
+    This is the shared implementation behind ProductLayer, scene, IFG, and
+    collection exports. The caller resolves and preflights targets so a batch
+    can reject an unsafe plan before writing anything.
+
+    Parameters
+    ----------
+    layer : object
+        Layer handle exposing ``read()`` and ``valid_mask``.
+    request : ExportRequest
+        Destination label and descriptive tags.
+    root : pathlib.Path
+        Already-resolved export root used for preflight.
+    target : pathlib.Path
+        Complete destination file.
+    mask : numpy.ndarray, optional
+        Additional boolean exclusion intersected with the source support.
+    grid : object, optional
         Destination grid; ``None`` writes an unreferenced COG.
-    mask : bool or numpy.ndarray, optional
-        ``True`` derives validity from finiteness; a boolean ``(height, width)``
-        plane embeds that support directly, which is what a caller holding the
-        committed mask passes; ``False`` embeds none.
-    nodata : float, optional
-        NoData value written alongside the mask.
     overwrite : bool, optional
-        Replace an existing destination whose identity differs.
+        Replace an existing regular file unconditionally.
 
     Returns
     -------
     CogExportItem
-        Outcome of this one export.
+        Outcome of this target.
 
     """
-    if path is None:
-        # The documented default: ``<product>/cog/<generated name>``. A bare
-        # filename here would resolve against the process working directory,
-        # which is not the product tree.
-        target = Path(request.default_root) / request.filename
-    else:
-        target = Path(path)
-        if target.suffix.lower() not in {".tif", ".tiff"}:
-            target = target / request.filename
-
-    root = target.parent
-    try:
-        preflight_destinations(root, [target])
-    except ValueError as error:
-        return CogExportItem(
-            target=request.stem,
-            path=None,
-            status="failed",
-            reason=str(error),
-        )
-
-    tags = _tags_for(request)
-    mask_policy = "derived" if mask is True else "none" if mask is False else "explicit"
-    writer_profile = resolved_writer_profile(
-        dtype=np.asarray(values).dtype,
-        nodata=nodata,
-        georeferenced=grid is not None,
-    )
-    identity = export_identity(request, mask=mask_policy, writer=writer_profile)
-    tags["EXPORT_IDENTITY"] = identity
-
+    label = request.stem
+    # Preflight and mask-parameter validation are caller errors. They happen
+    # before existence skip so an invalid mask is never hidden by a skip.
+    _preflight_one(root, target, layer)
+    validate_mask_parameter(mask, tuple(layer.shape))  # type: ignore[attr-defined]
     if target.exists() and not overwrite:
-        recorded = _recorded_identity(target)
-        if recorded == identity:
+        if target.is_file() and not target.is_symlink():
             return CogExportItem(
-                target=request.stem,
+                target=label,
                 path=target,
-                status="reused",
-                identity=identity,
+                status="skipped",
             )
         return CogExportItem(
-            target=request.stem,
+            target=label,
             path=None,
             status="failed",
-            reason=(
-                f"destination {target} was written by a different export "
-                "request; pass overwrite=True to replace it"
-            ),
+            reason=f"destination is not a replaceable regular file: {target}",
         )
-
     try:
-        written, _resolved = write_cog(
+        values = np.asarray(layer.read())  # type: ignore[attr-defined]
+        support = layer.valid_mask  # type: ignore[attr-defined]
+        final_mask = _combined_support(values, support, mask)
+        written, _profile = write_cog(
             values,
             target,
             grid,  # type: ignore[arg-type]
-            nodata=nodata,
-            mask=mask,
+            nodata=None,
+            mask=final_mask,
             band_descriptions=[request.label],
-            tags=tags,
+            tags=_tags_for(request),
             overwrite=True,
         )
     except Exception as error:
-        logger.warning("COG export failed for %s: %s", request.stem, error)
+        # Source decode, dtype/shape read, support, and write failures are
+        # operational for this one target, not a malformed batch request.
+        logger.warning("COG export failed for %s: %s", label, error)
         return CogExportItem(
-            target=request.stem,
+            target=label,
             path=None,
             status="failed",
-            identity=identity,
             reason=str(error),
         )
-
-    return CogExportItem(
-        target=request.stem,
-        path=written,
-        status="written",
-        identity=identity,
-    )
-
-
-def _recorded_identity(path: Path) -> str | None:
-    """Return the export identity recorded in an existing COG, if any."""
-    import rasterio
-
-    try:
-        with rasterio.open(path) as dataset:
-            return dataset.tags().get("EXPORT_IDENTITY")
-    except Exception:
-        return None
+    return CogExportItem(target=label, path=written, status="written")
 
 
 _VIRTUAL_DERIVATIONS: dict[str, tuple[str, ...]] = {
@@ -574,12 +585,7 @@ _VIRTUAL_DERIVATIONS: dict[str, tuple[str, ...]] = {
 
 
 def _is_virtual_for(kind: str, asset_key: str, assets: Mapping[str, object]) -> bool:
-    """Return whether a layer is derived from a committed asset this product has.
-
-    A scene derives ``slc``/``amplitude``/``intensity``/``phase`` from its unit
-    payloads, which are named after burst tags rather than after the layer, so
-    any committed unit asset makes those derivations reachable.
-    """
+    """Return whether a layer is derived from a committed asset this product has."""
     sources = _VIRTUAL_DERIVATIONS.get(asset_key, ())
     if any(source in assets for source in sources):
         return True
@@ -595,18 +601,9 @@ def request_from_product(
     product: object,
     asset_key: str,
     label: str | None = None,
-    composition: str = "identity",
-    selection: Iterable[tuple[str, str]] = (),
-    contributing: Iterable[tuple[str, str]] = (),
-    origin: tuple[int, int] = (0, 0),
     looks: tuple[int, int] = (1, 1),
 ) -> ExportRequest:
     """Build an export request from a committed product and one asset key.
-
-    Every identity field is read from the product's own commit, so a later
-    export cannot claim a provenance it does not have. A product that does not
-    record a date, pair, or domain is refused rather than given a guessed
-    token.
 
     Parameters
     ----------
@@ -616,21 +613,13 @@ def request_from_product(
         Asset key to export.
     label : str, optional
         Export label; defaults to the branch-aware label for this product kind.
-    composition : str, optional
-        Normalized read mode that decides overlap handling.
-    selection : iterable of (str, str), optional
-        Normalized view selection.
-    contributing : iterable of (str, str), optional
-        ``(role, write_id)`` for every other product whose commit contributes.
-    origin : tuple of int, optional
-        ``(row, col)`` crop origin, recorded because it shifts the frame.
     looks : tuple of int, optional
         Range-first look factors.
 
     Returns
     -------
     ExportRequest
-        Fully identified export target.
+        Destination label.
 
     Raises
     ------
@@ -641,9 +630,6 @@ def request_from_product(
     properties = dict(getattr(product, "properties", {}) or {})
     kind = str(properties.get("faninsar:kind", ""))
     assets = dict(getattr(product, "assets", {}) or {})
-    # A virtual layer (``wrapped_phase``, ``amplitude``) is derived from a
-    # committed complex asset and stores no payload of its own. It is a valid
-    # export target, but only when the derivation source is committed.
     if asset_key not in assets and not _is_virtual_for(kind, asset_key, assets):
         reject(
             f"product {getattr(product, 'path', '?')} has no asset "
@@ -660,30 +646,84 @@ def request_from_product(
     raw_date = properties.get("faninsar:date")
     raw_pair = properties.get("faninsar:pair")
     if isinstance(raw_pair, (list, tuple)) and len(raw_pair) == 2:
-        date_token = f"{raw_pair[0]}-{raw_pair[1]}"
+        token = date_token(pair=(str(raw_pair[0]), str(raw_pair[1])))
     elif isinstance(raw_date, str) and raw_date:
-        date_token = raw_date
+        token = date_token(date=raw_date)
     else:
         reject(f"product kind {kind!r} records no date or pair", ValueError)
 
-    write_id = str(properties.get("faninsar:write_id", ""))
-    if not write_id:
-        reject("product records no write id", ValueError)
-
     product_path = getattr(product, "path", None)
-    default_root = str(Path(product_path) / "cog") if product_path else "cog"
-
+    default_root = str(Path(product_path)) if product_path else "."
+    unit = None
+    if properties.get("faninsar:representation") == "burst":
+        raw_unit = properties.get("faninsar:burst_id")
+        if isinstance(raw_unit, str) and raw_unit:
+            unit = raw_unit
     return ExportRequest(
         label=label or export_label(asset_key, product_kind=kind),
         asset_key=asset_key,
-        source_write_id=write_id,
         domain=domain,
-        looks=tuple(int(value) for value in looks),  # type: ignore[arg-type]
-        date_token=date_token,
-        contributing_write_ids=tuple(contributing),
-        composition=composition
-        if origin == (0, 0)
-        else f"{composition}@{origin[0]},{origin[1]}",
-        selection=tuple(selection),
+        looks=tuple(int(value) for value in looks),
+        date_token=token,
+        unit=unit,
         default_root=default_root,
     )
+
+
+def validate_layer_names(
+    layers: str | Sequence[str],
+    *,
+    available: Sequence[str],
+    constructible: Sequence[str],
+) -> tuple[str, ...]:
+    """Return requested layer names in order, deduplicated.
+
+    Parameters
+    ----------
+    layers : str or sequence of str
+        One name or a sequence of names.
+    available : sequence of str
+        Names accepted by this product family. An unknown name is a caller
+        error.
+    constructible : sequence of str
+        Names that no longer raise for an absent optional payload; names that
+        are known but not constructible fail per target.
+
+    Returns
+    -------
+    tuple of str
+        Requested names, order preserved.
+
+    Raises
+    ------
+    TypeError
+        If *layers* is not a string or a sequence of strings.
+    ValueError
+        If the request is empty or names an unknown layer.
+
+    """
+    if isinstance(layers, str):
+        requested = (layers,)
+    elif isinstance(layers, (list, tuple)):
+        requested = tuple(layers)
+        if any(not isinstance(name, str) for name in requested):
+            message = "layers must contain only strings"
+            raise TypeError(message)
+    else:
+        message = (
+            f"layers must be a str or a list/tuple of str; got {type(layers).__name__}"
+        )
+        raise TypeError(message)
+    if not requested:
+        message = "to_cog requires at least one layer name"
+        raise ValueError(message)
+    known = set(available) | set(constructible)
+    unknown = [name for name in requested if name not in known]
+    if unknown:
+        message = f"unknown layers {unknown!r}; available: {sorted(known)}"
+        raise ValueError(message)
+    ordered: list[str] = []
+    for name in requested:
+        if name not in ordered:
+            ordered.append(name)
+    return tuple(ordered)

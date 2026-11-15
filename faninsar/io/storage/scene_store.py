@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, Self
 import numpy as np
 
 from faninsar.core.sar_tools import Looks, coerce_looks
+from faninsar.io.naming import date_token, zarr_name
 from faninsar.io.storage._zarr_stac import (
     read_zarr_array,
     require_basename,
@@ -43,12 +44,43 @@ MERGED_SCENE_UNIT_TAG = "merged"
 SCENE_FOOTPRINT_ASSET = "footprint"
 SCENE_FOOTPRINT_HREF = "footprint.geojson"
 
+#: Raster layers public scene exports understand. Committed geometry assets
+#: are materialized lazily by their accessor; listing them here only says the
+#: name is a recognized layer, not that a payload currently exists.
+_SCENE_GEOMETRY_LAYER_NAMES = (
+    "latitude",
+    "longitude",
+    "height",
+    "incidence",
+    "azimuth",
+    "geom_flags",
+)
+_SCENE_LOS_LAYER_NAMES = ("los_east", "los_north", "los_up")
+_SCENE_EXPORTABLE_LAYERS = (
+    "slc",
+    "amplitude",
+    "intensity",
+    "phase",
+    *_SCENE_GEOMETRY_LAYER_NAMES,
+    *_SCENE_LOS_LAYER_NAMES,
+)
+
+
+def _scene_export_grid(layer: object) -> object | None:
+    """Return a scene layer's own destination grid, or ``None`` for radar."""
+    crs = getattr(layer, "crs", None)
+    if crs is None:
+        return None
+    return layer._export_grid(layer.shape)  # type: ignore[attr-defined]
+
+
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
     import geopandas as gpd
     import torch
 
+    from faninsar.io.cog import CogExportReport
     from faninsar.io.storage.product import Product
     from faninsar.network.layers import ProductLayer
     from faninsar.network.products import AssetKind
@@ -266,74 +298,37 @@ class CoregisteredSceneStore:
         self,
         path: str | Path | None = None,
         *,
-        name: str = "slc",
-        mask: bool = True,
+        layers: str | Sequence[str] = "slc",
+        mask: np.ndarray | None = None,
         overwrite: bool = False,
-    ) -> Path:
-        """Export one layer of this scene as one Cloud Optimized GeoTIFF.
+    ) -> CogExportReport:
+        """Export layers of this scene product through its read view.
 
-        Convenience for the single-scene case: it exports the complete
-        acquisition through the layer view, so the result is identical to
-        ``store.layers.<name>.to_cog(...)``. Narrow with
-        ``store.layers.sel(...)`` first when a subset is wanted.
+        This is a delegate only: selection and export semantics live on
+        :class:`SceneLayers`, so a store and its view cannot drift apart.
 
         Parameters
         ----------
         path : str or pathlib.Path, optional
-            Destination file, or a directory to receive the generated name.
-            ``None`` writes under ``<product>/cog/``.
-        name : str, optional
-            Layer to export: ``slc``, ``amplitude``, ``intensity``, or
-            ``phase``.
-        mask : bool, optional
-            Embed the committed support plane as the file's internal mask.
+            Exact file for one layer, export root directory, or ``None``.
+        layers : str or sequence of str, optional
+            Layer name(s) to export.
+        mask : numpy.ndarray, optional
+            Additional boolean exclusion.
         overwrite : bool, optional
-            Replace an existing destination written by a different export.
+            Replace existing regular-file targets.
 
         Returns
         -------
-        pathlib.Path
-            The written or reused file.
-
-        Examples
-        --------
-        >>> stack.scenes["20170110"].to_cog("out/test.cog.tif", overwrite=True)
-        ... # doctest: +SKIP
+        faninsar.io.cog.CogExportReport
+            Report from the bound read view.
 
         """
-        return getattr(self.layers, name).to_cog(
-            path=path, mask=mask, overwrite=overwrite
-        )
-
-    def export_cog(
-        self,
-        path: str | Path | None = None,
-        *,
-        name: str = "slc",
-        mask: bool = True,
-        overwrite: bool = False,
-    ) -> Any:
-        """Export one layer and return the receipt instead of only a path.
-
-        Parameters
-        ----------
-        path : str or pathlib.Path, optional
-            Destination, as in :meth:`to_cog`.
-        name : str, optional
-            Layer to export.
-        mask : bool, optional
-            Embed the committed support plane.
-        overwrite : bool, optional
-            Replace a destination written by a different export request.
-
-        Returns
-        -------
-        faninsar.io.cog.CogExportItem
-            Outcome, path, and identity of this one export.
-
-        """
-        return getattr(self.layers, name).export_cog(
-            path=path, mask=mask, overwrite=overwrite
+        return self.layers.to_cog(
+            path=path,
+            layers=layers,
+            mask=mask,
+            overwrite=overwrite,
         )
 
     def union_origin(self) -> tuple[int, int]:
@@ -708,6 +703,9 @@ class _PendingUnit:
     lineage: list[dict[str, str]]
     phase_state: dict[str, object] | None
     phase_screen: bool
+    slc_href: str
+    phase_href: str
+    valid_href: str
     burst_id: str | None = None
     valid_mask: bool = False
     absolute_burst_id: int | None = None
@@ -737,6 +735,10 @@ class SceneWriter:
         Canonical grid SHA-256; required for geo, derived for radar.
     crs, transform : optional
         Geographic CRS and affine transform (geo only).
+    mission : str, optional
+        Mission registry key supplied by the mission-owned producer. Persisted
+        so a reopened scene keeps its unit vocabulary without guessing it from
+        tag spelling. Legacy products may omit it.
     overwrite : bool, optional
         Replace an existing product on commit.
 
@@ -754,6 +756,7 @@ class SceneWriter:
         grid_identity: str | None = None,
         crs: object = None,
         transform: object = None,
+        mission: str | None = None,
         overwrite: bool = False,
     ) -> None:
         """Validate the product header and open its staging directory."""
@@ -782,6 +785,9 @@ class SceneWriter:
         self.grid_identity = identity
         self.crs = resolved_crs
         self.transform = resolved_transform
+        if mission is not None and (not isinstance(mission, str) or not mission):
+            reject_invalid_state("scene mission must be a non-empty string")
+        self.mission = mission
         self._writer = ProductWriter(root, kind=SCENE_KIND, overwrite=overwrite)
         self._units: dict[str, _PendingUnit] = {}
 
@@ -789,6 +795,30 @@ class SceneWriter:
     def staging(self) -> Path:
         """Return the staging directory (for scratch files owned by the unit)."""
         return self._writer.staging
+
+    def _unit_hrefs(self, tag: str) -> tuple[str, str, str]:
+        """Return the canonical SLC, phase-screen, and support names of a unit."""
+        token = date_token(date=self.date_id)
+        return (
+            zarr_name(
+                label="slc",
+                token=token,
+                domain=self.domain,
+                unit=tag,
+            ),
+            zarr_name(
+                label="phase_screen",
+                token=token,
+                domain=self.domain,
+                unit=tag,
+            ),
+            zarr_name(
+                label="valid",
+                token=token,
+                domain=self.domain,
+                unit=tag,
+            ),
+        )
 
     def add_unit(
         self,
@@ -842,11 +872,12 @@ class SceneWriter:
             else None
         )
         resolved_absolute_burst_id = _coerce_absolute_burst_id(absolute_burst_id)
-        write_zarr_array(self.staging / f"{tag}.slc.zarr", payload)
+        slc_href, phase_href, valid_href = self._unit_hrefs(tag)
+        write_zarr_array(self.staging / slc_href, payload)
         if phase_screen is not None:
-            write_zarr_array(self.staging / f"{tag}.phase.zarr", phase_screen)
+            write_zarr_array(self.staging / phase_href, phase_screen)
         if valid_mask is not None:
-            write_zarr_array(self.staging / f"{tag}.valid.zarr", np.asarray(valid_mask))
+            write_zarr_array(self.staging / valid_href, np.asarray(valid_mask))
         self._units[tag] = _PendingUnit(
             tag=tag,
             rows=int(payload.shape[0]),
@@ -856,6 +887,9 @@ class SceneWriter:
             lineage=[dict(item) for item in (scientific_lineage or ())],
             phase_state=dict(phase_state) if phase_state is not None else None,
             phase_screen=phase_screen is not None,
+            slc_href=slc_href,
+            phase_href=phase_href,
+            valid_href=valid_href,
             burst_id=resolved_burst_id,
             valid_mask=valid_mask is not None,
             absolute_burst_id=resolved_absolute_burst_id,
@@ -938,15 +972,17 @@ class SceneWriter:
             if unit.phase_screen:
                 fields["faninsar:phase_screen"] = f"{tag}.phase"
                 self._writer.add_asset(
-                    f"{tag}.phase", f"{tag}.phase.zarr", **{"faninsar:role": "phase"}
+                    f"{tag}.phase",
+                    unit.phase_href,
+                    **{"faninsar:role": "phase"},
                 )
             if unit.valid_mask:
                 self._writer.add_asset(
                     f"{tag}.valid",
-                    f"{tag}.valid.zarr",
+                    unit.valid_href,
                     **{"faninsar:role": "valid_mask"},
                 )
-            self._writer.add_asset(tag, f"{tag}.slc.zarr", **fields)
+            self._writer.add_asset(tag, unit.slc_href, **fields)
         header: dict[str, object] = {
             "faninsar:date": self.date_id,
             "faninsar:reference": self.reference_id,
@@ -958,6 +994,8 @@ class SceneWriter:
             "faninsar:flatten_stage": flatten_stage,
             **extra_properties,
         }
+        if self.mission is not None:
+            header.setdefault("faninsar:mission", self.mission)
         if self.crs is not None:
             header["proj:code"] = self.crs
             header["proj:transform"] = list(self.transform or ())
@@ -989,6 +1027,7 @@ def write_scene(
     grid_identity: str | None = None,
     crs: object = None,
     transform: object = None,
+    mission: str | None = None,
     inputs: Mapping[str, object] | None = None,
     properties: Mapping[str, object] | None = None,
     overwrite: bool = False,
@@ -1015,6 +1054,8 @@ def write_scene(
         Canonical grid SHA-256 (required for geo).
     crs, transform : optional
         Geographic CRS and affine transform (geo only).
+    mission : str, optional
+        Mission registry key persisted with the new product.
     inputs : mapping, optional
         Upstream products or write ids.
     properties : mapping, optional
@@ -1043,6 +1084,7 @@ def write_scene(
         grid_identity=grid_identity,
         crs=crs,
         transform=transform,
+        mission=mission,
         overwrite=overwrite,
     ) as writer:
         for unit in units:
@@ -2217,6 +2259,12 @@ class SceneLayers:
     _full: bool = False
     _session: GeocodeSession | None = field(default=None, repr=False, compare=False)
     _upstream: tuple[Product, ...] = field(default=(), repr=False, compare=False)
+    _merge_on_read: bool = field(default=False, repr=False, compare=False)
+    _merge_layout: MergeLayoutWindow | None = field(
+        default=None, repr=False, compare=False
+    )
+    _layout_product: Product | None = field(default=None, repr=False, compare=False)
+    _burst_products: tuple[Product, ...] = field(default=(), repr=False, compare=False)
 
     # ---- unit vocabulary ------------------------------------------------
 
@@ -2231,121 +2279,314 @@ class SceneLayers:
         return tuple(unit.tag for unit in self._active_units)
 
     @property
-    def unit_kind(self) -> str:
-        """Classify the unit vocabulary of this product.
+    def mission(self) -> str | None:
+        """Return the mission that owns this inventory, when known.
 
-        Ordered first-match-wins: ``NISAR_b*`` → ``"tile"``; a two- or
-        three-part tag whose last segment starts with ``b`` and whose head
-        is ``f``-prefixed or a bare swath → ``"burst"``; anything else →
-        ``"unit"``.
+        A committed product property wins. Otherwise a Stack-bound view asks
+        the Stack for its registered sensor key. Shared storage never infers a
+        mission from unit tag spelling.
         """
-        tags = self.unit_tags
-        if not tags:
-            return "unit"
-        if any(tag.startswith("NISAR_b") for tag in tags):
-            return "tile"
-        for tag in tags:
-            parts = tag.split("_")
-            if (
-                len(parts) == 3
-                and parts[0].startswith("f")
-                and parts[2].startswith("b")
-            ):
-                return "burst"
-            if len(parts) == 2 and parts[1].startswith("b"):
-                return "burst"
-        return "unit"
+        raw = self._store.properties.get("faninsar:mission")
+        if isinstance(raw, str) and raw:
+            return raw
+        session = self._session
+        key = getattr(session, "_sensor_registry_key", None)
+        return key if isinstance(key, str) and key else None
+
+    def _sensor(self) -> type[Any] | None:
+        """Return the registered mission adapter, or ``None`` for unknowns."""
+        name = self.mission
+        if name is None:
+            return None
+        from faninsar.missions.base import get_mission
+
+        try:
+            return get_mission(name)
+        except KeyError:
+            return None
+
+    def _unit_metadata(self) -> dict[str, tuple[object, ...]]:
+        """Return mission-owned auxiliary labels aligned with active units."""
+        sensor = self._sensor()
+        hook = None if sensor is None else getattr(sensor, "scene_unit_metadata", None)
+        if not callable(hook):
+            return {}
+        units = self._active_units
+        metadata = dict(hook(units))
+        resolved: dict[str, tuple[object, ...]] = {}
+        for name, values in metadata.items():
+            labels = tuple(values)
+            if len(labels) != len(units):
+                reject_invalid_state(
+                    f"mission scene coordinate {name!r} does not align with units"
+                )
+            resolved[str(name)] = labels
+        return resolved
+
+    @property
+    def unit_kind(self) -> str:
+        """Return the mission-declared unit vocabulary.
+
+        ``"burst"``/``"tile"`` come from the registered mission adapter. An
+        unknown or unbound mission is always the neutral ``"unit"``; a tag
+        that merely looks like a Sentinel-1 burst must not be classified here.
+        """
+        sensor = self._sensor()
+        kind = None if sensor is None else getattr(sensor, "scene_unit_kind", None)
+        return kind if kind in {"burst", "tile"} else "unit"
 
     @property
     def bursts(self) -> tuple[str, ...]:
-        """Return unit tags when this product is burst-organized (S1)."""
+        """Return unit tags when the mission declares a burst inventory."""
         if self.unit_kind != "burst":
             reject_invalid_state(
-                f"scene product units are {self.unit_kind}s, not bursts; "
-                "use `units` or `tiles`"
-            )
-        return self.unit_tags
-
-    @property
-    def tiles(self) -> tuple[str, ...]:
-        """Return unit tags when this product is tile-organized (NISAR)."""
-        if self.unit_kind != "tile":
-            reject_invalid_state(
-                f"scene product units are {self.unit_kind}s, not tiles; "
-                "use `units` or `bursts`"
+                f"scene product units are {self.unit_kind}s, not bursts; use `units`"
             )
         return self.unit_tags
 
     @property
     def swaths(self) -> tuple[str, ...]:
-        """Return the distinct swath names of a burst-organized product."""
-        if self.unit_kind != "burst":
-            return ()
-        return tuple(sorted({_tag_swath(tag) for tag in self.unit_tags}))
+        """Return mission-provided swath labels, when the mission exposes one."""
+        labels = self._unit_metadata().get("swath", ())
+        return tuple(sorted({str(label) for label in labels}))
+
+    # ---- inspection metadata -------------------------------------------
+
+    @property
+    def layers(self) -> list[str]:
+        """List raster layer names available on this view.
+
+        Committed Reference geometry assets appear only after they are
+        committed; listing never runs the geometry solve. Virtual LOS names
+        appear when their committed ``incidence``/``azimuth`` inputs exist.
+        """
+        names = {"slc", "amplitude", "intensity", "phase"}
+        if self._store.is_reference:
+            from faninsar.io.storage.product import open_product
+            from faninsar.io.storage.scene_geometry import (
+                SCENE_GEOMETRY_ASSETS,
+                VIRTUAL_LOS_LAYERS,
+            )
+
+            assets = set(open_product(self._store.root, kind=SCENE_KIND).assets)
+            names.update(name for name in SCENE_GEOMETRY_ASSETS if name in assets)
+            if {"incidence", "azimuth"} <= assets:
+                names.update(VIRTUAL_LOS_LAYERS)
+        return sorted(names)
+
+    def _frame_shape(self) -> tuple[int, int]:
+        """Return the default SLC/raster read frame for this view."""
+        if self._full or self._merge_on_read:
+            return self._store.grid_shape
+        return self.active_extent()
+
+    @property
+    def dims(self) -> Mapping[str, int]:
+        """Return immutable ``unit``/``y``/``x`` dimension sizes.
+
+        ``unit`` is the selected inventory axis. ``y`` and ``x`` describe this
+        view's default SLC frame (selected bounding box, or the full common
+        grid after :meth:`full`), not the inventory's union of every unit.
+        """
+        from types import MappingProxyType
+
+        height, width = self._frame_shape()
+        return MappingProxyType(
+            {"unit": len(self._active_units), "y": height, "x": width}
+        )
+
+    @property
+    def sizes(self) -> Mapping[str, int]:
+        """Return the same immutable dimension sizes as :attr:`dims`."""
+        return self.dims
+
+    @property
+    def coords(self) -> Any:
+        """Return detached genuine xarray coordinates for this view.
+
+        The ``unit`` coordinate is the only inventory index. Mission metadata
+        such as Sentinel-1 ``swath`` is attached as an auxiliary coordinate on
+        that dimension, so it never masquerades as a unique index. No pixel
+        vectors or dummy raster arrays are constructed.
+        """
+        import xarray as xr
+
+        labels = self.unit_tags
+        data: dict[str, object] = {
+            "unit": ("unit", list(labels)),
+            "date": self._store.date_id,
+            "reference": self._store.reference_id,
+        }
+        mission = self.mission
+        if mission is not None:
+            data["mission"] = mission
+        for name, values in self._unit_metadata().items():
+            if name == "unit":
+                reject_invalid_state("mission scene coordinate may not be 'unit'")
+            data[name] = ("unit", list(values))
+        return xr.Coordinates(data)
+
+    @property
+    def indexes(self) -> Any:
+        """Return genuine pandas indexes; normally ``unit`` only."""
+        return self.coords.indexes
+
+    @property
+    def attrs(self) -> dict[str, object]:
+        """Return detached descriptive metadata for this view."""
+        height, width = self._frame_shape()
+        full = self._full or self._merge_on_read
+        sensor = self._sensor()
+        aliases = tuple(
+            sorted(
+                getattr(sensor, "scene_selection_aliases", {})
+                if sensor is not None
+                else {}
+            )
+        )
+        return {
+            "mission": self.mission,
+            "domain": self._store.domain,
+            "crs": self._store.crs,
+            "date": self._store.date_id,
+            "reference": self._store.reference_id,
+            "source_write_id": self._store.write_id,
+            "common_grid_shape": tuple(self._store.grid_shape),
+            "shape": (height, width),
+            "origin": (0, 0) if full else self.active_origin(),
+            "frame": "full" if full else "bbox",
+            "aliases": aliases,
+            "layers": tuple(self.layers),
+        }
+
+    def _layer_shape(self, name: str) -> tuple[int, int]:
+        """Return one layer's declared frame shape without reading samples."""
+        if name in {
+            "latitude",
+            "longitude",
+            "height",
+            "incidence",
+            "azimuth",
+            "geom_flags",
+        } or name in {
+            "los_east",
+            "los_north",
+            "los_up",
+        }:
+            return self._store.grid_shape
+        return self._frame_shape()
 
     # ---- selection ------------------------------------------------------
+
+    @staticmethod
+    def _selector_values(value: object, name: str) -> tuple[str, ...]:
+        """Normalize one selector to labels without iterating a scalar string."""
+        if isinstance(value, str):
+            return (value,)
+        try:
+            values = tuple(value)  # type: ignore[arg-type]
+        except TypeError as error:
+            message = f"selector {name}= must be a string or sequence of strings"
+            raise TypeError(message) from error
+        if any(not isinstance(item, str) for item in values):
+            message = f"selector {name}= must contain only strings"
+            raise TypeError(message)
+        return values
 
     def sel(
         self,
         *,
         units: tuple[str, ...] | list[str] | None = None,
-        bursts: tuple[str, ...] | list[str] | None = None,
-        tiles: tuple[str, ...] | list[str] | None = None,
-        swaths: tuple[str, ...] | list[str] | None = None,
+        unit: str | tuple[str, ...] | list[str] | None = None,
+        **selectors: object,
     ) -> SceneLayers:
-        """Return a view narrowed to a unit subset.
+        """Return a view narrowed to a unit subset and mission filters.
 
-        At most one of ``units=``/``bursts=``/``tiles=`` names the selected
-        tags; ``swaths=`` is honoured only on a ``burst``-kind product and
-        may be used alone or to expand a tag selection with the named
-        swaths' units. The default read window is the selected units'
-        union bounding box; :meth:`full` returns a view pinned to the
-        common grid. Mirrors the xarray ``sel`` dims-as-kwargs vocabulary
-        used by :meth:`StackInterferogramCollection.sel`.
+        Parameters
+        ----------
+        units : str or sequence of str, optional
+            Neutral unit labels. Retained for compatibility with the previous
+            view vocabulary.
+        unit : str or sequence of str, optional
+            Canonical coordinate name shown by :attr:`indexes`; accepted for
+            xarray-aligned selection. A scalar string selects one label and is
+            never iterated character by character.
+        **selectors : object
+            Mission-owned aliases. Sentinel-1 accepts ``bursts=`` (unit alias)
+            and ``swaths=`` (an auxiliary-coordinate filter that intersects any
+            unit selection). Unknown aliases fail with the available names.
+
+        Returns
+        -------
+        SceneLayers
+            A view that keeps the owning product and the same merge-on-read
+            binding; only its unit selection changes.
+
         """
-        provided = [
-            name
-            for name, value in (
-                ("units", units),
-                ("bursts", bursts),
-                ("tiles", tiles),
-            )
-            if value is not None
-        ]
-        if len(provided) > 1:
+        if units is not None and unit is not None:
+            reject_invalid_state("sel() accepts units= or unit=, not both")
+        sensor = self._sensor()
+        aliases = (
+            dict(getattr(sensor, "scene_selection_aliases", {}))
+            if sensor is not None
+            else {}
+        )
+        available = ("unit", "units", *sorted(aliases))
+        selected_label = units if units is not None else unit
+        requested: set[str] | None = (
+            None
+            if selected_label is None
+            else set(self._selector_values(selected_label, "unit"))
+        )
+        metadata_filters: dict[str, set[str]] = {}
+        for name, value in selectors.items():
+            target = aliases.get(name)
+            if target is None:
+                reject_invalid_state(
+                    f"unknown scene selector {name}=; available selectors: "
+                    f"{list(available)}"
+                )
+            values = set(self._selector_values(value, name))
+            if target == "units":
+                if requested is not None:
+                    reject_invalid_state(
+                        "sel() accepts one unit selector; unit/units and "
+                        f"{name}= cannot be combined"
+                    )
+                requested = values
+            else:
+                metadata_filters.setdefault(target, set()).update(values)
+        if requested is None and not metadata_filters:
+            reject_invalid_state("sel() requires at least one selector")
+
+        universe = set(self.unit_tags)
+        tags = universe if requested is None else requested
+        unknown = sorted(tags - universe)
+        if unknown:
             reject_invalid_state(
-                "sel() accepts at most one of units=, bursts=, or tiles="
+                f"scene units not in this view: {unknown!r}; "
+                f"available: {sorted(universe)}"
             )
-        kind = self.unit_kind
-        if provided:
-            name = provided[0]
-            value = {"units": units, "bursts": bursts, "tiles": tiles}[name]
-            expected = {"burst": "bursts", "tile": "tiles", "unit": "units"}[kind]
-            if name not in {expected, "units"}:
+        metadata = self._unit_metadata()
+        for coordinate, values in metadata_filters.items():
+            if coordinate not in metadata:
                 reject_invalid_state(
-                    f"scene product units are {kind}s; use {expected}= "
-                    f"(or the neutral units=), not {name}="
+                    f"scene selector coordinate {coordinate!r} is not provided "
+                    f"by mission {self.mission!r}"
                 )
-            tags = frozenset(str(tag) for tag in value or ())
-        else:
-            tags = frozenset()
-        if swaths is not None:
-            if kind != "burst":
-                reject_invalid_state(
-                    "swaths= is only valid on burst-organized (Sentinel-1) "
-                    "scene products"
+            aligned = {
+                unit.tag
+                for unit, label in zip(
+                    self._active_units, metadata[coordinate], strict=True
                 )
-            swath_set = {str(s) for s in swaths}
-            swath_tags = {tag for tag in self.unit_tags if _tag_swath(tag) in swath_set}
-            tags = frozenset(set(tags) | swath_tags) if tags else frozenset(swath_tags)
+                if str(label) in values
+            }
+            tags &= aligned
         if not tags:
             reject_invalid_state("sel() produced an empty unit selection")
-        unknown = sorted(set(tags) - set(self.unit_tags))
-        if unknown:
-            reject_invalid_state(f"scene units not in the product: {unknown!r}")
         from dataclasses import replace
 
-        return replace(self, _selection=tags)
+        return replace(self, _selection=frozenset(tags))
 
     def full(self) -> SceneLayers:
         """Return a view pinned to the full common grid.
@@ -2402,6 +2643,26 @@ class SceneLayers:
     # to this view. Reaching through ``.store`` is one explicit hop and keeps
     # both contracts readable, instead of mirroring fifty-odd members so that
     # a caller cannot tell which object owns what.
+
+    @property
+    def root(self) -> Path:
+        """Return the product root that owns this view's payloads."""
+        return self._store.root
+
+    @property
+    def date_id(self) -> str:
+        """Return the acquisition date id of the owning scene product."""
+        return self._store.date_id
+
+    @property
+    def domain(self) -> str:
+        """Return the owning product's coordinate domain."""
+        return self._store.domain
+
+    @property
+    def crs(self) -> str | None:
+        """Return the owning product's map CRS, or ``None`` for radar."""
+        return self._store.crs
 
     @property
     def store(self) -> CoregisteredSceneStore:
@@ -2465,9 +2726,24 @@ class SceneLayers:
         from faninsar.network.layers import ProductLayer
 
         store = _store if _store is not None else self._store
-        full = self._full or _full_grid
+        full = self._full or _full_grid or self._merge_on_read
         extent = None if full else self.active_extent()
         origin = (0, 0) if full else self.active_origin()
+        layout = self._merge_layout
+        if self._merge_on_read and layout is not None and self._selection is not None:
+            from faninsar.network.layers import _crop_committed_layout
+
+            selected_origin = self.active_origin()
+            selected_extent = self.active_extent()
+            layout = _crop_committed_layout(
+                layout,
+                (
+                    selected_origin[0],
+                    selected_origin[0] + selected_extent[0],
+                    selected_origin[1],
+                    selected_origin[1] + selected_extent[1],
+                ),
+            )
         product = open_product(store.root, kind=SCENE_KIND)
         return ProductLayer(
             product,
@@ -2481,6 +2757,10 @@ class SceneLayers:
             _scene_selection=self._selection,
             _upstream=self._upstream,
             _session=self._session,
+            _merge_on_read=self._merge_on_read,
+            _merge_layout=layout,
+            _layout_product=self._layout_product,
+            _burst_products=self._burst_products,
         )
 
     # ---- raster layers ---------------------------------------------------
@@ -2611,88 +2891,267 @@ class SceneLayers:
         self,
         path: str | Path | None = None,
         *,
-        name: str = "slc",
-        mask: bool = True,
+        layers: str | Sequence[str] = "slc",
+        mask: np.ndarray | None = None,
         overwrite: bool = False,
-    ) -> Path:
-        """Export one layer of this scene view as one Cloud Optimized GeoTIFF.
+    ) -> CogExportReport:
+        """Export selected raster layers of this scene view as COGs.
 
-        This is the direct shortcut for a single scene: ``store.to_cog(...)``
-        behaves like ``store.layers.<name>.to_cog(...)``. Use
-        :meth:`ProductLayer.to_cog` on the layer itself when a different layer
-        is wanted, and :meth:`StackSceneCollection.to_cog` for a whole date
-        range.
+        One existing target is skipped before any raster or support plane is
+        read. A missing committed optional layer becomes a failed item; a
+        malformed request (unknown name, empty selection, exact file for more
+        than one layer, incompatible custom mask) is a caller error raised
+        before any write.
 
         Parameters
         ----------
         path : str or pathlib.Path, optional
-            Destination file, or a directory to receive the generated name.
-            ``None`` writes to ``<product>/cog/``.
-        name : str, optional
-            Layer to export. One of ``slc``, ``amplitude``, ``intensity``,
-            ``phase``; ``valid_mask`` is available on the layer view.
-        mask : bool, optional
-            Embed the committed support plane as the file's internal mask.
+            Exact ``.tif``/``.tiff`` for one layer, an export root directory,
+            or ``None`` for the product root beside its Zarr payloads. A
+            directory receives ``<root>/<date>/<generated>.cog.tif``.
+        layers : str or sequence of str, optional
+            Layer name(s), order-preserving and deduplicated.
+        mask : numpy.ndarray, optional
+            Additional boolean exclusion intersected with persisted support.
         overwrite : bool, optional
-            Replace an existing destination written by a different export.
+            Replace an existing regular file unconditionally.
 
         Returns
         -------
-        pathlib.Path
-            The written or reused file.
-
-        Examples
-        --------
-        >>> store = stack.scenes["20170110"]
-        >>> store.to_cog("out/scene.cog.tif", name="amplitude")  # doctest: +SKIP
+        faninsar.io.cog.CogExportReport
+            One item per requested layer.
 
         """
-        layer = getattr(self, name)
-        return layer.to_cog(path=path, mask=mask, overwrite=overwrite)
+        from faninsar.io.cog import (
+            CogExportItem,
+            ExportRequest,
+            _preflight_one,
+            export_layer,
+            finalize_report,
+            grid_key,
+            preflight_destinations,
+            validate_layer_names,
+            validate_mask_parameter,
+        )
 
-    def export_cog(
-        self,
-        path: str | Path | None = None,
-        *,
-        name: str = "slc",
-        mask: bool = True,
-        overwrite: bool = False,
-    ) -> Any:
-        """Export one layer and return the full receipt instead of a path.
+        known = _SCENE_EXPORTABLE_LAYERS
+        requested = validate_layer_names(
+            layers,
+            available=tuple(self.layers),
+            constructible=known,
+        )
+        supplied = None if path is None else Path(path)
+        if (
+            supplied is not None
+            and supplied.suffix.lower() in {".tif", ".tiff"}
+            and len(requested) != 1
+        ):
+            message = (
+                "an exact .tif destination is only valid for one layer; "
+                f"use a directory for {list(requested)!r}"
+            )
+            raise ValueError(message)
+        planned: list[tuple[str, ExportRequest, Path, Path, tuple[object, ...]]] = []
+        for name in requested:
+            full = name in _SCENE_GEOMETRY_LAYER_NAMES or name in _SCENE_LOS_LAYER_NAMES
+            shape = self._store.grid_shape if full else self._frame_shape()
+            origin = (
+                (0, 0)
+                if full or self._full or self._merge_on_read
+                else self.active_origin()
+            )
+            validate_mask_parameter(mask, shape)
+            key = grid_key(
+                shape=shape,
+                origin=origin,
+                domain=self._store.domain,
+                grid_identity=self._store.grid_identity,
+                crs=self._store.crs,
+                transform=self._store.transform,
+            )
+            request = ExportRequest(
+                label=name,
+                asset_key=name,
+                domain=self._store.domain,
+                looks=(1, 1),
+                date_token=self._store.date_id,
+                default_root=str(self._store.root),
+            )
+            if supplied is None:
+                root = Path(request.default_root)
+                target = root / request.filename
+            elif supplied.suffix.lower() in {".tif", ".tiff"}:
+                root, target = supplied.parent, supplied
+            else:
+                root = supplied
+                target = supplied / request.group_id / request.filename
+            planned.append((name, request, root, target, key))
+        if mask is not None:
+            keys = {key for *_, key in planned}
+            if len(keys) > 1:
+                message = (
+                    "one custom mask cannot be shared by layers with different "
+                    f"final grids; export them separately: {sorted(keys, key=repr)!r}"
+                )
+                raise ValueError(message)
 
-        Parameters
-        ----------
-        path : str or pathlib.Path, optional
-            Destination, as in :meth:`to_cog`.
-        name : str, optional
-            Layer to export.
-        mask : bool, optional
-            Embed the committed support plane.
-        overwrite : bool, optional
-            Replace a destination written by a different export request.
+        # Destination safety is one batch decision, before any raster, support
+        # plane, or lazy geometry materialization is touched. Grouping by root
+        # also catches aliases between different layers/dates in one root.
+        targets_by_root: dict[Path, list[Path]] = {}
+        for _name, _request, root, target, _key in planned:
+            targets_by_root.setdefault(root, []).append(target)
+        for root, targets in targets_by_root.items():
+            preflight_destinations(root, targets)
+        for _name, _request, root, target, _key in planned:
+            _preflight_one(root, target, self)
 
-        Returns
-        -------
-        faninsar.io.cog.CogExportItem
-            Outcome, path, and identity of this one export.
-
-        """
-        layer = getattr(self, name)
-        return layer.export_cog(path=path, mask=mask, overwrite=overwrite)
+        outcomes: dict[str, CogExportItem] = {}
+        resolved: list[tuple[str, ExportRequest, Path, Path, object]] = []
+        for name, request, root, target, _key in planned:
+            label = f"{self._store.date_id}/{name}"
+            if (
+                target.exists()
+                and not overwrite
+                and target.is_file()
+                and not target.is_symlink()
+            ):
+                outcomes[label] = CogExportItem(
+                    target=label, path=target, status="skipped"
+                )
+                continue
+            try:
+                layer = getattr(self, name)
+            except Exception as error:
+                outcomes[label] = CogExportItem(
+                    target=label,
+                    path=None,
+                    status="failed",
+                    reason=str(error),
+                )
+                continue
+            validate_mask_parameter(mask, layer.shape)
+            resolved.append((name, request, root, target, layer))
+        for name, request, root, target, layer in resolved:
+            label = f"{self._store.date_id}/{name}"
+            try:
+                grid = _scene_export_grid(layer)
+            except Exception as error:
+                outcomes[label] = CogExportItem(
+                    target=label,
+                    path=None,
+                    status="failed",
+                    reason=str(error),
+                )
+                continue
+            item = export_layer(
+                layer,
+                request,
+                root=root,
+                target=target,
+                mask=mask,
+                grid=grid,
+                overwrite=overwrite,
+            )
+            outcomes[label] = CogExportItem(
+                target=label,
+                path=item.path,
+                status=item.status,
+                reason=item.reason,
+            )
+        requested_labels = tuple(f"{self._store.date_id}/{name}" for name in requested)
+        report_root = (
+            None
+            if supplied is None
+            else (
+                supplied.parent
+                if supplied.suffix.lower() in {".tif", ".tiff"}
+                else supplied
+            )
+        )
+        return finalize_report(requested_labels, outcomes, report_root)
 
     def __repr__(self) -> str:
-        """Return a concise summary of this scene layer view."""
+        """Return a bounded xarray-like text summary of this view."""
         selected = (
             len(self._selection)
             if self._selection is not None
             else len(self._store.units)
         )
-        frame = "full" if self._full else "bbox"
-        return (
-            f"SceneLayers(date={self._store.date_id!r}, kind={self.unit_kind!r}, "
-            f"units={selected}/{len(self._store.units)}, frame={frame!r}, "
-            f"layers=['slc', 'amplitude', 'intensity', 'phase'])"
+        frame = "full" if self._full or self._merge_on_read else "bbox"
+        dims = ", ".join(f"{name}={size}" for name, size in self.dims.items())
+        coords = ["unit", "date", "reference"]
+        if self.mission is not None:
+            coords.append("mission")
+        coords.extend(self._unit_metadata())
+        return "\n".join(
+            (
+                (
+                    f"SceneLayers(date={self._store.date_id!r}, "
+                    f"kind={self.unit_kind!r}, "
+                    f"units={selected}/{len(self._store.units)}, frame={frame!r})"
+                ),
+                f"Dimensions: {dims}",
+                f"Coordinates: {', '.join(coords)}",
+                f"Indexes: {', '.join(self.indexes)}",
+                "Raster layers: " + ", ".join(self.layers),
+                (
+                    f"Attributes: mission={self.mission!r}, "
+                    f"domain={self._store.domain!r}, "
+                    f"reference={self._store.reference_id!r}, "
+                    f"source_write_id={self._store.write_id!r}"
+                ),
+            )
         )
+
+    def _repr_html_(self) -> str:
+        """Return an xarray-style HTML summary without reading rasters."""
+        from html import escape
+
+        from xarray.core.options import OPTIONS
+
+        from faninsar.plotting.render import formatting_html
+
+        if OPTIONS["display_style"] == "text":
+            return f"<pre>{escape(repr(self))}</pre>"
+
+        dims = dict(self.dims)
+        dims_html = formatting_html.format_dims(
+            dims, {"unit": self.indexes.get("unit")}
+        )
+        dims_html += "<div>Dimensions without coordinates: y, x</div>"
+        header = [
+            "<div class='xr-obj-type'>faninsar.SceneLayers</div>",
+            f"<div class='xr-array-name'>{escape(repr(self._store.date_id))}</div>",
+            dims_html,
+        ]
+        raster_entries = [
+            {
+                "name": name,
+                "shape": self._layer_shape(name),
+                "frame": (
+                    "full"
+                    if name in _SCENE_GEOMETRY_LAYER_NAMES
+                    or name in _SCENE_LOS_LAYER_NAMES
+                    else ("full" if self._full or self._merge_on_read else "bbox")
+                ),
+                "available": name in self.layers,
+            }
+            for name in self.layers
+        ]
+        sections = [
+            formatting_html.collapsible_section(
+                "Dimensions",
+                inline_details=dims_html,
+                enabled=False,
+                collapsed=True,
+            ),
+            formatting_html.coord_section(self.coords),
+            formatting_html.raster_layer_section(raster_entries),
+            formatting_html.index_section(dict(self.indexes)),
+            formatting_html.attr_section(self.attrs),
+        ]
+        return formatting_html._obj_repr(self, header, sections)
 
 
 __all__ = [

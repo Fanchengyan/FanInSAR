@@ -1499,6 +1499,7 @@ def make_nisar_scene_provider(
                 reference_dir,
                 date_id=primary_date,
                 reference_id=primary_date,
+                mission="nisar",
                 overwrite=True,
                 **header,  # type: ignore[arg-type]
             )
@@ -1507,6 +1508,7 @@ def make_nisar_scene_provider(
             scene_dir,
             date_id=secondary_date,
             reference_id=primary_date,
+            mission="nisar",
             overwrite=True,
             **header,  # type: ignore[arg-type]
         )

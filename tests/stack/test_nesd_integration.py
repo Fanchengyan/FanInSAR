@@ -325,7 +325,7 @@ def test_equal_effective_correction_reuses_scene_but_new_correction_reapplies(
     stack.measure_misreg()
     stack.coregister_scenes()
     assert calls == ["20160113"]
-    first_scene = stack.scenes["20160113"]
+    first_scene = stack.scenes["20160113"].store
     historical_solution = first_scene.inputs["misreg"]
 
     # A new aggregate solution id with the same effective correction must not
@@ -339,8 +339,8 @@ def test_equal_effective_correction_reuses_scene_but_new_correction_reapplies(
     stack._misreg_solution_key = None
     stack.coregister_scenes()
     assert calls == ["20160113"]
-    assert stack.scenes["20160113"].write_id == first_scene.write_id
-    assert stack.scenes["20160113"].inputs["misreg"] == historical_solution
+    assert stack.scenes["20160113"].store.write_id == first_scene.write_id
+    assert stack.scenes["20160113"].store.inputs["misreg"] == historical_solution
 
     # A changed measured correction re-solves and reapplies exactly one scene.
     stack.arcs = [replace(stack.arcs[0], range_shift_px=0.25, range_sigma_px=0.01)]

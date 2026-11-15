@@ -129,7 +129,11 @@ def test_virtual_ion_layers_read_corrected_complex_and_write_nothing(
     ordinary = store.read_layer("wrapped")
     np.testing.assert_allclose(ordinary[0, 0], 0.0, atol=1e-5)
     names = sorted(path.name for path in (store.root / "complex_ion").iterdir())
-    assert names == ["complex.zarr", "item.json", "valid_mask.zarr"]
+    assert names == [
+        "complex_ion_20240101-20240113_radar.zarr",
+        "item.json",
+        "valid_mask_ion_20240101-20240113_radar.zarr",
+    ]
 
 
 def test_unwrapped_ion_components_do_not_follow_ordinary_unwrap(

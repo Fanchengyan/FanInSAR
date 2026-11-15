@@ -19,6 +19,7 @@ from faninsar.io.storage.ifg_store import (
     write_unwrapped_artifact,
 )
 from faninsar.io.storage.merge_layout import publish_merge_layout
+from faninsar.io.storage.product import open_product
 from faninsar.io.storage.scene_store import (
     CoregisteredSceneStore,
     build_scene_merge_layout,
@@ -796,7 +797,9 @@ def test_live_stack_network_view_exposes_committed_ifg_pairs(
     ]
     assert ifg_products
     assert all(
-        product.asset_location.endswith("complex.zarr") for product in ifg_products
+        Path(product.asset_location)
+        == open_product(Path(product.asset_location).parent).asset_path("complex")
+        for product in ifg_products
     )
     assert all(Path(product.asset_location).is_dir() for product in ifg_products)
     opened = network.interferograms.open_stack("complex")
@@ -1096,7 +1099,7 @@ def test_scene_artifacts_flow_through_merge_and_spatial_unwrap(
         bound = (
             {}
             if date_id == "20240101"
-            else {"reference": stack.scenes["20240101"].write_id}
+            else {"reference": stack.scenes["20240101"].store.write_id}
         )
         write_scene(
             stack.config.work_dir / "coreg" / date_id,
@@ -1107,6 +1110,7 @@ def test_scene_artifacts_flow_through_merge_and_spatial_unwrap(
             grid_shape=(4, 4),
             wavelength_m=0.056,
             inputs=bound,
+            mission="sentinel1",
         )
 
     stack.form_interferograms(multilook=(1, 1))
@@ -1272,7 +1276,7 @@ def test_coregister_redoes_scene_aligned_to_another_reference(
     monkeypatch.setattr(stack, "_reject_nesd_apply_without_constants", lambda: None)
     stack.coregister_scenes(dates=[date_id])
     assert redone == [date_id]
-    assert stack.scenes[date_id].reference_id == stack.reference
+    assert stack.scenes[date_id].store.reference_id == stack.reference
     assert stack._reuse_scene(date_id, identity)
 
 

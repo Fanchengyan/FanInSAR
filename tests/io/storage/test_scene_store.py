@@ -151,8 +151,12 @@ def test_reference_and_secondary_products_hold_one_payload_each(
     assert reference_store.role == "reference"
     assert reference_store.is_reference
     assert secondary_store.role == "secondary"
-    assert sorted(path.name for path in first.glob("*.zarr")) == ["IW1_b0.slc.zarr"]
-    assert sorted(path.name for path in second.glob("*.zarr")) == ["IW1_b0.slc.zarr"]
+    assert sorted(path.name for path in first.glob("*.zarr")) == [
+        "slc_20240101_IW1_b0_radar.zarr"
+    ]
+    assert sorted(path.name for path in second.glob("*.zarr")) == [
+        "slc_20240113_IW1_b0_radar.zarr"
+    ]
     payload, _ = secondary_store.read("IW1_b0")
     np.testing.assert_array_equal(payload, secondary)
     assert secondary_store.inputs == {"reference": reference_store.write_id}
@@ -292,8 +296,8 @@ def test_scene_product_publishes_zarr_assets_in_one_stac_item(tmp_path: Path) ->
     _, root = _write_pair(tmp_path, data, data)
 
     assert sorted(path.name for path in root.iterdir()) == [
-        "IW1_b0.slc.zarr",
         "item.json",
+        "slc_20240113_IW1_b0_radar.zarr",
     ]
     item = json.loads((root / "item.json").read_text())
     assert item["type"] == "Feature"
@@ -304,7 +308,7 @@ def test_scene_product_publishes_zarr_assets_in_one_stac_item(tmp_path: Path) ->
     assert properties["faninsar:shape"] == [2, 3]
     assert len(properties["faninsar:grid_identity"]) == 64
     asset = item["assets"]["IW1_b0"]
-    assert asset["href"] == "IW1_b0.slc.zarr"
+    assert asset["href"] == "slc_20240113_IW1_b0_radar.zarr"
     assert asset["faninsar:role"] == "slc"
     assert not list(root.rglob("*.npy"))
     assert CoregisteredSceneStore.open(root).domain == "radar"

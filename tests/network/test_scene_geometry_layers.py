@@ -176,11 +176,11 @@ def test_secondary_geometry_layer_raises(tmp_path: Path) -> None:
     """A secondary's geometry layer fails fast: fields are Reference-bound."""
     stack = _stack_with_geometry(tmp_path)
     secondary = stack.scenes["20240113"]
-    assert not secondary.is_reference
+    assert not secondary.store.is_reference
     with pytest.raises(InvalidProcessingStateError, match="Reference"):
-        secondary.layers.latitude
+        secondary.latitude
     with pytest.raises(InvalidProcessingStateError, match="Reference"):
-        secondary.layers.los_up
+        secondary.los_up
 
 
 def test_los_cache_drops_on_new_collection(tmp_path: Path) -> None:
@@ -194,6 +194,25 @@ def test_los_cache_drops_on_new_collection(tmp_path: Path) -> None:
     assert second.los_up is not first_layer
 
 
+def test_custom_mask_rejects_layers_with_different_final_grids(
+    tmp_path: Path,
+) -> None:
+    """One custom mask cannot silently span a bbox layer and a full-grid layer."""
+    stack = _stack_with_geometry(tmp_path)
+    _ = stack.scenes.incidence.values  # materialize the Reference geometry assets
+    view = stack.scenes[stack.reference].sel(units=("f0_IW1_b0",))
+    assert view.slc.shape == (8, 8)
+    assert view.latitude.shape == _GRID_SHAPE
+    destination = tmp_path / "scene-cogs"
+    with pytest.raises(ValueError, match="mask"):
+        view.to_cog(
+            destination,
+            layers=("slc", "latitude"),
+            mask=np.ones((8, 8), dtype=bool),
+        )
+    assert not destination.exists()
+
+
 def test_verify_catches_corrupted_geometry_asset(tmp_path: Path) -> None:
     """verify_product flags a missing geometry asset, not a payload hash."""
     import json
@@ -205,13 +224,14 @@ def test_verify_catches_corrupted_geometry_asset(tmp_path: Path) -> None:
     reference_root = stack.config.work_dir / "coreg" / stack.reference
     _ = stack.scenes.incidence.values  # materialize the six assets
 
-    from faninsar.io.storage.product import ITEM_NAME, verify_product
+    from faninsar.io.storage.product import ITEM_NAME, open_product, verify_product
 
     item = json.loads((reference_root / ITEM_NAME).read_text(encoding="utf-8"))
     assert "file:checksum" not in item["assets"]["incidence"]
     assert verify_product(reference_root) == []
-    array = zarr.open_array(store=str(reference_root / "incidence.zarr"), mode="a")
+    incidence_path = open_product(reference_root).asset_path("incidence")
+    array = zarr.open_array(store=str(incidence_path), mode="a")
     array[0, 0] = -999.0
     assert verify_product(reference_root) == []
-    shutil.rmtree(reference_root / "incidence.zarr")
+    shutil.rmtree(incidence_path)
     assert "incidence" in verify_product(reference_root)

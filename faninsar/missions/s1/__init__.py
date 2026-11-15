@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 from faninsar.logging import reject, setup_logger
 from faninsar.missions.base import Sensor, register
@@ -70,6 +70,17 @@ def __getattr__(name: str) -> Any:
     raise AttributeError(name)
 
 
+def _scene_unit_swath(tag: str) -> str:
+    """Return the Sentinel-1 sub-swath encoded in a committed unit tag."""
+    parts = str(tag).split("_")
+    if len(parts) == 3 and parts[0].startswith("f") and parts[2].startswith("b"):
+        return parts[1]
+    if len(parts) == 2 and parts[1].startswith("b"):
+        return parts[0]
+    message = f"Sentinel-1 scene unit tag has no swath identity: {tag!r}"
+    return reject(message, ValueError)
+
+
 @register(name="sentinel1")
 class Sentinel1Sensor(Sensor):
     """Sentinel-1 SAFE / ZIP adapter implementing SensorAdapter."""
@@ -78,6 +89,16 @@ class Sentinel1Sensor(Sensor):
     wavelength_m: float = S1_C_BAND_WAVELENGTH_M
     decode_selection = staticmethod(decode_s1_selection)
     select_acquisitions = staticmethod(select_s1_acquisitions)
+    scene_unit_kind = "burst"
+    scene_selection_aliases: ClassVar[dict[str, str]] = {
+        "bursts": "units",
+        "swaths": "swath",
+    }
+
+    @staticmethod
+    def scene_unit_metadata(units: Any) -> dict[str, tuple[str, ...]]:
+        """Return Sentinel-1 swath labels aligned with the scene unit axis."""
+        return {"swath": tuple(_scene_unit_swath(unit.tag) for unit in units)}
 
     @staticmethod
     def resolve_scene_burst_footprints(stack: Any, observations: Any) -> Any:

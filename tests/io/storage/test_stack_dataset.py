@@ -9,6 +9,7 @@ import pytest
 
 from faninsar.data.datasets.ifg import StackInterferogramDataset
 from faninsar.io.storage.ifg_store import write_ifg_artifact
+from faninsar.io.storage.product import open_product
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -50,8 +51,8 @@ def test_stack_dataset_reads_named_fields_from_product(tmp_path: Path) -> None:
     np.testing.assert_array_equal(dataset.valid_mask, np.ones((2, 3), dtype=bool))
     # Derived layers never materialize their own stores.
     assert sorted(path.name for path in (tmp_path / "ifg").iterdir()) == [
-        "coherence.zarr",
-        "complex.zarr",
+        "coherence_20240101-20240113_radar.zarr",
+        "complex_20240101-20240113_radar.zarr",
         "item.json",
     ]
 
@@ -64,7 +65,7 @@ def test_stack_dataset_preserves_missing_optional_coherence(tmp_path: Path) -> N
     np.testing.assert_array_equal(dataset.valid_mask, np.ones((2, 3), dtype=bool))
     assert store.read().coherence is None
     assert sorted(path.name for path in (tmp_path / "ifg_without_coherence").iterdir()) == [
-        "complex.zarr",
+        "complex_20240101-20240113_radar.zarr",
         "item.json",
     ]
 
@@ -101,7 +102,7 @@ def test_stack_dataset_delegates_failures_to_the_store(tmp_path: Path) -> None:
 
     store = _write_store(tmp_path, "ifg_damaged")
     zarr.open_array(
-        store=str(tmp_path / "ifg_damaged" / "coherence.zarr"),
+        store=str(open_product(tmp_path / "ifg_damaged").asset_path("coherence")),
         mode="w",
         shape=(1, 1),
         dtype=np.float32,
