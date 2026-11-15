@@ -236,3 +236,47 @@ def test_scene_layer_extent_and_origin(tmp_path: Path) -> None:
     assert sel.slc.extent == (8, 8)
     assert sel.slc.origin == (0, 0)
     assert sel.slc.values.shape == (8, 8)
+
+
+def test_scene_store_and_layer_view_expose_the_same_surface(
+    tmp_path: Path,
+) -> None:
+    """Both objects can read identity and name a layer; only the direction differs."""
+    stack = _stack_with_scenes(tmp_path)
+    store = stack.scenes["20240113"]
+    layers = store.layers
+
+    # Identity is readable from either object and agrees.
+    for attribute in (
+        "date_id",
+        "reference_id",
+        "write_id",
+        "grid_shape",
+        "grid_identity",
+        "domain",
+        "role",
+        "is_reference",
+    ):
+        assert getattr(store, attribute) == getattr(layers, attribute), attribute
+    assert layers.store is store
+
+    # Layer accessors resolve on either object to the same kind of view.
+    for name in ("slc", "amplitude", "intensity", "phase"):
+        from_store = getattr(store, name)
+        from_view = getattr(layers, name)
+        assert from_store.shape == from_view.shape, name
+        np.testing.assert_allclose(
+            np.abs(from_store.values), np.abs(from_view.values)
+        )
+
+    # Unit and swath vocabulary is the same query.
+    assert store.bursts == layers.bursts
+    assert store.swaths == layers.swaths
+    assert store.unit_kind == layers.unit_kind
+
+    # Narrowing works from either side and yields a layer view.
+    narrowed_store = store.sel(bursts=(store.bursts[0],))
+    narrowed_view = layers.sel(bursts=(layers.bursts[0],))
+    assert isinstance(narrowed_store, SceneLayers)
+    assert isinstance(narrowed_view, SceneLayers)
+    assert narrowed_store.units == narrowed_view.units

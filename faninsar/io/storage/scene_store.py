@@ -262,6 +262,112 @@ class CoregisteredSceneStore:
             _upstream=self._upstream,
         )
 
+    # ---- layer accessors, identical to the layer view ------------------
+    #
+    # The store already exposed ``.layers`` for the read view. These forward
+    # the same accessors so a caller holding either object can name a layer
+    # without the ceremony of reaching through ``.layers`` first.
+
+    @property
+    def slc(self) -> ProductLayer:
+        """Return the virtual mosaic of the units' SLC payloads."""
+        return self.layers.slc
+
+    @property
+    def amplitude(self) -> ProductLayer:
+        """Return ``|slc|``."""
+        return self.layers.amplitude
+
+    @property
+    def intensity(self) -> ProductLayer:
+        """Return ``|slc|²``."""
+        return self.layers.intensity
+
+    @property
+    def phase(self) -> ProductLayer:
+        """Return ``angle(slc)`` in ``[-pi, pi]``."""
+        return self.layers.phase
+
+    @property
+    def latitude(self) -> ProductLayer:
+        """Return the Reference geodetic latitude field (degrees)."""
+        return self.layers.latitude
+
+    @property
+    def longitude(self) -> ProductLayer:
+        """Return the Reference geodetic longitude field (degrees)."""
+        return self.layers.longitude
+
+    @property
+    def height(self) -> ProductLayer:
+        """Return the Reference ellipsoidal height field (metres)."""
+        return self.layers.height
+
+    @property
+    def incidence(self) -> ProductLayer:
+        """Return the Reference incidence-angle field (degrees)."""
+        return self.layers.incidence
+
+    @property
+    def azimuth(self) -> ProductLayer:
+        """Return the Reference look-azimuth field (degrees)."""
+        return self.layers.azimuth
+
+    @property
+    def geom_flags(self) -> ProductLayer:
+        """Return the Reference layover/shadow bitmask layer."""
+        return self.layers.geom_flags
+
+    @property
+    def los_east(self) -> ProductLayer:
+        """Return the virtual east LOS unit-vector component."""
+        return self.layers.los_east
+
+    @property
+    def los_north(self) -> ProductLayer:
+        """Return the virtual north LOS unit-vector component."""
+        return self.layers.los_north
+
+    @property
+    def los_up(self) -> ProductLayer:
+        """Return the virtual up LOS unit-vector component."""
+        return self.layers.los_up
+
+    @property
+    def bursts(self) -> tuple[str, ...]:
+        """Return the burst-tagged units of this product."""
+        return self.layers.bursts
+
+    @property
+    def tiles(self) -> tuple[str, ...]:
+        """Return the tile-tagged units of this product."""
+        return self.layers.tiles
+
+    @property
+    def swaths(self) -> tuple[str, ...]:
+        """Return the swaths present in this product's unit tags."""
+        return self.layers.swaths
+
+    @property
+    def unit_kind(self) -> str:
+        """Return the unit vocabulary: ``"burst"``, ``"tile"``, or ``"unit"``."""
+        return self.layers.unit_kind
+
+    def sel(
+        self,
+        *,
+        bursts: Sequence[str] | None = None,
+        tiles: Sequence[str] | None = None,
+        swaths: Sequence[str] | None = None,
+        units: Sequence[str] | None = None,
+    ) -> SceneLayers:
+        """Return a narrowed layer view; same call as ``self.layers.sel(...)``."""
+        return self.layers.sel(bursts=bursts, tiles=tiles, swaths=swaths, units=units)
+
+    def full(self) -> SceneLayers:
+        """Return a layer view pinned to the full common grid."""
+        return self.layers.full()
+
     def to_cog(
         self,
         path: str | Path | None = None,
@@ -2375,6 +2481,180 @@ class SceneLayers:
         if self._selection is None:
             return self._store
         return self._store.select_units(self._selection)
+
+    # ---- product metadata, identical to the store ----------------------
+    #
+    # A layer view and the store it came from describe the same committed
+    # product, so a caller may read the product's identity from either. These
+    # forward rather than copy: the selection narrows *which units are read*,
+    # never which product this is.
+
+    @property
+    def store(self) -> CoregisteredSceneStore:
+        """Return the owning committed scene product."""
+        return self._store
+
+    @property
+    def root(self) -> Path:
+        """Return the product directory."""
+        return self._store.root
+
+    @property
+    def date_id(self) -> str:
+        """Return the acquisition date id."""
+        return self._store.date_id
+
+    @property
+    def reference_id(self) -> str:
+        """Return the Stack Reference this product was aligned against."""
+        return self._store.reference_id
+
+    @property
+    def domain(self) -> str:
+        """Return ``"radar"`` or ``"geo"``."""
+        return self._store.domain
+
+    @property
+    def write_id(self) -> str:
+        """Return the product write id."""
+        return self._store.write_id
+
+    @property
+    def grid_shape(self) -> tuple[int, int]:
+        """Return the common-grid ``(height, width)``."""
+        return self._store.grid_shape
+
+    @property
+    def grid_identity(self) -> str:
+        """Return the canonical grid SHA-256."""
+        return self._store.grid_identity
+
+    @property
+    def crs(self) -> str | None:
+        """Return the geographic CRS, or ``None`` in the radar domain."""
+        return self._store.crs
+
+    @property
+    def transform(self) -> tuple[float, ...] | None:
+        """Return the geographic affine coefficients, or ``None``."""
+        return self._store.transform
+
+    @property
+    def wavelength_m(self) -> float | None:
+        """Return the radar wavelength in metres, when recorded."""
+        return self._store.wavelength_m
+
+    @property
+    def flatten_stage(self) -> str:
+        """Return the flattening stage of the committed payloads."""
+        return self._store.flatten_stage
+
+    @property
+    def representation(self) -> str:
+        """Return ``"burst"`` or ``"merged"``."""
+        return self._store.representation
+
+    @property
+    def layout_id(self) -> str:
+        """Return the merge-layout write id, when one is bound."""
+        return self._store.layout_id
+
+    @property
+    def inputs(self) -> dict[str, str]:
+        """Return the upstream write ids this product consumed."""
+        return self._store.inputs
+
+    @property
+    def properties(self) -> dict[str, object]:
+        """Return the committed item properties."""
+        return self._store.properties
+
+    @property
+    def role(self) -> str:
+        """Return ``"reference"`` or ``"secondary"``."""
+        return self._store.role
+
+    @property
+    def is_reference(self) -> bool:
+        """Return whether this product holds the Stack Reference."""
+        return self._store.is_reference
+
+    @property
+    def baseline(self) -> dict[str, float]:
+        """Return the recorded baseline description."""
+        return self._store.baseline
+
+    @property
+    def footprint(self) -> gpd.GeoDataFrame:
+        """Return the recorded acquisition footprint."""
+        return self._store.footprint
+
+    @property
+    def manifest_digest(self) -> str:
+        """Return the commit identity used by downstream lineage."""
+        return self._store.manifest_digest
+
+    @property
+    def radar_geometry(self) -> dict[str, object] | None:
+        """Return the Reference radar-geometry record, when present."""
+        return self._store.radar_geometry
+
+    def unit_map(self) -> dict[str, SceneUnit]:
+        """Return the selected units keyed by tag."""
+        return self._active_store.unit_map()
+
+    def selected_units(self) -> tuple[SceneUnit, ...]:
+        """Return the selected units."""
+        return self._active_store.selected_units()
+
+    def selected_origin(self) -> tuple[int, int]:
+        """Return the ``(row, col)`` offset of the selected union bounding box."""
+        return self._active_store.selected_origin()
+
+    def selected_extent(self) -> tuple[int, int]:
+        """Return the ``(height, width)`` of the selected union bounding box."""
+        return self._active_store.selected_extent()
+
+    def read(
+        self, tag: str, window: tuple[int, int, int, int] | None = None
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Read one selected unit's payload and per-sample validity."""
+        return self._active_store.read(tag, window)
+
+    def read_valid_mask(
+        self, tag: str, window: tuple[int, int, int, int] | None = None
+    ) -> np.ndarray | None:
+        """Read one selected unit's persisted support, when present."""
+        return self._active_store.read_valid_mask(tag, window)
+
+    def read_phase_screen(
+        self, tag: str, window: tuple[int, int, int, int] | None = None
+    ) -> np.ndarray | None:
+        """Read one selected unit's phase screen, when present."""
+        return self._active_store.read_phase_screen(tag, window)
+
+    def mosaic_slc(self, *, full: bool = False) -> np.ndarray:
+        """Mosaic the selected units' SLC payloads onto one frame."""
+        return self._active_store.mosaic_slc(full=full)
+
+    def stale_inputs(self, current: Mapping[str, object]) -> list[str]:
+        """Return upstream write ids that no longer match ``current``."""
+        return self._store.stale_inputs(current)
+
+    def select_units(self, tags: frozenset[str]) -> SceneLayers:
+        """Return a view narrowed to a unit subset.
+
+        Named to match :meth:`CoregisteredSceneStore.select_units` so the same
+        call works on either object; it returns a layer view because narrowing
+        units is a read concern.
+        """
+        known = set(self.units)
+        unknown = sorted(set(tags) - known)
+        if unknown:
+            reject_invalid_state(f"scene units not in the product: {unknown!r}")
+        from dataclasses import replace
+
+        return replace(self, _selection=tags)
 
     def _layer(
         self,
