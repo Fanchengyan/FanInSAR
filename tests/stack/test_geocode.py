@@ -1603,3 +1603,58 @@ def test_collection_to_cog_survives_an_unreadable_pair(
     assert report.items[0].target == "20240101_20240113/wrapped_phase"
     assert report.items[0].status == "failed"
     assert "item.json" in report.items[0].reason
+
+
+def test_scene_export_entry_points_agree(stack: Stack, tmp_path: Path) -> None:
+    """Store, layer view, and collection all export the same scene layer."""
+    import rasterio
+
+    from faninsar.io.storage.scene_store import write_scene
+    from faninsar.processing.geometry.record import radar_geometry_record
+
+    _write_ifg(stack)
+    support = np.ones(RADAR_SHAPE, dtype=bool)
+    payload = np.ones(RADAR_SHAPE, dtype=np.complex64)
+    write_scene(
+        stack.config.work_dir / "coreg" / "20240101",
+        date_id="20240101",
+        reference_id=stack.reference,
+        domain="radar",
+        grid_shape=RADAR_SHAPE,
+        units=[
+            {
+                "tag": "f0_IW1_b0",
+                "payload": payload,
+                "row_origin": 0,
+                "col_origin": 0,
+                "valid_mask": support,
+            }
+        ],
+        properties={
+            "faninsar:radar_geometry": radar_geometry_record(*_toy_grid_and_orbit())
+        },
+        overwrite=True,
+    )
+
+    store = stack.scenes["20240101"]
+    from_store = store.to_cog(tmp_path / "a" / "scene.cog.tif", name="amplitude")
+    from_sel = stack.scenes.sel(dates="20240101").to_cog(
+        tmp_path / "b" / "scene.cog.tif", name="amplitude"
+    )
+
+    assert from_store.is_file()
+    assert from_sel.is_file()
+    with rasterio.open(from_store) as a, rasterio.open(from_sel) as b:
+        np.testing.assert_allclose(a.read(1), b.read(1))
+        np.testing.assert_array_equal(a.read_masks(1), b.read_masks(1))
+
+
+def test_store_export_reports_reuse(stack: Stack, tmp_path: Path) -> None:
+    """The store entry point propagates the layer's reuse outcome."""
+    _write_ifg(stack)
+    store = stack.scenes[stack.reference]
+
+    first = store.export_cog(tmp_path / "s.cog.tif", name="amplitude")
+    assert first.status == "written"
+    second = store.export_cog(tmp_path / "s.cog.tif", name="amplitude")
+    assert second.status == "reused"

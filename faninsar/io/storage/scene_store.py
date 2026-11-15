@@ -6,7 +6,7 @@ import hashlib
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Self
+from typing import TYPE_CHECKING, Any, Self
 
 import numpy as np
 
@@ -260,6 +260,80 @@ class CoregisteredSceneStore:
             self,
             _session=self._session,
             _upstream=self._upstream,
+        )
+
+    def to_cog(
+        self,
+        path: str | Path | None = None,
+        *,
+        name: str = "slc",
+        mask: bool = True,
+        overwrite: bool = False,
+    ) -> Path:
+        """Export one layer of this scene as one Cloud Optimized GeoTIFF.
+
+        Convenience for the single-scene case: ``store.to_cog(...)`` is
+        ``store.layers.<name>.to_cog(...)``. The layer view is used so the
+        layer-level semantics are identical whichever entry point the caller
+        picks.
+
+        Parameters
+        ----------
+        path : str or pathlib.Path, optional
+            Destination file, or a directory to receive the generated name.
+            ``None`` writes to ``<product>/cog/``.
+        name : str, optional
+            Layer to export: ``slc``, ``amplitude``, ``intensity``, or
+            ``phase``.
+        mask : bool, optional
+            Embed the committed support plane as the file's internal mask.
+        overwrite : bool, optional
+            Replace an existing destination written by a different export.
+
+        Returns
+        -------
+        pathlib.Path
+            The written or reused file.
+
+        Examples
+        --------
+        >>> stack.scenes["20170110"].to_cog("out/test.cog.tif", overwrite=True)
+        ... # doctest: +SKIP
+
+        """
+        return getattr(self.layers, name).to_cog(
+            path=path, mask=mask, overwrite=overwrite
+        )
+
+    def export_cog(
+        self,
+        path: str | Path | None = None,
+        *,
+        name: str = "slc",
+        mask: bool = True,
+        overwrite: bool = False,
+    ) -> Any:
+        """Export one layer and return the full receipt instead of a path.
+
+        Parameters
+        ----------
+        path : str or pathlib.Path, optional
+            Destination, as in :meth:`to_cog`.
+        name : str, optional
+            Layer to export.
+        mask : bool, optional
+            Embed the committed support plane.
+        overwrite : bool, optional
+            Replace a destination written by a different export request.
+
+        Returns
+        -------
+        faninsar.io.cog.CogExportItem
+            Outcome, path, and identity of this one export.
+
+        """
+        return getattr(self.layers, name).export_cog(
+            path=path, mask=mask, overwrite=overwrite
         )
 
     def select_units(self, tags: frozenset[str]) -> CoregisteredSceneStore:
@@ -2456,6 +2530,79 @@ class SceneLayers:
     def los_up(self) -> ProductLayer:
         """Return the virtual up LOS unit-vector component (ground to sat)."""
         return self._los_layer("los_up")
+
+    def to_cog(
+        self,
+        path: str | Path | None = None,
+        *,
+        name: str = "slc",
+        mask: bool = True,
+        overwrite: bool = False,
+    ) -> Path:
+        """Export one layer of this scene view as one Cloud Optimized GeoTIFF.
+
+        This is the direct shortcut for a single scene: ``store.to_cog(...)``
+        behaves like ``store.layers.<name>.to_cog(...)``. Use
+        :meth:`ProductLayer.to_cog` on the layer itself when a different layer
+        is wanted, and :meth:`StackSceneCollection.to_cog` for a whole date
+        range.
+
+        Parameters
+        ----------
+        path : str or pathlib.Path, optional
+            Destination file, or a directory to receive the generated name.
+            ``None`` writes to ``<product>/cog/``.
+        name : str, optional
+            Layer to export. One of ``slc``, ``amplitude``, ``intensity``,
+            ``phase``; ``valid_mask`` is available on the layer view.
+        mask : bool, optional
+            Embed the committed support plane as the file's internal mask.
+        overwrite : bool, optional
+            Replace an existing destination written by a different export.
+
+        Returns
+        -------
+        pathlib.Path
+            The written or reused file.
+
+        Examples
+        --------
+        >>> store = stack.scenes["20170110"]
+        >>> store.to_cog("out/scene.cog.tif", name="amplitude")  # doctest: +SKIP
+
+        """
+        layer = getattr(self, name)
+        return layer.to_cog(path=path, mask=mask, overwrite=overwrite)
+
+    def export_cog(
+        self,
+        path: str | Path | None = None,
+        *,
+        name: str = "slc",
+        mask: bool = True,
+        overwrite: bool = False,
+    ) -> Any:
+        """Export one layer and return the full receipt instead of a path.
+
+        Parameters
+        ----------
+        path : str or pathlib.Path, optional
+            Destination, as in :meth:`to_cog`.
+        name : str, optional
+            Layer to export.
+        mask : bool, optional
+            Embed the committed support plane.
+        overwrite : bool, optional
+            Replace a destination written by a different export request.
+
+        Returns
+        -------
+        faninsar.io.cog.CogExportItem
+            Outcome, path, and identity of this one export.
+
+        """
+        layer = getattr(self, name)
+        return layer.export_cog(path=path, mask=mask, overwrite=overwrite)
 
     def __repr__(self) -> str:
         """Return a concise summary of this scene layer view."""
