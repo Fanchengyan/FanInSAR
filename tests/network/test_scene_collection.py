@@ -132,14 +132,21 @@ def test_scenes_sel_dates_list_and_slice(tmp_path: Path) -> None:
     assert open_ended.dates == ["20240113", "20240125"]
 
 
-def test_scenes_sel_scalar_demotes_to_layers(tmp_path: Path) -> None:
-    """sel(dates=scalar) demotes to that date's SceneLayers."""
+def test_scenes_sel_scalar_agrees_with_subscript(tmp_path: Path) -> None:
+    """sel(dates=scalar) and scenes[date] are the same request and type."""
     stack = _stack_with_scenes(tmp_path)
     scenes = stack.scenes
-    layers = scenes.sel(dates="20240113")
-    assert isinstance(layers, SceneLayers)
-    assert layers._session is stack
-    assert layers._store.date_id == "20240113"
+
+    selected = scenes.sel(dates="20240113")
+    subscripted = scenes["20240113"]
+
+    assert isinstance(selected, CoregisteredSceneStore)
+    assert type(selected) is type(subscripted)
+    assert selected.date_id == subscripted.date_id
+    assert selected.write_id == subscripted.write_id
+    # The read view is reachable identically from either.
+    assert selected.layers._session is stack
+    assert selected.layers.slc.extent == subscripted.layers.slc.extent
 
 
 def test_scenes_sel_rejects_invalid_args(tmp_path: Path) -> None:

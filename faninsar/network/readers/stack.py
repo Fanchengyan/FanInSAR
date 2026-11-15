@@ -1626,20 +1626,20 @@ class StackSceneCollection(dict):
         direction: str | None = None,
         pol: str | list[str] | tuple[str, ...] | None = None,
         burst: int | list[int] | tuple[int, ...] | None = None,
-    ) -> StackSceneCollection | SceneLayers:
+    ) -> StackSceneCollection | CoregisteredSceneStore:
         """Return a view narrowed to a date subset.
 
         Parameters
         ----------
         dates : Acquisition, slice, list of str, or str, optional
-            A :class:`Acquisition` index, a date-``str`` list, or a
-            ``slice`` of date bounds selects a subset and returns a new
+            A :class:`Acquisition` index, a date-``str`` list, or a ``slice``
+            of date bounds selects a subset and returns a new
             :class:`StackSceneCollection`; a scalar date string or a
-            record-shaped ``Acquisition`` demotes the collection to that
-            scene's :class:`SceneLayers` — the same object
-            ``collection[date].layers`` returns. Mirrors the xarray
-            ``sel`` scalar-vs-list demotion rule used by
-            :meth:`StackInterferogramCollection.sel`.
+            record-shaped ``Acquisition`` returns that date's
+            :class:`CoregisteredSceneStore` — the same object
+            ``collection[date]`` returns. A scalar selection and a subscript
+            are the same request, so they agree on the type; reach the read
+            view with ``.layers`` on either.
         track : str, optional
             Track label (``"88A"``, or a bare relative-orbit number
             selecting both direction letters). Keeps the committed dates
@@ -1658,9 +1658,9 @@ class StackSceneCollection(dict):
 
         Returns
         -------
-        StackSceneCollection or SceneLayers
-            A new collection for multi-date selections, or the scene's
-            layer view for a scalar date selection.
+        StackSceneCollection or CoregisteredSceneStore
+            A new collection for multi-date selections, or the scene product
+            for a scalar date selection.
 
         Raises
         ------
@@ -1684,7 +1684,10 @@ class StackSceneCollection(dict):
                     "sel requires at least one of dates=, track=, direction=, "
                     "pol=, or burst="
                 )
-                raise ValueError(message)
+                # A call with no selector at all is a calling mistake, not a
+                # bad value: the same distinction this collection's sibling
+                # makes for its own required arguments.
+                raise TypeError(message)
             return StackSceneCollection(
                 self._stack,
                 dict(self),
@@ -1708,7 +1711,11 @@ class StackSceneCollection(dict):
                     "selection; sel(track=/direction=/pol=/burst=) excludes it"
                 )
                 raise KeyError(message)
-            return self[scalar_id].layers
+            # Same object subscripting returns: ``scenes[date]`` and
+            # ``scenes.sel(dates=date)`` are the same request, so they must not
+            # hand back different types. The store already exposes ``.layers``
+            # for the read view, so nothing is lost by agreeing here.
+            return self[scalar_id]
 
         if isinstance(dates, slice):
             lo = self._date_bound(dates.start, min)

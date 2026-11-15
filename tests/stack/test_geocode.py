@@ -1637,6 +1637,8 @@ def test_scene_export_entry_points_agree(stack: Stack, tmp_path: Path) -> None:
     )
 
     store = stack.scenes["20240101"]
+    # A scalar sel and a subscript are the same request: same type, same result.
+    assert isinstance(stack.scenes.sel(dates="20240101"), type(store))
     from_store = store.to_cog(tmp_path / "a" / "scene.cog.tif", name="amplitude")
     from_sel = stack.scenes.sel(dates="20240101").to_cog(
         tmp_path / "b" / "scene.cog.tif", name="amplitude"

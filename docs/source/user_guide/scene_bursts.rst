@@ -18,7 +18,7 @@ A **scalar** date demotes the view to that scene's layers. Local burst tags
 remain the existing string tuple; this is not the observation collection::
 
    stack.scenes["20200110"].layers            # SceneLayers
-   stack.scenes.sel(dates="20200110")         # SceneLayers
+   stack.scenes.sel(dates="20200110")         # CoregisteredSceneStore (same as ["20200110"])
    stack.scenes["20200110"].layers.bursts     # tuple[str, ...], e.g. ("f0_IW1_b0", ...)
    stack.scenes["20200110"].layers.sel(bursts=["f0_IW1_b0"], swaths=["IW1"])
 
