@@ -896,13 +896,14 @@ class ProductLayer:
                 f"layer {self.name!r} is virtual and requires a scene product source"
             )
         store = CoregisteredSceneStore.open(self._product.path)
+        view = store.layers
         if self._scene_selection is not None:
-            store = store.select_units(self._scene_selection)
+            view = view.sel(units=tuple(sorted(self._scene_selection)))
         full_local = (0, self.shape[0], 0, self.shape[1])
         if (window is None or window == full_local) and not self._merge_on_read:
-            mosaic = store.mosaic_slc(full=self.extent is None)
+            mosaic = view.mosaic_slc(full=self.extent is None)
         else:
-            mosaic = self._compose_scene_window(store, window)
+            mosaic = self._compose_scene_window(view, window)
         if name == "slc":
             return mosaic
         if name == "amplitude":
@@ -917,7 +918,7 @@ class ProductLayer:
             # ``0j`` as invalid, the opposite of what the product committed.
             # The windowed path already reads the committed planes; the full
             # path takes the same route instead of the mosaic shortcut.
-            return self._compose_scene_valid_mask(store, window, mosaic)
+            return self._compose_scene_valid_mask(view, window, mosaic)
         message = f"unknown scene layer: {name!r}"
         raise FileNotFoundError(message)
 
@@ -932,14 +933,14 @@ class ProductLayer:
             return self._merge_scene_window(store, local)
         return self._mosaic_scene_window(store, local)
 
-    def _mosaic_scene_window(self, store: Any, local: Window) -> np.ndarray:
+    def _mosaic_scene_window(self, view: Any, local: Window) -> np.ndarray:
         """Place intersecting unit windows onto one local frame."""
         from faninsar.io.storage.scene_store import valid_samples
 
         rows, cols = _window_shape(local)
         out = np.full((rows, cols), np.nan + 1j * np.nan, dtype=np.complex64)
         grid_window = self._grid_from_local(local)
-        for unit in store.selected_units():
+        for unit in view.selected_units():
             overlap = _overlap_window(grid_window, _unit_grid_box(unit))
             if overlap is None:
                 continue
@@ -949,7 +950,7 @@ class ProductLayer:
                 overlap[2] - unit.col_origin,
                 overlap[3] - unit.col_origin,
             )
-            payload = store.read(unit.tag, window=unit_window)
+            payload = view.read(unit.tag, window=unit_window)
             if isinstance(payload, tuple):
                 payload = payload[0]
             dest = out[
@@ -962,7 +963,7 @@ class ProductLayer:
 
     def _compose_scene_valid_mask(
         self,
-        store: Any,
+        view: Any,
         window: Window | None,
         mosaic: np.ndarray,
     ) -> np.ndarray:
@@ -973,9 +974,9 @@ class ProductLayer:
         rows, cols = _window_shape(local)
         out = np.zeros((rows, cols), dtype=np.bool_)
         grid_window = self._grid_from_local(local)
-        read_valid = getattr(store, "read_valid_mask", None)
+        read_valid = getattr(view, "read_valid_mask", None)
         filled = False
-        for unit in store.selected_units():
+        for unit in view.selected_units():
             overlap = _overlap_window(grid_window, _unit_grid_box(unit))
             if overlap is None:
                 continue
@@ -1015,7 +1016,7 @@ class ProductLayer:
 
     def _merge_window(
         self,
-        store: Any,
+        view: Any,
         local: Window,
         *,
         kind: Literal["scene", "ifg"],
@@ -1024,14 +1025,14 @@ class ProductLayer:
         from faninsar.processing.mosaicking import merge_bursts
 
         layout = self._layout_for_window(local)
-        products = self._burst_windows_for_read(store, local, kind=kind, layout=layout)
+        products = self._burst_windows_for_read(view, local, kind=kind, layout=layout)
         if not products:
             return None
         return merge_bursts(products, layout=layout)
 
     def _burst_windows_for_read(
         self,
-        store: Any,
+        view: Any,
         local: Window,
         *,
         kind: Literal["scene", "ifg"],
@@ -1046,8 +1047,8 @@ class ProductLayer:
             ]
             return [item for item in windows if item is not None]
         windows = [
-            self._scene_burst_window(store, unit, grid_window, layout)
-            for unit in store.selected_units()
+            self._scene_burst_window(view, unit, grid_window, layout)
+            for unit in view.selected_units()
         ]
         return [item for item in windows if item is not None]
 
@@ -1094,7 +1095,7 @@ class ProductLayer:
         )
 
     def _scene_burst_window(
-        self, store: Any, unit: Any, grid_window: Window, layout: Any
+        self, view: Any, unit: Any, grid_window: Window, layout: Any
     ) -> Any | None:
         """Return one scene BurstWindow overlapping *grid_window*, or ``None``."""
         from faninsar.processing.mosaicking import BurstWindow
@@ -1108,13 +1109,15 @@ class ProductLayer:
             overlap[2] - unit.col_origin,
             overlap[3] - unit.col_origin,
         )
-        payload = self._read_scene_unit_payload(store, unit, unit_window)
-        mask = self._read_scene_unit_mask(store, unit, unit_window, payload)
+        payload = self._read_scene_unit_payload(view, unit, unit_window)
+        mask = self._read_scene_unit_mask(view, unit, unit_window, payload)
+        # Identity belongs to the owning product, which the view names.
+        product = view.store
         return BurstWindow(
             scope=layout.scope,
             burst_id=_scene_burst_id(unit),
-            acquisitions=(str(store.date_id),),
-            write_ids=(store.write_id,),
+            acquisitions=(str(product.date_id),),
+            write_ids=(product.write_id,),
             phase_convention=_phase_convention(
                 (unit.phase_state or {}).get("convention")
             ),
@@ -1140,22 +1143,22 @@ class ProductLayer:
         return payload, np.asarray(mask, dtype=np.bool_)
 
     def _read_scene_unit_payload(
-        self, store: Any, unit: Any, unit_window: Window
+        self, view: Any, unit: Any, unit_window: Window
     ) -> np.ndarray:
-        """Read one scene unit through the public windowed store seam."""
-        return _unwrap_payload(store.read(unit.tag, window=unit_window))
+        """Read one selected scene unit through the view's windowed seam."""
+        return _unwrap_payload(view.read(unit.tag, window=unit_window))
 
     def _read_scene_unit_mask(
         self,
-        store: Any,
+        view: Any,
         unit: Any,
         unit_window: Window,
         payload: np.ndarray,
     ) -> np.ndarray:
-        """Read one scene unit's support mask through the windowed store seam."""
+        """Read one selected scene unit's support mask through the view."""
         from faninsar.io.storage.scene_store import valid_samples
 
-        read_valid = getattr(store, "read_valid_mask", None)
+        read_valid = getattr(view, "read_valid_mask", None)
         if read_valid is not None:
             mask = read_valid(unit.tag, window=unit_window)
             if mask is not None:
@@ -1201,9 +1204,10 @@ class ProductLayer:
         from faninsar.io.storage.scene_store import CoregisteredSceneStore
 
         store = CoregisteredSceneStore.open(self._product.path)
+        view = store.layers
         if self._scene_selection is not None:
-            store = store.select_units(self._scene_selection)
-        return store
+            view = view.sel(units=tuple(sorted(self._scene_selection)))
+        return view
 
     def _read_scene_los(self, name: str) -> np.ndarray:
         """Derive one LOS unit-vector layer from the Reference geometry assets.
@@ -1406,17 +1410,18 @@ class ProductLayer:
             )
 
             store = CoregisteredSceneStore.open(product.path)
+            view = store.layers
             if self._scene_selection is not None:
-                store = store.select_units(self._scene_selection)
-            units = store.selected_units()
+                view = view.sel(units=tuple(sorted(self._scene_selection)))
+            units = view.selected_units()
             # Lazy mosaic: each unit's zarr read is a dask.delayed block and
             # one delayed composite places them into the layer frame with the
             # first-valid-sample overlap rule (matching ``mosaic_slc``). The
             # whole frame is a single dask chunk; payloads load only when the
             # DataArray is computed.
             full = self.extent is None
-            frame = store.grid_shape if full else store.selected_extent()
-            origin = (0, 0) if full else store.selected_origin()
+            frame = store.grid_shape if full else view.active_extent()
+            origin = (0, 0) if full else view.active_origin()
             layer_name = self.name
 
             def _compose(*blocks: np.ndarray) -> np.ndarray:

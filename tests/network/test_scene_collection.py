@@ -238,45 +238,59 @@ def test_scene_layer_extent_and_origin(tmp_path: Path) -> None:
     assert sel.slc.values.shape == (8, 8)
 
 
-def test_scene_store_and_layer_view_expose_the_same_surface(
+def test_store_owns_complete_inventory_and_view_owns_selection(
     tmp_path: Path,
 ) -> None:
-    """Both objects can read identity and name a layer; only the direction differs."""
+    """A product names the whole acquisition; only the view can narrow."""
     stack = _stack_with_scenes(tmp_path)
     store = stack.scenes["20240113"]
-    layers = store.layers
+    everything = tuple(unit.tag for unit in store.units)
 
-    # Identity is readable from either object and agrees.
-    for attribute in (
-        "date_id",
-        "reference_id",
-        "write_id",
-        "grid_shape",
-        "grid_identity",
-        "domain",
-        "role",
-        "is_reference",
-    ):
-        assert getattr(store, attribute) == getattr(layers, attribute), attribute
-    assert layers.store is store
+    # The product is the complete committed inventory.
+    assert everything
+    assert type(store.units[0]).__name__ == "SceneUnit"
 
-    # Layer accessors resolve on either object to the same kind of view.
-    for name in ("slc", "amplitude", "intensity", "phase"):
-        from_store = getattr(store, name)
-        from_view = getattr(layers, name)
-        assert from_store.shape == from_view.shape, name
-        np.testing.assert_allclose(
-            np.abs(from_store.values), np.abs(from_view.values)
-        )
+    # Selection lives on the view, and the view never leaves the product.
+    assert store.layers.unit_tags == everything
+    narrowed = store.layers.sel(units=(everything[0],))
+    assert narrowed.unit_tags == (everything[0],)
+    assert store.layers.unit_tags == everything, "narrowing must not touch the product"
+    assert tuple(unit.tag for unit in store.units) == everything
+    assert narrowed.store is store
 
-    # Unit and swath vocabulary is the same query.
-    assert store.bursts == layers.bursts
-    assert store.swaths == layers.swaths
-    assert store.unit_kind == layers.unit_kind
+    # A product cannot manufacture a reduced copy of itself.
+    assert not hasattr(store, "select_units")
+    assert not hasattr(store, "sel")
 
-    # Narrowing works from either side and yields a layer view.
-    narrowed_store = store.sel(bursts=(store.bursts[0],))
-    narrowed_view = layers.sel(bursts=(layers.bursts[0],))
-    assert isinstance(narrowed_store, SceneLayers)
-    assert isinstance(narrowed_view, SceneLayers)
-    assert narrowed_store.units == narrowed_view.units
+    # Identity is read from the product, through the view's one pointer.
+    assert narrowed.store.write_id == store.write_id
+    assert narrowed.store.date_id == store.date_id
+
+
+def test_store_and_view_share_only_the_read_seam(tmp_path: Path) -> None:
+    """The two types must not drift back into mirroring each other.
+
+    Only the windowed read helpers and the export shortcuts are shared. A view
+    reads through the same seam as the product it came from, and export is
+    deliberately offered on both because a caller holding either object should
+    be able to write a COG. Everything else belongs to exactly one of them, so
+    adding a new mirrored member breaks this.
+    """
+    from faninsar.io.storage.scene_store import (
+        CoregisteredSceneStore,
+        SceneLayers,
+    )
+
+    def public_names(cls: type) -> set[str]:
+        return {name for name in dir(cls) if not name.startswith("_")}
+
+    shared = public_names(CoregisteredSceneStore) & public_names(SceneLayers)
+    assert shared == {
+        "export_cog",
+        "mosaic_slc",
+        "read",
+        "read_phase_screen",
+        "read_valid_mask",
+        "to_cog",
+        "unit_map",
+    }
