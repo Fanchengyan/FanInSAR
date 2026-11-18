@@ -43,7 +43,7 @@ class _FakeStack:
         self.start_error = start_error
         self.serve_calls: list[dict[str, object]] = []
 
-    def stac_serve(self, **kwargs: object) -> _FakeService:
+    def serve_stac(self, **kwargs: object) -> _FakeService:
         self.serve_calls.append(dict(kwargs))
         if self.start_error is not None:
             raise self.start_error
@@ -62,7 +62,7 @@ def _install_stack(monkeypatch: pytest.MonkeyPatch, stack: _FakeStack) -> list[s
     return opened
 
 
-def test_stack_stac_serve_delegates_to_agreed_factory(
+def test_stack_serve_stac_delegates_to_agreed_factory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The Stack seam forwards its work directory and options lazily."""
@@ -89,10 +89,11 @@ def test_stack_stac_serve_delegates_to_agreed_factory(
     class _Stack:
         config = _Config()
 
-    result = session_module.Stack.stac_serve(
+    result = session_module.Stack.serve_stac(
         _Stack(), host="127.0.0.1", port=0, persist_catalog=False
     )
 
+    assert not hasattr(session_module.Stack, "stac_serve")
     assert result is service
     assert calls == [(tmp_path, "127.0.0.1", 0, False)]
 

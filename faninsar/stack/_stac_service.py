@@ -102,7 +102,7 @@ _RADAR_KEY = "faninsar:stac:radar"
 
 # Process-local strong references to endpoint reservations and healthy
 # services, keyed by the literal requested host and actual bound port. One
-# entry per endpoint lets a repeated ``stac_serve`` return the same handle
+# entry per endpoint lets a repeated ``serve_stac`` return the same handle
 # without touching the index, while concurrent callers wait on the entry event.
 _SERVICE_REGISTRY_LOCK = threading.RLock()
 _SERVICE_REGISTRY: dict[tuple[str, int], _ServiceRegistration] = {}

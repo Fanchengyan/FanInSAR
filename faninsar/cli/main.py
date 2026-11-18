@@ -191,7 +191,7 @@ def _run_stac_serve(args: argparse.Namespace) -> int:  # noqa: PLR0911
         _write_error(f"cannot open Stack work directory {args.work_dir}: {error}")
         return 1
     try:
-        service = stack.stac_serve(
+        service = stack.serve_stac(
             host=args.host,
             port=args.port,
             persist_catalog=args.persist_catalog,

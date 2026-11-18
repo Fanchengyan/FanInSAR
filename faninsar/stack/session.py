@@ -2077,7 +2077,7 @@ class Stack(NetworkContract, ABC):
                 problems.append(f"{item_path.parent}: invalid-item ({error})")
         return problems
 
-    def stac_serve(
+    def serve_stac(
         self,
         host: str = "127.0.0.1",
         port: int = 8000,
@@ -2091,7 +2091,7 @@ class Stack(NetworkContract, ABC):
 
         .. code-block:: python
 
-            with stack.stac_serve(port=0) as service:
+            with stack.serve_stac(port=0) as service:
                 print(service.catalog_url)
                 service.wait()
 

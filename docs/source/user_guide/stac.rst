@@ -11,19 +11,19 @@ products. ``stack.json`` remains the single workspace identity and canonical
 Start the service
 -----------------
 
-Serve in Python with :meth:`Stack.stac_serve
-<faninsar.stack.session.Stack.stac_serve>`. The handle is a context manager so
+Serve in Python with :meth:`Stack.serve_stac
+<faninsar.stack.session.Stack.serve_stac>`. The handle is a context manager so
 the server always stops::
 
    from faninsar.stack.session import Stack
 
    stack = Stack.open("study")
-   with stack.stac_serve(host="127.0.0.1", port=8000) as service:
+   with stack.serve_stac(host="127.0.0.1", port=8000) as service:
        print(service.catalog_url)
        print(service.api_url)
        service.wait()
 
-``stack.stac_serve`` prints the actual Catalog and API addresses once, after
+``stack.serve_stac`` prints the actual Catalog and API addresses once, after
 the socket is bound, the application is ready, and the optional catalog write
 has been attempted. Copy either printed address into a STAC client or browser.
 A failed startup prints no address.
@@ -44,7 +44,7 @@ directory or when no derived files should be written.
 Reuse a running service in Notebooks
 ------------------------------------
 
-In one Python process, a second ``Stack.stac_serve`` call for the same
+In one Python process, a second ``Stack.serve_stac`` call for the same
 canonical Stack, bind host, and fixed port returns the identical live handle
 and logs an info-level reuse message. It does not refresh the index, rewrite
 the portable catalog, print the URLs again, or start another server. The
@@ -59,11 +59,11 @@ an error and never reuses another handle. ``stop()`` clears the registration so
 a later call can start again; reuse is process-local. Kernels started before
 this behavior was installed are not retro-registered: keep the original handle
 or, if it is lost, restart the kernel once; that migration is one-time. Use
-``stack.stac_serve(port=0)`` for a temporary service without stopping an
+``stack.serve_stac(port=0)`` for a temporary service without stopping an
 existing server. Reacquire a fixed-port service as follows::
 
-   s1 = stack.stac_serve(host="127.0.0.1", port=8000)
-   s2 = stack.stac_serve(host="127.0.0.1", port=8000)
+   s1 = stack.serve_stac(host="127.0.0.1", port=8000)
+   s2 = stack.serve_stac(host="127.0.0.1", port=8000)
    assert s1 is s2  # one live service; no duplicate server or URL print
    s2.stop()        # stop only when intended; no automatic shutdown here
 
