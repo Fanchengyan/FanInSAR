@@ -1,4 +1,4 @@
-"""IFG view and collection COG export tests."""
+"""Public indexed IFG Dataset COG export and private provider export tests."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
+import xarray as xr
 
 from faninsar import Pairs
 from faninsar.io.storage.scene_store import write_scene
@@ -15,6 +16,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 SHAPE = (16, 24)
+PAIR = "20240101_20240113"
 
 
 def _ifg_stack(tmp_path: Path) -> LocalStack:
@@ -35,7 +37,7 @@ def _ifg_stack(tmp_path: Path) -> LocalStack:
             multilook=(1, 1),
             device="cpu",
         ),
-        pairs=Pairs.from_names(["20240101_20240113"]),
+        pairs=Pairs.from_names([PAIR]),
         misreg_pairs=Pairs.from_names([]),
         reference="20240101",
     )
@@ -71,7 +73,7 @@ def _ifg_stack(tmp_path: Path) -> LocalStack:
         inputs={"reference": reference.write_id},
     )
     write_ifg_artifact(
-        stack.config.work_dir / "ifg" / "ml_1x1" / "20240101_20240113",
+        stack.config.work_dir / "ifg" / "ml_1x1" / PAIR,
         pair=("20240101", "20240113"),
         looks=(1, 1),
         grid_identity=reference.grid_identity,
@@ -88,26 +90,41 @@ def _ifg_stack(tmp_path: Path) -> LocalStack:
     return stack
 
 
-def test_ifg_view_to_cog_reports_and_skips_before_reads(tmp_path: Path) -> None:
-    """A view writes one file per layer and skips existing targets by existence."""
+def _public_pair(stack: LocalStack) -> xr.Dataset:
+    """Return the public Dataset view narrowed to the committed pair."""
+    view = stack.interferograms.sel(pairs=PAIR)
+    assert isinstance(view, xr.Dataset)
+    return view
+
+
+def _pair_product_dir(stack: LocalStack) -> Path:
+    """Return the committed IFG product directory for the fixture pair."""
+    return stack.config.work_dir / "ifg" / "ml_1x1" / PAIR
+
+
+def test_ifg_view_to_cog_reports_and_skips_before_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A selected Dataset writes one file per variable and skips by existence."""
     import rasterio
 
+    from faninsar.network.layers import ProductLayer
+
     stack = _ifg_stack(tmp_path)
-    view = stack.interferograms["20240101_20240113"]
+    view = _public_pair(stack)[["complex", "wrapped_phase"]]
+    assert isinstance(view["complex"], xr.DataArray)
+    assert callable(view["complex"].fis.to_cog)
     root = tmp_path / "export"
 
-    report = view.to_cog(path=root, layers=("complex", "wrapped_phase"))
-    assert report.requested == (
-        "20240101_20240113/complex",
-        "20240101_20240113/wrapped_phase",
-    )
+    report = view.fis.to_cog(path=root)
     assert report.complete
+    assert len(report.paths) == 2
     names = {path.name for path in report.paths}
     assert names == {
         "complex_20240101-20240113_radar.cog.tif",
         "wrapped_phase_20240101-20240113_radar.cog.tif",
     }
-    assert {path.parent.name for path in report.paths} == {"20240101_20240113"}
+    assert {path.parent.name for path in report.paths} == {PAIR}
     with rasterio.open(
         next(path for path in report.paths if path.name.startswith("complex"))
     ) as dataset:
@@ -117,9 +134,19 @@ def test_ifg_view_to_cog_reports_and_skips_before_reads(tmp_path: Path) -> None:
             rtol=1e-5,
         )
 
-    second = view.to_cog(path=root, layers=("complex", "wrapped_phase"))
+    reads = 0
+    original = ProductLayer.read
+
+    def _count(self: ProductLayer, window: object = None) -> object:
+        nonlocal reads
+        reads += 1
+        return original(self, window)
+
+    monkeypatch.setattr(ProductLayer, "read", _count)
+    second = view.fis.to_cog(path=root)
     assert [item.status for item in second.items] == ["skipped", "skipped"]
     assert second.complete
+    assert reads == 0
 
 
 def test_ifg_view_custom_mask_is_additional_exclusion(tmp_path: Path) -> None:
@@ -127,11 +154,11 @@ def test_ifg_view_custom_mask_is_additional_exclusion(tmp_path: Path) -> None:
     import rasterio
 
     stack = _ifg_stack(tmp_path)
-    view = stack.interferograms["20240101_20240113"]
+    view = _public_pair(stack)[["complex"]]
     custom = np.ones(SHAPE, dtype=bool)
     custom[0, 0] = False
 
-    report = view.to_cog(path=tmp_path / "masked", layers="complex", mask=custom)
+    report = view.fis.to_cog(path=tmp_path / "masked", mask=custom)
     assert report.items[0].status == "written"
     with rasterio.open(report.paths[0]) as dataset:
         embedded = dataset.read_masks(1).astype(bool)
@@ -139,18 +166,27 @@ def test_ifg_view_custom_mask_is_additional_exclusion(tmp_path: Path) -> None:
     assert embedded[1, 1]
 
 
-def test_ifg_view_missing_optional_is_per_target_failure(tmp_path: Path) -> None:
+def test_ifg_view_missing_optional_is_not_a_public_data_var(tmp_path: Path) -> None:
+    """Uncommitted unwrap is absent from public data_vars, not a silent export."""
+    stack = _ifg_stack(tmp_path)
+    view = _public_pair(stack)
+    assert "unwrapped_phase" not in view.data_vars
+    with pytest.raises(KeyError):
+        view[["complex", "unwrapped_phase"]]
+
+
+def test_raw_ifg_view_missing_optional_is_per_target_failure(tmp_path: Path) -> None:
     """A known optional layer that is not committed fails only its target."""
     stack = _ifg_stack(tmp_path)
-    view = stack.interferograms["20240101_20240113"]
+    view = stack._interferogram_provider()[PAIR]
 
     report = view.to_cog(
         path=tmp_path / "export",
         layers=("complex", "unwrapped_phase"),
     )
     statuses = {item.target: item.status for item in report.items}
-    assert statuses["20240101_20240113/complex"] == "written"
-    assert statuses["20240101_20240113/unwrapped_phase"] == "failed"
+    assert statuses[f"{PAIR}/complex"] == "written"
+    assert statuses[f"{PAIR}/unwrapped_phase"] == "failed"
     assert report.outcome == "partial"
 
 
@@ -159,29 +195,29 @@ def test_ifg_view_unknown_and_empty_requests_are_programmer_errors(
 ) -> None:
     """Unknown names and an empty request raise before any write."""
     stack = _ifg_stack(tmp_path)
-    view = stack.interferograms["20240101_20240113"]
-    with pytest.raises(ValueError, match="unknown layers"):
-        view.to_cog(layers="nope", path=tmp_path / "x")
-    with pytest.raises(ValueError, match="at least one"):
-        view.to_cog(layers=[], path=tmp_path / "x")
-    with pytest.raises(ValueError, match=r"exact \.tif"):
-        view.to_cog(
-            layers=("complex", "wrapped_phase"),
-            path=tmp_path / "x.cog.tif",
-        )
+    view = _public_pair(stack)
+    with pytest.raises(KeyError):
+        view[["nope"]]
+    with pytest.raises((KeyError, TypeError, ValueError)):
+        view.fis.to_cog(path=tmp_path / "x", layers="nope")
+    empty = view[[]]
+    with pytest.raises(Exception, match="at least one"):
+        empty.fis.to_cog(path=tmp_path / "x")
+    with pytest.raises(Exception, match=r"exact \.tif"):
+        view[["complex", "wrapped_phase"]].fis.to_cog(path=tmp_path / "x.cog.tif")
 
 
 def test_ifg_view_exact_file_and_default_root(tmp_path: Path) -> None:
-    """One layer may name an exact file; default sits beside the pair Zarr."""
+    """One variable may name an exact file; default sits beside the pair Zarr."""
     stack = _ifg_stack(tmp_path)
-    view = stack.interferograms["20240101_20240113"]
+    view = _public_pair(stack)[["complex"]]
 
     exact = tmp_path / "one.cog.tif"
-    report = view.to_cog(path=exact, layers="complex")
+    report = view.fis.to_cog(path=exact)
     assert report.paths == (exact,)
 
-    default = view.to_cog(layers="complex")
-    assert default.paths[0].parent == view._product.path
+    default = view.fis.to_cog()
+    assert default.paths[0].parent == _pair_product_dir(stack)
     assert default.paths[0].name == "complex_20240101-20240113_radar.cog.tif"
 
 
@@ -191,41 +227,36 @@ def test_ifg_collection_groups_once_and_preserves_failures(tmp_path: Path) -> No
 
     stack = _ifg_stack(tmp_path)
     root = tmp_path / "batch"
-    report = stack.interferograms.to_cog(layers="wrapped_phase", path=root)
+    report = stack.interferograms[["wrapped_phase"]].fis.to_cog(path=root)
 
-    assert report.requested == ("20240101_20240113/wrapped_phase",)
     assert report.complete
     written = report.paths[0]
-    assert written == (
-        root / "20240101_20240113" / "wrapped_phase_20240101-20240113_radar.cog.tif"
-    )
+    assert written == (root / PAIR / "wrapped_phase_20240101-20240113_radar.cog.tif")
     assert rasterio.open(written).count == 1
 
-    second = stack.interferograms.to_cog(layers="wrapped_phase", path=root)
+    second = stack.interferograms[["wrapped_phase"]].fis.to_cog(path=root)
     assert second.items[0].status == "skipped"
 
-    with pytest.raises(ValueError, match="requires an export root directory"):
-        stack.interferograms.to_cog(layers="complex", path=tmp_path / "bad.tif")
-    with pytest.raises(ValueError, match="unknown layers"):
-        stack.interferograms.to_cog(layers="nope", path=root)
+    with pytest.raises(Exception, match=r"exact \.tif"):
+        stack.interferograms[["complex", "wrapped_phase"]].fis.to_cog(
+            path=tmp_path / "bad.tif"
+        )
+    with pytest.raises(KeyError):
+        stack.interferograms[["nope"]]
 
 
 def test_report_preserves_request_order_across_skip_and_write(tmp_path: Path) -> None:
-    """Mixed skipped/written items stay aligned with the requested layer order."""
+    """Mixed skipped/written items stay aligned with the requested variable order."""
     stack = _ifg_stack(tmp_path)
-    view = stack.interferograms["20240101_20240113"]
+    view = _public_pair(stack)[["complex", "wrapped_phase"]]
     root = tmp_path / "ordered"
-    group = root / "20240101_20240113"
+    group = root / PAIR
     group.mkdir(parents=True)
     existing = group / "wrapped_phase_20240101-20240113_radar.cog.tif"
     existing.write_bytes(b"existing")
 
-    report = view.to_cog(path=root, layers=("complex", "wrapped_phase"))
+    report = view.fis.to_cog(path=root)
 
-    assert report.requested == (
-        "20240101_20240113/complex",
-        "20240101_20240113/wrapped_phase",
-    )
     assert [item.target for item in report.items] == list(report.requested)
     assert [item.status for item in report.items] == ["written", "skipped"]
     assert report.paths[1] == existing
@@ -234,9 +265,9 @@ def test_report_preserves_request_order_across_skip_and_write(tmp_path: Path) ->
 def test_cross_target_collision_is_rejected_before_any_write(tmp_path: Path) -> None:
     """Two planned destinations naming one inode fail the batch preflight."""
     stack = _ifg_stack(tmp_path)
-    view = stack.interferograms["20240101_20240113"]
+    view = _public_pair(stack)[["complex", "wrapped_phase"]]
     root = tmp_path / "collision"
-    group = root / "20240101_20240113"
+    group = root / PAIR
     group.mkdir(parents=True)
     first = group / "complex_20240101-20240113_radar.cog.tif"
     second = group / "wrapped_phase_20240101-20240113_radar.cog.tif"
@@ -244,7 +275,7 @@ def test_cross_target_collision_is_rejected_before_any_write(tmp_path: Path) -> 
     second.hardlink_to(first)
 
     with pytest.raises(ValueError, match="one filesystem object"):
-        view.to_cog(path=root, layers=("complex", "wrapped_phase"))
+        view.fis.to_cog(path=root)
 
 
 def test_invalid_custom_mask_is_not_hidden_by_an_existing_target(
@@ -252,15 +283,36 @@ def test_invalid_custom_mask_is_not_hidden_by_an_existing_target(
 ) -> None:
     """A malformed mask is a caller error even when the file would be skipped."""
     stack = _ifg_stack(tmp_path)
-    view = stack.interferograms["20240101_20240113"]
+    view = _public_pair(stack)[["complex"]]
     root = tmp_path / "masked"
-    group = root / "20240101_20240113"
+    group = root / PAIR
     group.mkdir(parents=True)
     (group / "complex_20240101-20240113_radar.cog.tif").write_bytes(b"existing")
 
     with pytest.raises(ValueError, match="mask shape"):
-        view.to_cog(
+        view.fis.to_cog(
             path=root,
-            layers="complex",
             mask=np.ones((1, 1), dtype=bool),
         )
+
+
+def test_public_ifg_has_pair_dimension_and_endpoint_coords(tmp_path: Path) -> None:
+    """Public interferograms expose pair as an axis and primary/secondary coords."""
+    stack = _ifg_stack(tmp_path)
+    view = stack.interferograms
+    assert isinstance(view, xr.Dataset)
+    assert "pairs" in view.dims
+    assert list(view.coords["pairs"].values) == [PAIR]
+    assert view.coords["primary"].values == np.datetime64("2024-01-01", "ns")
+    assert view.coords["secondary"].values == np.datetime64("2024-01-13", "ns")
+    assert view.coords["reference"].values == np.datetime64("2024-01-01", "ns")
+    assert "complex" in view.data_vars
+    assert "wrapped_phase" in view.data_vars
+    assert "valid_mask" in view.data_vars
+    with xr.set_options(display_default_indexes=True):
+        html = view._repr_html_()
+    assert "Raster layers" not in html
+    assert "Data variables" in html
+    assert "Indexes" in html
+    assert "Attributes" in html
+    assert PAIR in html

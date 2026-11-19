@@ -522,7 +522,7 @@ def test_damaged_shared_artifact_keeps_product_only_open_local(tmp_path, monkeyp
     stack._stack_dem_raster_path().write_bytes(b"broken")
     opened = Stack.open(stack.config.work_dir)
     assert not opened.data_ready
-    assert "20200101" in opened.scenes
+    assert "20200101" in opened._scene_provider()
     assert opened.prepare_data(offline=True).complete
     assert opened.data_ready
 

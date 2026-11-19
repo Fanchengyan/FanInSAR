@@ -153,7 +153,7 @@ def _write_ifg(
 
     reference = stack.reference_scene
     assert reference is not None
-    secondary_view = stack.scenes.get("20240113")
+    secondary_view = stack._scene_provider().get("20240113")
     if secondary_view is None:
         secondary = write_scene(
             stack.config.work_dir / "coreg" / "20240113",
@@ -191,6 +191,102 @@ def _write_ifg(
     )
 
 
+def test_selected_scene_expression_merge_geocode_and_cog(
+    stack: Stack, tmp_path: Path
+) -> None:
+    """A real geocoder carries reordered expression values and support to COG."""
+    import matplotlib.pyplot as plt
+    import rasterio
+
+    from faninsar.io.storage.merge_layout import publish_merge_layout
+    from faninsar.processing.mosaicking import LayoutSourceWindow, build_merge_layout
+    from tests.network.test_merge_views_p0074 import _PHYSICAL_IDS, _merge_scope
+
+    stack._sensor_registry_key = "sentinel1"
+    units = [
+        {
+            "tag": f"f0_IW{index + 1}_b0",
+            "payload": np.ones((64, 64), dtype=np.complex64),
+            "row_origin": 0,
+            "col_origin": index * 64,
+            "burst_id": burst_id,
+        }
+        for index, burst_id in enumerate(_PHYSICAL_IDS)
+    ]
+    reference = write_scene(
+        stack.config.work_dir / "coreg" / stack.reference,
+        date_id=stack.reference,
+        reference_id=stack.reference,
+        domain="radar",
+        mission="sentinel1",
+        grid_shape=RADAR_SHAPE,
+        units=units,
+        properties={
+            "faninsar:radar_geometry": radar_geometry_record(*_toy_grid_and_orbit())
+        },
+        overwrite=True,
+    )
+    write_scene(
+        stack.config.work_dir / "coreg" / "20240113",
+        date_id="20240113",
+        reference_id=stack.reference,
+        domain="radar",
+        mission="sentinel1",
+        grid_shape=RADAR_SHAPE,
+        units=units,
+        inputs={"reference": reference.write_id},
+    )
+    layout = build_merge_layout(
+        tuple(
+            LayoutSourceWindow(
+                burst_id,
+                (0, 64, index * 64, (index + 1) * 64),
+                np.ones((64, 64), dtype=bool),
+                f"IW{index + 1}",
+            )
+            for index, burst_id in enumerate(_PHYSICAL_IDS)
+        ),
+        scope=_merge_scope(stack),
+    )
+    publish_merge_layout(stack.config.work_dir / "layout" / stack.reference, layout)
+    source = stack.scenes.amplitude.isel(dates=[1, 0])
+    radar = (source * np.float32(2)).where(source.x < 64).merge_bursts()
+    geo = radar.geocode(grid=stack._geocode_destination_grid(None))
+    assert geo.dates.values.tolist() == source.dates.values.tolist()
+    assert geo.data.chunks is not None
+    one = geo.isel(dates=0)
+    mask = one.valid_mask.values
+    assert mask.any() and not mask.all()
+    masked = one.where(one.valid_mask)
+    np.testing.assert_allclose(masked.values[mask], 2, atol=1e-5)
+    masked.plot()
+    plt.close("all")
+    path = tmp_path / "current.tif"
+    assert one.to_cog(path).complete
+    with rasterio.open(path) as dataset:
+        np.testing.assert_array_equal(dataset.dataset_mask() != 0, mask)
+        np.testing.assert_allclose(dataset.read(1)[mask], 2, atol=1e-5)
+    assert not list(stack.config.work_dir.glob("coreg/*/geocoded"))
+
+
+def test_direct_dataset_geocode_executes_without_product_write(stack: Stack) -> None:
+    """Selected current variables geocode lazily on the declared grid."""
+    _write_ifg(stack)
+    source = stack.interferograms[["amplitude", "coherence"]].isel(pairs=0)
+    target = stack._geocode_destination_grid(None)
+    geo = (source * np.float32(2)).geocode(grid=target)
+    assert geo.amplitude.data.chunks is not None
+    assert geo.amplitude.rio.crs == target.crs
+    result = geo.compute()
+    mask = geo.amplitude.valid_mask.compute().values
+    assert mask.any()
+    np.testing.assert_allclose(result.amplitude.values[mask], 2, atol=1e-5)
+    np.testing.assert_allclose(result.coherence.values[mask], 1, atol=1e-5)
+    assert not (
+        stack.config.work_dir / "ifg" / "ml_1x1" / "20240101_20240113" / "geocoded"
+    ).exists()
+
+
 def test_pair_phase_attributes_retain_wrapped_and_unwrapped_semantics(
     stack: Stack,
 ) -> None:
@@ -206,7 +302,7 @@ def test_pair_phase_attributes_retain_wrapped_and_unwrapped_semantics(
         method_parameters={},
         ifg_manifest_digest=store.write_id,
     )
-    ifg = stack.interferograms["20240101_20240113"]
+    ifg = stack._interferogram_provider()["20240101_20240113"]
     assert str(ifg.wrapped_phase.asset_kind) == "wrapped_phase"
     assert str(ifg.unwrapped_phase.asset_kind) == "unwrapped_phase"
     assert ifg.wrapped_phase.path is None
@@ -280,13 +376,15 @@ def test_geocode_unwrapped_ion_uses_selected_branch_product(stack: Stack) -> Non
         ifg_manifest_digest=store.write_id,
         source="complex_ion",
     )
-    ifg = stack.interferograms["20240101_20240113"]
+    ifg = stack._interferogram_provider()["20240101_20240113"]
     ordinary = stack.geocode(ifg.unwrapped_phase)
     corrected = stack.geocode(ifg.unwrapped_ion)
     np.testing.assert_allclose(ordinary.values[ordinary.valid], 1.0, atol=1e-5)
     np.testing.assert_allclose(corrected.values[corrected.valid], 9.0, atol=1e-5)
     assert (store.unwrap_root / "geocoded" / "unwrapped_phase" / "item.json").is_file()
-    assert (store.root / "unwrap_ion" / "geocoded" / "unwrapped_phase" / "item.json").is_file()
+    assert (
+        store.root / "unwrap_ion" / "geocoded" / "unwrapped_phase" / "item.json"
+    ).is_file()
     assert not (store.unwrap_root / "geocoded" / "unwrapped_ion").exists()
 
 
@@ -297,7 +395,7 @@ def test_flat_layer_surface_lists_names_and_keeps_virtual_paths_none(
     from faninsar.io.storage.ifg_store import write_unwrapped_artifact
 
     store = _write_ifg(stack)
-    ifg = stack.interferograms["20240101_20240113"]
+    ifg = stack._interferogram_provider()["20240101_20240113"]
     assert ifg.layers == ["amplitude", "coherence", "complex", "wrapped_phase"]
     assert ifg.wrapped_phase.path is None
     assert ifg.amplitude.path is None
@@ -317,7 +415,7 @@ def test_flat_layer_surface_lists_names_and_keeps_virtual_paths_none(
         method_parameters={},
         ifg_manifest_digest=store.write_id,
     )
-    assert stack.interferograms["20240101_20240113"].layers == [
+    assert stack._interferogram_provider()["20240101_20240113"].layers == [
         "amplitude",
         "coherence",
         "complex",
@@ -371,7 +469,7 @@ def test_missing_optional_layers_raise_file_not_found(stack: Stack) -> None:
         coherence=None,
         valid_mask=None,
     )
-    ifg = stack.interferograms["20240101_20240113"]
+    ifg = stack._interferogram_provider()["20240101_20240113"]
     assert ifg.layers == ["amplitude", "complex", "wrapped_phase"]
     with pytest.raises(FileNotFoundError, match="coherence"):
         ifg.coherence
@@ -379,22 +477,22 @@ def test_missing_optional_layers_raise_file_not_found(stack: Stack) -> None:
         ifg.unwrapped_phase
     with pytest.raises(FileNotFoundError, match="unwrapped result"):
         ifg.connected_components
-    assert not stack.interferograms.exists("20240101_20240113", "coherence")
+    assert not stack._interferogram_provider().exists("20240101_20240113", "coherence")
     # Item/path adapters must not invent a file for an unestimated optional
     # payload: no coherence href may appear without a persisted coherence.zarr.
     with pytest.raises(FileNotFoundError, match="coherence"):
-        stack.interferograms.path("20240101_20240113", "coherence")
-    item = stack.interferograms.item("20240101_20240113")
+        stack._interferogram_provider().path("20240101_20240113", "coherence")
+    item = stack._interferogram_provider().item("20240101_20240113")
     assert set(item["assets"]) == {"complex"}
     assert all(Path(asset["href"]).exists() for asset in item["assets"].values())
 
 
 def test_getitem_accepts_str_pair_and_pairs(stack: Stack) -> None:
-    """``stack.interferograms[...]`` resolves str, Pair, and Pairs uniformly."""
+    """The private provider brackets resolve str, Pair, and Pairs uniformly."""
     from faninsar.core.pair import Pair, Pairs
 
     _write_ifg(stack)
-    collection = stack.interferograms
+    collection = stack._interferogram_provider()
     pair_name = "20240101_20240113"
 
     by_str = collection[pair_name]
@@ -424,7 +522,7 @@ def test_product_layer_plot_renders_with_kind_defaults(stack: Stack) -> None:
     matplotlib.use("Agg")
 
     _write_ifg(stack)
-    ifg = stack.interferograms["20240101_20240113"]
+    ifg = stack._interferogram_provider()["20240101_20240113"]
 
     fig, ax, im = ifg.wrapped_phase.plot()
     assert im.get_clim() == (-np.pi, np.pi)
@@ -452,7 +550,7 @@ def test_collection_items_and_paths_never_invent_virtual_files(stack: Stack) -> 
     from faninsar.io.storage.ifg_store import write_unwrapped_artifact
 
     store = _write_ifg(stack)
-    collection = stack.interferograms
+    collection = stack._interferogram_provider()
     pair = "20240101_20240113"
     item = collection.item(pair)
     assert set(item["assets"]) == {"complex", "coherence"}
@@ -490,7 +588,7 @@ def test_geocode_complex_product_roundtrip_and_reuse(
 ) -> None:
     """A complex product geocodes once, commits COGs, and reuses on re-call."""
     store = _write_ifg(stack)
-    product = stack.interferograms["20240101_20240113"].complex
+    product = stack._interferogram_provider()["20240101_20240113"].complex
     values = product.read()
     raster = stack.geocode(product)
     assert raster.values.dtype == np.complex64
@@ -661,9 +759,7 @@ def test_resolve_grid_applies_resolution_override(stack: Stack) -> None:
 
     auto = SimpleNamespace(config=replace(stack.config, grid="utm_ups", roi=None))
     native = Stack.resolve_grid(auto, roi=(10.0, 40.0, 11.0, 41.0))
-    coarser = Stack.resolve_grid(
-        auto, roi=(10.0, 40.0, 11.0, 41.0), resolution_m=20.0
-    )
+    coarser = Stack.resolve_grid(auto, roi=(10.0, 40.0, 11.0, 41.0), resolution_m=20.0)
     assert native.crs == coarser.crs
     assert native.resolution_m == (30.0, 30.0)
     assert coarser.resolution_m == (20.0, 20.0)
@@ -676,7 +772,7 @@ def test_geocode_overwrite_semantics(stack: Stack) -> None:
     from faninsar.processing.errors import InvalidProcessingStateError
 
     store = _write_ifg(stack)
-    product = stack.interferograms["20240101_20240113"].wrapped_phase
+    product = stack._interferogram_provider()["20240101_20240113"].wrapped_phase
     target = store.root / "geocoded" / "wrapped_phase"
     committed = stack.geocode(product)
     original = open_product(target)
@@ -689,7 +785,7 @@ def test_geocode_overwrite_semantics(stack: Stack) -> None:
     assert not target.exists()
     with pytest.raises(InvalidProcessingStateError, match="replaced source"):
         stack.geocode(product)
-    fresh = stack.interferograms["20240101_20240113"].wrapped_phase
+    fresh = stack._interferogram_provider()["20240101_20240113"].wrapped_phase
     replaced = stack.geocode(fresh)
     np.testing.assert_allclose(replaced.values[replaced.valid], 1.2, atol=1e-5)
     assert open_product(target).inputs["source"] == fresh_store.write_id
@@ -726,7 +822,7 @@ def test_layer_cache_is_lazy_and_tracks_dem_context(
     from faninsar.io.storage.product import Product, open_product
 
     store = _write_ifg(stack)
-    product = stack.interferograms["20240101_20240113"].wrapped_phase
+    product = stack._interferogram_provider()["20240101_20240113"].wrapped_phase
     raster = stack.geocode(product)
     target = store.root / "geocoded" / "wrapped_phase"
     original = open_product(target).write_id
@@ -735,7 +831,9 @@ def test_layer_cache_is_lazy_and_tracks_dem_context(
         raise AssertionError("cached layer read input-array payloads")
 
     monkeypatch.setattr(Product, "read", forbid_payload)
-    cached = stack.geocode(stack.interferograms["20240101_20240113"].wrapped_phase)
+    cached = stack.geocode(
+        stack._interferogram_provider()["20240101_20240113"].wrapped_phase
+    )
     np.testing.assert_array_equal(cached.values, raster.values)
     assert open_product(target).write_id == original
     stack.config.dem = ConstantDEM(20.0)
@@ -750,7 +848,7 @@ def test_alternate_grid_and_layer_outputs_do_not_replace_each_other(
     from faninsar.io.storage.product import open_product
 
     store = _write_ifg(stack)
-    ifg = stack.interferograms["20240101_20240113"]
+    ifg = stack._interferogram_provider()["20240101_20240113"]
     stack.geocode(ifg.wrapped_phase)
     phase_target = store.root / "geocoded" / "wrapped_phase"
     original = open_product(phase_target).write_id
@@ -788,12 +886,12 @@ def test_unwrapped_support_follows_persisted_valid_mask(stack: Stack) -> None:
         ifg_manifest_digest=store.write_id,
         extra_layers={"valid_mask": np.zeros(RADAR_SHAPE, dtype=bool)},
     )
-    unwrapped = stack.interferograms["20240101_20240113"].unwrapped_phase
+    unwrapped = stack._interferogram_provider()["20240101_20240113"].unwrapped_phase
     raster = stack.geocode(unwrapped)
     assert not raster.valid.any()
     assert np.isnan(raster.values).all()
     labels = stack.geocode(
-        stack.interferograms["20240101_20240113"].connected_components
+        stack._interferogram_provider()["20240101_20240113"].connected_components
     )
     assert labels.values.dtype == np.int32
     assert not labels.valid.any()
@@ -815,7 +913,7 @@ def test_unwrapped_valid_mask_true_geocodes_regardless_of_labels(
         ifg_manifest_digest=store.write_id,
         extra_layers={"valid_mask": np.ones(RADAR_SHAPE, dtype=bool)},
     )
-    unwrapped = stack.interferograms["20240101_20240113"].unwrapped_phase
+    unwrapped = stack._interferogram_provider()["20240101_20240113"].unwrapped_phase
     raster = stack.geocode(unwrapped)
     assert raster.valid.any()
     np.testing.assert_allclose(raster.values[raster.valid], 9.0, atol=1e-5)
@@ -824,7 +922,7 @@ def test_unwrapped_valid_mask_true_geocodes_regardless_of_labels(
 def test_layer_values_are_detached_from_committed_provenance(stack: Stack) -> None:
     """Changing a loaded array cannot silently change a source-bound request."""
     _write_ifg(stack)
-    layer = stack.interferograms["20240101_20240113"].wrapped_phase
+    layer = stack._interferogram_provider()["20240101_20240113"].wrapped_phase
     detached = layer.read()
     detached[:] = -1.0
     assert not layer.values.flags.writeable
@@ -837,7 +935,7 @@ def test_layer_rejects_replacement_of_its_reference_frame(stack: Stack) -> None:
     from faninsar.processing.errors import InvalidProcessingStateError
 
     _write_ifg(stack)
-    layer = stack.interferograms["20240101_20240113"].wrapped_phase
+    layer = stack._interferogram_provider()["20240101_20240113"].wrapped_phase
     reference = stack.reference_scene
     assert reference is not None
     write_scene(
@@ -862,7 +960,7 @@ def test_layer_rejects_replacement_of_its_reference_frame(stack: Stack) -> None:
     with pytest.raises(InvalidProcessingStateError, match="replaced|Reference"):
         stack.geocode(layer)
     with pytest.raises(InvalidProcessingStateError, match="replaced|Reference"):
-        stack.interferograms["20240101_20240113"]
+        stack._interferogram_provider()["20240101_20240113"]
 
 
 def test_layer_rejects_a_different_stack_reference(
@@ -872,7 +970,7 @@ def test_layer_rejects_a_different_stack_reference(
     from faninsar.processing.errors import InvalidProcessingStateError
 
     _write_ifg(stack)
-    layer = stack.interferograms["20240101_20240113"].wrapped_phase
+    layer = stack._interferogram_provider()["20240101_20240113"].wrapped_phase
     other = LocalStack(
         catalog=stack.catalog,
         config=StackConfig(
@@ -1337,7 +1435,7 @@ def test_bound_layer_geocode_reuses_the_stack_child(stack: Stack) -> None:
     from faninsar.network.layers import ProductLayer
 
     store = _write_ifg(stack)
-    ifg = stack.interferograms["20240101_20240113"]
+    ifg = stack._interferogram_provider()["20240101_20240113"]
     session_field = next(
         field for field in dataclasses.fields(ProductLayer) if field.name == "_session"
     )
@@ -1369,12 +1467,10 @@ def test_bound_layer_geocode_routes_unwrap_layers_to_their_product(
         method_parameters={},
         ifg_manifest_digest=store.write_id,
     )
-    ifg = stack.interferograms["20240101_20240113"]
+    ifg = stack._interferogram_provider()["20240101_20240113"]
     raster = ifg.unwrapped_phase.geocode()
     np.testing.assert_allclose(raster.values[raster.valid], 1.25, atol=1e-5)
-    assert (
-        store.unwrap_root / "geocoded" / "unwrapped_phase" / "item.json"
-    ).is_file()
+    assert (store.unwrap_root / "geocoded" / "unwrapped_phase" / "item.json").is_file()
 
     labels = ifg.connected_components.geocode()
     assert labels.values.dtype == np.uint32
@@ -1400,7 +1496,7 @@ def test_bound_layer_geocode_honours_grid_and_overwrite(stack: Stack) -> None:
     from faninsar.io.storage.product import open_product
 
     store = _write_ifg(stack)
-    ifg = stack.interferograms["20240101_20240113"]
+    ifg = stack._interferogram_provider()["20240101_20240113"]
     child = store.root / "geocoded" / "wrapped_phase"
     ifg.wrapped_phase.geocode()
     first_id = open_product(child).write_id
@@ -1424,7 +1520,7 @@ def test_geocoded_product_embeds_validity_as_internal_mask(stack: Stack) -> None
     import rasterio
 
     store = _write_ifg(stack)
-    layer = stack.interferograms["20240101_20240113"].wrapped_phase
+    layer = stack._interferogram_provider()["20240101_20240113"].wrapped_phase
     raster = stack.geocode(layer)
 
     target = store.root / "geocoded" / "wrapped_phase"
@@ -1447,7 +1543,7 @@ def test_geocoded_product_still_reads_the_legacy_two_file_layout(stack: Stack) -
     from faninsar.processing.geocoding.geocoder import GeocodedRaster
 
     store = _write_ifg(stack)
-    layer = stack.interferograms["20240101_20240113"].wrapped_phase
+    layer = stack._interferogram_provider()["20240101_20240113"].wrapped_phase
     raster = stack.geocode(layer)
     target = store.root / "geocoded" / "wrapped_phase"
 
@@ -1465,7 +1561,9 @@ def test_geocoded_product_still_reads_the_legacy_two_file_layout(stack: Stack) -
         crs=raster.grid.crs,
     )
     write_cog(values, target / "values.tif", grid, mask=None, overwrite=True)
-    write_cog(valid.astype(np.uint8), target / "valid.tif", grid, mask=None, overwrite=True)
+    write_cog(
+        valid.astype(np.uint8), target / "valid.tif", grid, mask=None, overwrite=True
+    )
     item_path = target / "item.json"
     item = json.loads(item_path.read_text(encoding="utf-8"))
     item["assets"]["valid"] = {
@@ -1479,12 +1577,14 @@ def test_geocoded_product_still_reads_the_legacy_two_file_layout(stack: Stack) -
     np.testing.assert_array_equal(np.asarray(reused.valid), valid)
 
 
-def test_layer_to_cog_exports_the_read_view_as_a_cog(stack: Stack, tmp_path: Path) -> None:
+def test_layer_to_cog_exports_the_read_view_as_a_cog(
+    stack: Stack, tmp_path: Path
+) -> None:
     """A committed layer exports to one COG and reports its outcome."""
     import rasterio
 
     _write_ifg(stack)
-    layer = stack.interferograms["20240101_20240113"].wrapped_phase
+    layer = stack._interferogram_provider()["20240101_20240113"].wrapped_phase
 
     out = tmp_path / "export"
     report = layer.to_cog(path=out)
@@ -1518,7 +1618,7 @@ def test_collection_to_cog_reports_every_pair(stack: Stack, tmp_path: Path) -> N
     store = _write_ifg(stack)
     assert store.root.parent.name == "ml_1x1"
 
-    report = stack.interferograms.to_cog(
+    report = stack._interferogram_provider().to_cog(
         layers=("wrapped_phase",), path=tmp_path / "batch"
     )
 
@@ -1535,7 +1635,7 @@ def test_collection_to_cog_requires_a_layer_name(stack: Stack) -> None:
     """An empty request is a caller error, not an empty success."""
     _write_ifg(stack)
     with pytest.raises(ValueError, match="at least one layer name"):
-        stack.interferograms.to_cog(layers=())
+        stack._interferogram_provider().to_cog(layers=())
 
 
 def test_layer_to_cog_embeds_persisted_support_not_finiteness(
@@ -1574,7 +1674,9 @@ def test_layer_to_cog_embeds_persisted_support_not_finiteness(
         overwrite=True,
     )
 
-    report = stack.scenes["20240101"].slc.to_cog(path=tmp_path / "support")
+    report = stack.scenes.sel(dates="20240101")[["slc"]].to_cog(
+        path=tmp_path / "support"
+    )
     written = report.paths[0]
     with rasterio.open(written) as dataset:
         exported = dataset.read_masks(1).astype(bool)
@@ -1590,10 +1692,10 @@ def test_collection_to_cog_reports_reuse_on_a_second_run(
     _write_ifg(stack)
     out = tmp_path / "batch"
 
-    first = stack.interferograms.to_cog(layers=("wrapped_phase",), path=out)
+    first = stack._interferogram_provider().to_cog(layers=("wrapped_phase",), path=out)
     assert first.items[0].status == "written"
 
-    second = stack.interferograms.to_cog(layers=("wrapped_phase",), path=out)
+    second = stack._interferogram_provider().to_cog(layers=("wrapped_phase",), path=out)
     assert second.items[0].status == "skipped"
     assert second.paths == first.paths
     assert second.complete
@@ -1610,7 +1712,7 @@ def test_collection_to_cog_survives_an_unreadable_pair(
     # product directory still exists.
     (store.root / "item.json").unlink()
 
-    report = stack.interferograms.to_cog(
+    report = stack._interferogram_provider().to_cog(
         layers=("wrapped_phase",), path=tmp_path / "batch"
     )
     assert report.outcome == "failed"
@@ -1620,7 +1722,7 @@ def test_collection_to_cog_survives_an_unreadable_pair(
 
 
 def test_scene_export_entry_points_agree(stack: Stack, tmp_path: Path) -> None:
-    """A scene date is one read view; subscript and scalar sel agree."""
+    """A scalar public selection exports the same raster as the raw date view."""
     import rasterio
 
     from faninsar.io.storage.scene_store import (
@@ -1655,11 +1757,13 @@ def test_scene_export_entry_points_agree(stack: Stack, tmp_path: Path) -> None:
         overwrite=True,
     )
 
-    scene = stack.scenes["20240101"]
     selected = stack.scenes.sel(dates="20240101")
+    assert "dates" not in selected.dims
+    assert {"slc", "amplitude", "intensity", "phase", "valid_mask"} <= set(
+        selected.data_vars
+    )
+    scene = stack._scene_provider()["20240101"]
     assert isinstance(scene, SceneLayers)
-    assert isinstance(selected, SceneLayers)
-    assert scene.store.write_id == selected.store.write_id
     assert isinstance(scene.store, CoregisteredSceneStore)
     assert scene.store.write_id
     # ``layers`` is the accessible-name list; the raster is a direct layer.
@@ -1667,14 +1771,14 @@ def test_scene_export_entry_points_agree(stack: Stack, tmp_path: Path) -> None:
     assert {"amplitude", "slc"} <= set(scene.layers)
     assert isinstance(scene.slc, ProductLayer)
 
-    from_store = scene.to_cog(tmp_path / "a" / "scene.cog.tif", layers="amplitude")
-    from_sel = selected.to_cog(tmp_path / "b" / "scene.cog.tif", layers="amplitude")
+    from_public = selected[["amplitude"]].to_cog(tmp_path / "a" / "scene.cog.tif")
+    from_view = scene.to_cog(tmp_path / "b" / "scene.cog.tif", layers="amplitude")
 
-    assert from_store.paths == (tmp_path / "a" / "scene.cog.tif",)
-    assert from_sel.paths == (tmp_path / "b" / "scene.cog.tif",)
+    assert from_public.paths == (tmp_path / "a" / "scene.cog.tif",)
+    assert from_view.paths == (tmp_path / "b" / "scene.cog.tif",)
     with (
-        rasterio.open(from_store.paths[0]) as a,
-        rasterio.open(from_sel.paths[0]) as b,
+        rasterio.open(from_public.paths[0]) as a,
+        rasterio.open(from_view.paths[0]) as b,
     ):
         np.testing.assert_allclose(a.read(1), b.read(1))
         np.testing.assert_array_equal(a.read_masks(1), b.read_masks(1))
@@ -1694,7 +1798,7 @@ def test_scene_export_skips_on_existence_and_export_cog_is_gone(
     )
 
     _write_ifg(stack)
-    scene = stack.scenes[stack.reference]
+    scene = stack._scene_provider()[stack.reference]
     target = tmp_path / "s.cog.tif"
 
     first = scene.to_cog(target, layers="amplitude")

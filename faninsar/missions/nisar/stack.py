@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import copy
 import re
 from dataclasses import replace
 from datetime import date, datetime
@@ -198,7 +197,7 @@ class NISARStack(Stack):
                 if self._inputs_state is not None and self.reference in dates
                 else dates[0]
             )
-            candidate = copy.copy(self)
+            candidate = self._preparation_candidate()
             candidate.config = replace(
                 self._request_config,
                 extra={**self._request_config.extra, **thaw(inputs.extra)},

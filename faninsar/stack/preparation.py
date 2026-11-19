@@ -280,7 +280,7 @@ def _candidate_from_inputs(
     unavailable: Mapping[str, Any],
 ) -> Stack:
     """Build an unpublished candidate sharing the caller's requested recipe."""
-    candidate = copy.copy(stack)
+    candidate = stack._preparation_candidate()
     candidate._preparation_preserve_artifacts = stack.data_ready
     if any(entry.get("kind") == "dem" for entry in unavailable.values()):
         candidate._dem_wgs84 = None

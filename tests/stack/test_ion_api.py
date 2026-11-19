@@ -135,8 +135,9 @@ def test_estimate_apply_and_invert_end_to_end(tmp_path: Path) -> None:
             .read()
             .ionosphere_phase
         )
-        original = stack.interferograms.open(pair_id, "complex").values
-        complex_ion = stack.interferograms.open(pair_id, "complex_ion").values
+        selected = stack.interferograms.sel(pairs=pair_id)
+        original = selected.complex.values
+        complex_ion = selected.complex_ion.values
         np.testing.assert_allclose(
             np.angle(complex_ion),
             np.angle(original) - ion_screen,

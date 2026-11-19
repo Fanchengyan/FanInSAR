@@ -174,7 +174,7 @@ class Network(NetworkContract):
         self._root = stack.config.work_dir
         self._geometry = None
         self._interferograms = StackInterferogramCollection(stack)
-        self._timeseries = stack.timeseries
+        self._timeseries = stack._current_timeseries_result()
         self._product_index = stack.network_product_index
         self._network_generation_id = stack.network_generation_id
         self._network_product_index = stack.network_product_index
@@ -514,6 +514,14 @@ class Network(NetworkContract):
             ],
             axis=0,
         )
+        metadata = {"method": "nsbas", "n_pairs": len(stack.pairs)}
+        try:
+            asset = "unw_phase" if phase == "unwrapped" else "unwrapped_ion"
+            source = self.interferograms.open_stack(asset, pairs=stack.pairs)
+        except (AttributeError, ValueError, FileNotFoundError):
+            source = None
+        if source is not None and source.ndim == 3:
+            metadata["flatten_order"] = "C"
         result = TimeSeries(
             pair_ids=tuple(str(name) for name in stack.pairs.names),
             dates=tuple(
@@ -522,7 +530,7 @@ class Network(NetworkContract):
             phase_increments_rad=increments_array,
             residual_phase_pairs_rad=residual_array,
             phase_cumulative_rad=cumulative_array,
-            metadata={"method": "nsbas", "n_pairs": len(stack.pairs)},
+            metadata=metadata,
         )
         return self._persist_result(result, phase=phase)
 

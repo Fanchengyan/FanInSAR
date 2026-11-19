@@ -99,7 +99,7 @@ def _stack_with_scene_baselines(
 def test_baseline_returns_per_date_signed_perpendicular(tmp_path: Path) -> None:
     """Baselines carries each scene's signed value keyed on its date."""
     stack = _stack_with_scene_baselines(tmp_path)
-    baseline = stack.interferograms.baseline
+    baseline = stack._interferogram_provider().baseline
     assert isinstance(baseline, Baselines)
     assert list(baseline.dates.strftime("%Y%m%d")) == [
         REFERENCE_ID,
@@ -112,7 +112,7 @@ def test_baseline_returns_per_date_signed_perpendicular(tmp_path: Path) -> None:
 def test_baseline_to_pair_wise_recovers_pair_differences(tmp_path: Path) -> None:
     """Per-pair baselines are secondary − primary scene values."""
     stack = _stack_with_scene_baselines(tmp_path)
-    collection = stack.interferograms
+    collection = stack._interferogram_provider()
     pair_wise = collection.baseline.to_pair_wise(collection.pairs)
     np.testing.assert_allclose(
         pair_wise.to_numpy(),
@@ -125,7 +125,7 @@ def test_baseline_sel_pairs_subset(tmp_path: Path) -> None:
     """A sel(pairs=) view reports the subset network's baselines."""
     stack = _stack_with_scene_baselines(tmp_path)
     subset = Pairs.from_names(["20240113_20240125"])
-    view = stack.interferograms.sel(pairs=subset)
+    view = stack._interferogram_provider().sel(pairs=subset)
     baseline = view.baseline
     assert list(baseline.dates.strftime("%Y%m%d")) == [SECONDARY_ID, THIRD_ID]
     np.testing.assert_allclose(baseline.values, [87.0, -42.5])
@@ -134,6 +134,6 @@ def test_baseline_sel_pairs_subset(tmp_path: Path) -> None:
 def test_baseline_missing_scene_field_reads_nan(tmp_path: Path) -> None:
     """A pre-change secondary without the field contributes NaN."""
     stack = _stack_with_scene_baselines(tmp_path, perp={THIRD_ID: None})
-    baseline = stack.interferograms.baseline
+    baseline = stack._interferogram_provider().baseline
     np.testing.assert_allclose(baseline.values[:2], [0.0, 87.0])
     assert np.isnan(baseline.values[2])

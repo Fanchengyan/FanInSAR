@@ -131,7 +131,7 @@ def test_prepare_saves_identity_and_open_restores_the_stack(
     assert reopened.config.multilook == Looks(1, 1)
     assert reopened.config.coreg_mode == "geometry"
     assert reopened.config.device == "cpu"
-    assert set(reopened.scenes) == {"20240101", "20240113"}
+    assert set(reopened._scene_provider()) == {"20240101", "20240113"}
     assert reopened.misreg is None
     assert reopened.status()["scenes"]["missing"] == []
 
@@ -247,11 +247,11 @@ def test_reopen_rejects_changed_or_missing_input(tmp_path: Path) -> None:
     shutil.rmtree(safe)
     reopened = Stack.open(work)
     assert not reopened.data_ready
-    assert set(reopened.scenes) == {"20240101", "20240113"}
+    assert set(reopened._scene_provider()) == {"20240101", "20240113"}
     safe.write_bytes(b"x")
     changed = Stack.open(work)
     assert not changed.data_ready
-    assert set(changed.scenes) == {"20240101", "20240113"}
+    assert set(changed._scene_provider()) == {"20240101", "20240113"}
     with pytest.raises(InvalidProcessingStateError, match="call prepare_data"):
         changed.coregister_scenes()
 

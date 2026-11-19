@@ -1187,7 +1187,7 @@ requires-dist = [
     { name = "torch-dct", specifier = ">=0.1.6" },
     { name = "tqdm" },
     { name = "typing-extensions" },
-    { name = "xarray" },
+    { name = "xarray", specifier = ">=2025.12.0" },
     { name = "zarr", specifier = ">=3.0" },
 ]
 provides-extras = ["opencv", "code-style", "pc", "asf", "test", "cloud", "docs", "dev"]

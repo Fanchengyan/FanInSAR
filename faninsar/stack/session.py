@@ -22,7 +22,9 @@ from copy import deepcopy
 from dataclasses import MISSING, asdict, dataclass, field, fields, is_dataclass, replace
 from datetime import UTC, datetime
 from functools import wraps
+from itertools import chain
 from pathlib import Path
+from threading import RLock
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -35,6 +37,7 @@ from typing import (
 )
 
 import numpy as np
+import xarray as xr
 
 from faninsar.core.sar_tools import Looks, coerce_looks
 from faninsar.io.storage.ifg_store import (
@@ -118,6 +121,12 @@ if TYPE_CHECKING:
     from faninsar.io.storage.product import Product
     from faninsar.missions.protocols import BurstSelection, CoregistrationGrid
     from faninsar.network.layers import ProductLayer
+    from faninsar.network.readers._indexed import (
+        IndexedInterferogramCollection,
+        IndexedSceneCollection,
+        InterferogramDataset,
+        SceneDataset,
+    )
     from faninsar.network.readers.stack import (
         StackInterferogramCollection,
         StackSceneCollection,
@@ -138,9 +147,11 @@ if TYPE_CHECKING:
     from faninsar.stack.misreg import MisregRecord
     from faninsar.stack.provider import StackSceneProvider
     from faninsar.stack.selection import AcquisitionFacts
+    from faninsar.timeseries.dataset import TimeSeriesDataset
     from faninsar.timeseries.results import TimeSeries
 
 logger = setup_logger(__name__)
+_product_node_lock = RLock()
 
 GEOCODED_KIND = "geocoded"
 
@@ -982,8 +993,8 @@ def _commit_geocoded_product(
     )
 
 
-@dataclass(init=False)
-class Stack(NetworkContract, ABC):
+@dataclass(init=False, repr=False, eq=False)
+class Stack(xr.DataTree, NetworkContract, ABC):
     """Multi-scene InSAR session with Reference-relative coregistration.
 
     Parameters
@@ -1003,6 +1014,11 @@ class Stack(NetworkContract, ABC):
 
     Notes
     -----
+    The tree presents committed products. Copying or transforming it with
+    xarray returns a data snapshot without a live Stack workspace.
+    Editing tree nodes changes the in-memory view only. A new product
+    generation replaces the corresponding view.
+
     ``grid`` is the authoritative shared output grid for DEMs, masks, and
     geographic products. An explicit ``StackConfig.grid`` always wins. With
     ``grid="utm_ups"``, ROI precedence is an explicit ``resolve_grid(roi=...)``
@@ -1037,7 +1053,6 @@ class Stack(NetworkContract, ABC):
     _interrupted_reports: tuple[str, ...] = field(default=(), repr=False)
     pair_states: dict[str, Any] = field(default_factory=dict)
     ifg_dirs: list[Path] = field(default_factory=list)
-    timeseries: TimeSeries | None = None
     _prepared: bool = False
     intent_revision: int = 0
     verification: Literal["fast", "strict"] = field(default="fast", repr=False)
@@ -1081,6 +1096,9 @@ class Stack(NetworkContract, ABC):
         **runtime: Any,
     ) -> None:
         """Initialize configured state, optionally with locally restored inputs."""
+        xr.DataTree.__init__(self, name=type(self).__name__)
+        self._product_node_stamps: dict[str, tuple[Any, ...]] = {}
+        self._refreshing_product_nodes = False
         for item in fields(self):
             if item.default_factory is not MISSING:
                 setattr(self, item.name, item.default_factory())
@@ -1113,6 +1131,155 @@ class Stack(NetworkContract, ABC):
                 reject(message, TypeError, logger=logger)
             setattr(self, name, value)
         self.__post_init__()
+
+    @classmethod
+    def from_dict(
+        cls,
+        data: Mapping[str, Any] | None = None,
+        coords: Mapping[str, Any] | None = None,
+        *,
+        name: str | None = None,
+        nested: bool = False,
+    ) -> xr.DataTree:
+        """Build a data-only tree using the native xarray constructor."""
+        return xr.DataTree.from_dict(data, coords, name=name, nested=nested)
+
+    def _copy_node(
+        self, inherit: bool, deep: bool = False, memo: dict[int, Any] | None = None
+    ) -> xr.DataTree:
+        """Copy the tree data without cloning the Stack workspace handle."""
+        dataset = self.to_dataset(inherit=inherit)
+        data = dataset._copy(deep=deep, memo=memo)
+        return xr.DataTree(data, name=self.name)
+
+    def _preparation_candidate(self) -> Self:
+        """Clone the session state for unpublished input preparation."""
+        candidate = type(self).__new__(type(self))
+        xr.DataTree.__init__(candidate, name=self.name)
+        candidate.__dict__.update(self.__dict__)
+        candidate._product_node_stamps = {}
+        candidate._refreshing_product_nodes = False
+        return candidate
+
+    @property
+    def children(self) -> Mapping[str, xr.DataTree]:
+        """Return this tree's child nodes at the current product generation."""
+        return self._refresh_product_nodes(
+            "scenes", "interferograms", allow_unavailable=True
+        )
+
+    @children.setter
+    def children(self, value: Mapping[str, xr.DataTree]) -> None:
+        self._set_tree_children(value)
+
+    @children.deleter
+    def children(self) -> None:
+        self._set_tree_children(None)
+
+    def _set_tree_children(self, value: Mapping[str, xr.DataTree] | None) -> None:
+        """Suspend automatic refresh while xarray attaches or detaches nodes."""
+        with _product_node_lock:
+            was_refreshing = self._refreshing_product_nodes
+            self._refreshing_product_nodes = True
+            try:
+                if value is None:
+                    xr.DataTree.children.fdel(self)
+                else:
+                    xr.DataTree.children.fset(self, value)
+            finally:
+                self._refreshing_product_nodes = was_refreshing
+
+    def __iter__(self) -> Iterator[str]:
+        """Iterate over the variables and child names at the root."""
+        return chain(self.data_vars, self.children)
+
+    def __bool__(self) -> bool:
+        """Return whether the root has data variables or child nodes."""
+        return bool(len(self))
+
+    def _product_node_stamp(self, name: str) -> tuple[Any, ...]:
+        """Fingerprint published Item metadata without inspecting raster assets."""
+        root = self.config.work_dir
+        patterns = ["coreg/*/item.json"]
+        inputs = self._inputs_state
+        topology: tuple[Any, ...] = (id(inputs),)
+        if inputs is not None:
+            patterns.append(f"layout/{inputs.reference}/item.json")
+        if name == "interferograms" and inputs is not None:
+            looks = coerce_looks(self.config.multilook)
+            view = f"ml_{looks.range}x{looks.azimuth}"
+            patterns.append(f"ifg/bursts/{view}/*/*/item.json")
+            patterns.extend(
+                f"ifg/{view}/*/{suffix}item.json"
+                for suffix in ("", "unwrap/", "complex_ion/", "unwrap_ion/")
+            )
+            topology += (view, tuple(inputs.pairs.to_names()))
+        records = []
+        for pattern in patterns:
+            for path in sorted(root.glob(pattern)):
+                try:
+                    stat = path.stat()
+                except FileNotFoundError:
+                    # A writer can replace the committed directory between
+                    # traversal and stat. The second stamp checks admission.
+                    continue
+                records.append((path, stat.st_ino, stat.st_mtime_ns, stat.st_size))
+        return (*topology, tuple(records))
+
+    def _refresh_product_nodes(
+        self, *names: str, allow_unavailable: bool = False
+    ) -> Mapping[str, xr.DataTree]:
+        """Replace product nodes only when their committed metadata changes."""
+        # DataTree attaches through its public children descriptor. Reentry
+        # sees the nodes being attached, while other readers wait. The lock
+        # lives outside Stack so lazy reads can serialize the session state.
+        with _product_node_lock:
+            if self._refreshing_product_nodes:
+                return super().children
+            self._refreshing_product_nodes = True
+            try:
+                children = dict(super().children)
+                stamps = {}
+                for name in names:
+                    stamp = self._product_node_stamp(name)
+                    if (
+                        self._product_node_stamps.get(name) == stamp
+                        and name in children
+                        and (
+                            allow_unavailable
+                            or children[name].attrs.get("representation")
+                            != "unavailable"
+                        )
+                    ):
+                        continue
+                    try:
+                        collection = (
+                            self._scene_collection()
+                            if name == "scenes"
+                            else self._interferogram_collection()
+                        )
+                        dataset = collection.as_dataset()
+                        if self._product_node_stamp(name) != stamp:
+                            reject_invalid_state(
+                                f"{name} changed during inspection; retry the read"
+                            )
+                    except InvalidProcessingStateError as error:
+                        if not allow_unavailable:
+                            raise
+                        dataset = xr.Dataset(
+                            attrs={
+                                "representation": "unavailable",
+                                "reason": str(error),
+                            }
+                        )
+                    stamps[name] = stamp
+                    children[name] = xr.DataTree(dataset)
+                if stamps:
+                    self.children = children
+                    self._product_node_stamps.update(stamps)
+                return super().children
+            finally:
+                self._refreshing_product_nodes = False
 
     @classmethod
     def configure(cls, *, config: StackConfig, request: Mapping[str, Any]) -> Self:
@@ -1656,12 +1823,106 @@ class Stack(NetworkContract, ABC):
         initialized as empty views and are populated only by a future
         generation refresh; this keeps raw SAFE discovery out of Network.
         """
-        self._root = self.config.work_dir
         self._geometry = None
         self._interferograms = None
         self._timeseries = None
         self._product_index = None
         self._capture_dem_source()
+
+    @property
+    def timeseries(self) -> TimeSeriesDataset | None:
+        """Return the current committed time-series view without inversion.
+
+        Returns
+        -------
+        TimeSeriesDataset or None
+            Visible current product, or None when absent or stale.
+
+        """
+        result = self._current_timeseries_result()
+        return result.to_dataset() if result is not None else None
+
+    def _current_timeseries_result(self) -> TimeSeries | None:
+        """Read the current scientific result, hiding stale products."""
+        from faninsar.io.storage.ifg_store import InterferogramArtifactStore
+        from faninsar.timeseries.io import read_timeseries
+
+        target = self.config.work_dir / "timeseries"
+        if not (target / "item.json").is_file():
+            return None
+        product = open_product(target, kind="timeseries")
+        result = read_timeseries(target)
+        if (
+            not product.inputs
+            or len(result.pair_ids) != len(set(result.pair_ids))
+            or set(product.inputs) != set(result.pair_ids)
+            or any(
+                len(pair) != 17
+                or pair[8] != "_"
+                or not (pair[:8] + pair[9:]).isdigit()
+                or not isinstance(write_id, str)
+                or not write_id
+                for pair, write_id in product.inputs.items()
+            )
+        ):
+            reject_invalid_state("time-series product has invalid pair bindings")
+        phase = product.properties.get("faninsar:phase_source")
+        if phase not in {"unwrapped", "unwrapped_ion"}:
+            reject_invalid_state("time-series product has invalid unwrap branch")
+        range_looks = product.properties.get("faninsar:range_looks")
+        azimuth_looks = product.properties.get("faninsar:azimuth_looks")
+        if range_looks is None and azimuth_looks is None:
+            roots = sorted((self.config.work_dir / "ifg").glob("ml_*"))
+        elif (
+            isinstance(range_looks, int)
+            and not isinstance(range_looks, bool)
+            and isinstance(azimuth_looks, int)
+            and not isinstance(azimuth_looks, bool)
+            and range_looks > 0
+            and azimuth_looks > 0
+        ):
+            roots = [self.config.work_dir / "ifg" / f"ml_{range_looks}x{azimuth_looks}"]
+        else:
+            reject_invalid_state("time-series product has invalid look binding")
+        matching_roots = 0
+        for root in roots:
+            matches = True
+            for pair_id, write_id in product.inputs.items():
+                path = root / pair_id
+                if not (path / "item.json").is_file():
+                    matches = False
+                    break
+                store = InterferogramArtifactStore.open(path)
+                if phase == "unwrapped":
+                    if not (store.unwrap_root / "item.json").is_file():
+                        matches = False
+                        break
+                    upstream = open_product(store.unwrap_root, kind="unwrap")
+                    if upstream.inputs.get("ifg") != store.write_id:
+                        matches = False
+                        break
+                else:
+                    from faninsar.io.storage.ifg_store import unwrap_ion_root
+
+                    if not (unwrap_ion_root(path) / "item.json").is_file():
+                        matches = False
+                        break
+                    try:
+                        upstream = store.unwrap_ion_product()
+                    except InvalidProcessingStateError as error:
+                        if "bound to" in str(error) or "has no" in str(error):
+                            matches = False
+                            break
+                        raise
+                if upstream.write_id != write_id:
+                    matches = False
+                    break
+            matching_roots += int(matches)
+        if matching_roots > 1:
+            reject_invalid_state("time-series product has ambiguous look bindings")
+        if matching_roots == 0:
+            return None
+        return result
 
     def _scene_dir(self, date_id: str, polygon: int | None = None) -> Path:
         """Return the scene product directory of one acquisition.
@@ -1689,33 +1950,32 @@ class Stack(NetworkContract, ABC):
         return base / f"p{polygon}"
 
     @property
-    def scenes(self) -> StackSceneCollection:
-        """Return the committed scene products by acquisition date.
+    def scenes(self) -> SceneDataset:
+        """Return the committed scenes as one indexed xarray Dataset view.
 
-        Discovered from ``coreg/<date>/item.json``; the Reference is one of
-        them (see :attr:`reference_scene`). The returned
-        :class:`StackSceneCollection` is a ``dict`` subclass — ``["date"]``
-        still returns a :class:`CoregisteredSceneStore`, but bound to this
-        Stack so its ``.layers`` view carries the geocode session. Its
-        :attr:`~StackSceneCollection.acquisitions` index and
-        :meth:`~StackSceneCollection.sel` give the same immutable
-        subset-view vocabulary as :attr:`interferograms`.
+        Dates are the observation dimension, scientific quantities are data
+        variables, and genuine Sentinel-1 physical burst identity adds the
+        standard ``bursts`` MultiIndex. Select views with xarray and use
+        ``stack.scenes.fis.merge_bursts()`` to merge physical bursts.
         """
-        from faninsar.io.storage.product import discover_products
-        from faninsar.io.storage.scene_store import SCENE_KIND
+        from faninsar.network.readers._indexed import SceneDataset
+
+        node = self._refresh_product_nodes("scenes")["scenes"]
+        return SceneDataset.from_dataset(node.to_dataset())
+
+    def _scene_provider(self) -> StackSceneCollection:
+        """Return the complete private scene collection provider."""
         from faninsar.network.readers.stack import StackSceneCollection
 
-        found: dict[str, CoregisteredSceneStore] = {}
-        for product in discover_products(
-            self.config.work_dir / "coreg", kind=SCENE_KIND
-        ):
-            if product.path.name == "merged":
-                continue
-            store = CoregisteredSceneStore.open(product.path)
-            if store.representation == "merged":
-                continue
-            found[store.date_id] = store
-        return StackSceneCollection(self, dict(sorted(found.items())))
+        return StackSceneCollection(
+            self, dict(sorted(self._scene_stores(None).items()))
+        )
+
+    def _scene_collection(self) -> IndexedSceneCollection:
+        """Return the public indexed scene Dataset over this Stack."""
+        from faninsar.network.readers._indexed import build_scene_collection
+
+        return build_scene_collection(self, self._scene_provider())
 
     def _scene_stores(
         self, polygon: int | None = None
@@ -1766,7 +2026,10 @@ class Stack(NetworkContract, ABC):
     @property
     def coreg_paths(self) -> dict[str, Path]:
         """Return the scene product directory of every coregistered date."""
-        return {date_id: view.store.root for date_id, view in self.scenes.items()}
+        return {
+            date_id: store.root
+            for date_id, store in self._scene_provider()._raw_stores().items()
+        }
 
     @property
     def misreg(self) -> MisregRecord | None:
@@ -1776,18 +2039,32 @@ class Stack(NetworkContract, ABC):
         return read_misreg(self.config.work_dir / "misreg")
 
     @property
-    def interferograms(self) -> StackInterferogramCollection:
-        """Return the read-only IFG product collection of this Stack.
+    def interferograms(self) -> InterferogramDataset:
+        """Return the committed IFGs as one indexed xarray Dataset view.
 
-        Raises
-        ------
-        InvalidProcessingStateError
-            If the planned Pair network has no complete IFG product set.
-
+        Pairs are the observation dimension, scientific quantities are data
+        variables, and ``primary``/``secondary`` are Pair-local endpoint
+        coordinates while ``reference`` stays the Stack registration identity.
+        Use ``.fis`` for FanInSAR source-aware operations.
         """
+        from faninsar.network.readers._indexed import InterferogramDataset
+
+        node = self._refresh_product_nodes("interferograms")["interferograms"]
+        return InterferogramDataset.from_dataset(node.to_dataset())
+
+    def _interferogram_provider(self) -> StackInterferogramCollection:
+        """Return the complete private interferogram collection provider."""
         from faninsar.network.readers.stack import StackInterferogramCollection
 
         return StackInterferogramCollection(self)
+
+    def _interferogram_collection(self) -> IndexedInterferogramCollection:
+        """Return the public indexed IFG Dataset over this Stack."""
+        from faninsar.network.readers._indexed import (
+            build_interferogram_collection,
+        )
+
+        return build_interferogram_collection(self, self._interferogram_provider())
 
     @property
     def unwrapped_phase(self) -> Any:
@@ -1804,7 +2081,7 @@ class Stack(NetworkContract, ABC):
             If any planned Pair has no current unwrap product.
 
         """
-        return self.interferograms.open_stack("unw_phase")
+        return self._interferogram_provider().open_stack("unw_phase")
 
     def status(self) -> dict[str, object]:
         """Compare the planned networks with the committed products.
@@ -1837,7 +2114,7 @@ class Stack(NetworkContract, ABC):
             reference_id = None if reference_scene is None else reference_scene.write_id
         except InvalidProcessingStateError:
             reference_id = None
-        for date, view in sorted(self.scenes.items()):
+        for date, view in sorted(self._scene_provider().items()):
             store = view.store
             scene_committed.append(date)
             if date != self.reference and store.inputs.get("reference") != reference_id:
@@ -1860,7 +2137,7 @@ class Stack(NetworkContract, ABC):
         ifg_committed: list[str] = []
         ifg_stale: list[str] = []
         scene_write_ids: dict[str, str] = {}
-        for date, view in sorted(self.scenes.items()):
+        for date, view in sorted(self._scene_provider().items()):
             scene_write_ids[date] = view.store.write_id
         if ifg_root.is_dir():
             for path in sorted(ifg_root.glob("*/item.json")):
@@ -1978,12 +2255,7 @@ class Stack(NetworkContract, ABC):
         timeseries_stale = False
         if timeseries_committed:
             try:
-                item = open_product(timeseries_path)
-                current = self.interferograms.unwrap_write_ids()
-                timeseries_stale = any(
-                    item.inputs.get(pair) != write_id
-                    for pair, write_id in current.items()
-                )
+                timeseries_stale = self.timeseries is None
             except Exception:
                 logger.warning("timeseries product could not be checked", exc_info=True)
                 timeseries_stale = True
@@ -7328,8 +7600,7 @@ class Stack(NetworkContract, ABC):
                 metadata = dict(result.metadata)
                 metadata["reference"] = record
                 result = replace(result, metadata=metadata)
-            self.timeseries = result
-            return self.timeseries
+            return result
         looks = coerce_looks(multilook or self.config.multilook)
         stores = self._pair_artifact_stores(looks=looks)
         if pairs is not None:
@@ -7358,8 +7629,7 @@ class Stack(NetworkContract, ABC):
                     requested_definition,
                 )
             ):
-                self.timeseries = read_timeseries(target)
-                return self.timeseries
+                return read_timeseries(target)
             reject_invalid_state(
                 "the time-series product is bound to other unwrap products or a "
                 "different reference-point definition; pass overwrite=True to "
@@ -7413,10 +7683,10 @@ class Stack(NetworkContract, ABC):
             },
             overwrite=overwrite or (target / "item.json").is_file(),
         )
-        self.timeseries = replace(result, canonical_path=path)
+        result = replace(result, canonical_path=path)
         if self._network_view is not None:
-            self._network_view._timeseries = self.timeseries
-        return self.timeseries
+            self._network_view._timeseries = result
+        return result
 
     def _apply_reference_points(
         self,

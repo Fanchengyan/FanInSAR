@@ -151,7 +151,7 @@ def test_open_is_tolerant_and_attaches_repair_report(tmp_path: Path) -> None:
     assert reopened.repair_report is not None
     assert reopened.repair_report.schema_found == "faninsar.stack.v99"
     # Committed scenes are still reachable through the degraded Stack.
-    assert "20240101" in reopened.scenes
+    assert "20240101" in reopened._scene_provider()
     # stack.json is not rewritten on open.
     still = json.loads((work / STACK_JSON_NAME).read_text())
     assert still["schema"] == "faninsar.stack.v99"
@@ -178,7 +178,7 @@ def test_repair_rewrites_identity_and_recovers_stack(tmp_path: Path) -> None:
     assert repaired.repair_report is not None
     assert repaired.repair_report.schema_found == "faninsar.stack.v99"
     # The repaired Stack discovers the committed scene and IFG products.
-    assert "20240101" in repaired.scenes
+    assert "20240101" in repaired._scene_provider()
     status = repaired.status()
     assert status["interferograms"]["committed"] == ["20240101_20240113"]
     # A subsequent strict open now succeeds (the file is valid v1 again).

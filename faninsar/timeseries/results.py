@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
+
+if TYPE_CHECKING:
+    from faninsar.timeseries.dataset import TimeSeriesDataset
 
 import numpy as np
 
@@ -103,6 +106,9 @@ class TimeSeries:
         Product semantics and inversion diagnostics.
     canonical_path : pathlib.Path, optional
         Canonical STAC+Zarr product root when the result has been persisted.
+    valid_pixel_mask : numpy.ndarray, optional
+        Authoritative per-pixel solver support, when available in memory.
+        The current canonical product schema does not persist this mask.
 
     """
 
@@ -116,6 +122,7 @@ class TimeSeries:
     displacement_cumulative_m: np.ndarray | None = None
     spatial: SpatialMetadata | None = None
     canonical_path: Path | None = None
+    valid_pixel_mask: np.ndarray | None = None
 
     def __post_init__(self) -> None:
         """Validate the optional persisted product path."""
@@ -124,6 +131,19 @@ class TimeSeries:
         ):
             message = "canonical_path must be a pathlib.Path or None"
             reject(message, ValueError)
+
+    def to_dataset(self) -> TimeSeriesDataset:
+        """Return a labeled view of this scientific result.
+
+        Returns
+        -------
+        TimeSeriesDataset
+            Detached labeled temporal values and available support.
+
+        """
+        from faninsar.timeseries.dataset import result_to_dataset
+
+        return result_to_dataset(self)
 
     def export(
         self,
@@ -343,4 +363,5 @@ def invert_unwrapped_pairs(
         },
         displacement_increments_m=displacement_increments,
         displacement_cumulative_m=displacement_cumulative,
+        valid_pixel_mask=valid_pixels.reshape(height, width),
     )

@@ -413,12 +413,19 @@ def test_coregister_scenes_prepares_reference_once_for_all_dates(
     assert produce_calls == []
     assert prepare_calls == [stack.config.work_dir / "coreg" / stack.reference]
     assert apply_dates == ["20240113", "20240125"]
-    assert sorted(stack.scenes) == sorted(stack.catalog.dates)
+    assert sorted(stack._scene_provider()) == sorted(stack.catalog.dates)
     assert stack.reference_scene is not None
     assert stack.reference_scene.is_reference
     assert stack.coreg_paths[stack.reference] == (
         stack.config.work_dir / "coreg" / stack.reference
     )
+    public = stack.scenes
+    assert "dates" in public.dims
+    assert public.sizes["dates"] == len(stack.catalog.dates)
+    assert {"slc", "amplitude", "intensity", "phase", "valid_mask"} <= set(
+        public.data_vars
+    )
+    assert stack.reference not in public.data_vars
 
 
 def test_s1_default_scene_dispatch_uses_provider(
@@ -1099,7 +1106,7 @@ def test_scene_artifacts_flow_through_merge_and_spatial_unwrap(
         bound = (
             {}
             if date_id == "20240101"
-            else {"reference": stack.scenes["20240101"].store.write_id}
+            else {"reference": stack._scene_provider()["20240101"].store.write_id}
         )
         write_scene(
             stack.config.work_dir / "coreg" / date_id,
@@ -1276,7 +1283,7 @@ def test_coregister_redoes_scene_aligned_to_another_reference(
     monkeypatch.setattr(stack, "_reject_nesd_apply_without_constants", lambda: None)
     stack.coregister_scenes(dates=[date_id])
     assert redone == [date_id]
-    assert stack.scenes[date_id].store.reference_id == stack.reference
+    assert stack._scene_provider()[date_id].store.reference_id == stack.reference
     assert stack._reuse_scene(date_id, identity)
 
 

@@ -1015,7 +1015,7 @@ def test_nisar_three_date_multitile_radar_and_projected_geo_lifecycle(
     assert len(radar_stack.ifg_dirs) == 3
     reference_write_id = radar_stack.reference_scene.write_id
     for date_id in dates:
-        store = radar_stack.scenes[date_id]
+        store = radar_stack._scene_provider()[date_id].store
         assert store.grid_shape == (4, 5)
         assert len(store.units) == 4
         assert store.is_reference == (date_id == radar_stack.reference)
@@ -1123,7 +1123,7 @@ def test_nisar_three_date_multitile_radar_and_projected_geo_lifecycle(
     for date_id in dates:
         if date_id == geo_stack.reference:
             continue
-        store = geo_stack.scenes[date_id]
+        store = geo_stack._scene_provider()[date_id].store
         secondary_coverage = np.zeros(store.grid_shape, dtype=np.int8)
         for unit in store.units:
             secondary, _ = store.read(unit.tag)

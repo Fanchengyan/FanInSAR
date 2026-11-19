@@ -22,11 +22,19 @@ from faninsar.processing.mosaicking.windows import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterator, Sequence
 
 logger = setup_logger(__name__)
 
 _OPTIONAL_FIELDS = ("coherence", "primary_power", "secondary_power")
+
+
+def _owner_passes(source_count: int) -> Iterator[tuple[int, bool]]:
+    """Yield fallback and preferred-owner passes in deterministic order."""
+    for index in range(source_count - 1, -1, -1):
+        yield index, False
+    for index in range(source_count):
+        yield index, True
 
 
 def _paste_valid(
@@ -154,29 +162,14 @@ def merge_bursts(
     if optional_present["secondary_power"]:
         out_optional["secondary_power"] = np.zeros(shape, dtype=np.float32)
 
-    for index in range(len(layout.source_ids) - 1, -1, -1):
+    for index, preferred_pass in _owner_passes(len(layout.source_ids)):
         product = by_id.get(layout.source_ids[index])
         if product is None:
             continue
         _paste_valid(
             product,
             layout,
-            extra=None,
-            out_complex=out_complex,
-            out_valid=out_valid,
-            out_source=out_source,
-            out_optional=out_optional,
-            label=index + 1,
-        )
-    for index, burst_id in enumerate(layout.source_ids):
-        product = by_id.get(burst_id)
-        if product is None:
-            continue
-        preferred = layout.owner == np.uint16(index + 1)
-        _paste_valid(
-            product,
-            layout,
-            extra=preferred,
+            extra=(layout.owner == np.uint16(index + 1)) if preferred_pass else None,
             out_complex=out_complex,
             out_valid=out_valid,
             out_source=out_source,

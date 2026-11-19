@@ -105,7 +105,9 @@ def test_internal_burst_id_is_not_treated_as_official_id(tmp_path: Path) -> None
         overwrite=True,
     )
     handles = {
-        item.burst: item for item in stack.scenes.bursts if item.date == "20240101"
+        item.burst: item
+        for item in stack._scene_provider().bursts
+        if item.date == "20240101"
     }
     assert handles["f0_IW1_b0"].absolute_burst_id is None
     assert handles["f0_IW2_b0"].absolute_burst_id == 456

@@ -131,6 +131,12 @@ class StackInterferogramCollection(InterferogramCollection):
         """Bind the collection to a Stack and an immutable selection."""
         self._stack = stack
         self._selection = selection or _Selection()
+        # A view caches its first plan lookup, then reuses that snapshot for
+        # repeated per-Pair membership checks. Copying prevents a caller from
+        # mutating Stack.pairs through this view.
+        self._planned_pairs_cache: Pairs | None = None
+        self._selected_pair_names_cache: list[str] | None = None
+        self._selected_pair_membership_cache: set[str] | None = None
 
     @property
     def looks(self) -> Looks:
@@ -382,7 +388,7 @@ class StackInterferogramCollection(InterferogramCollection):
         # Membership is checked against the view's selected pair set (the
         # track-/pol-/burst-narrowed network), not the whole plan.
         view = StackInterferogramCollection(self._stack, selection)
-        if pair_id not in view.pairs.to_names().tolist():
+        if not view._has_selected_pair(pair_id):
             raise KeyError(pairs)
         return view._load_layers(pair_id)
 
@@ -538,7 +544,7 @@ class StackInterferogramCollection(InterferogramCollection):
         from faninsar.network.layers import InterferogramLayers
         from faninsar.processing.errors import reject_invalid_state
 
-        if pair_id not in self.pairs.to_names().tolist():
+        if not self._has_selected_pair(pair_id):
             raise KeyError(pair_id)
         if self._selection.merge_on_read:
             return self._load_merged_layers(pair_id)
@@ -747,15 +753,35 @@ class StackInterferogramCollection(InterferogramCollection):
         return values
 
     def _planned_pairs(self) -> Pairs:
-        """Return the planned Stack Pair graph (unselected)."""
-        from faninsar.stack.session import _iter_pair_dates
+        """Return the planned Stack Pair graph (unselected).
 
-        return Pairs.from_names(
-            [
-                f"{first}_{second}"
-                for first, second in _iter_pair_dates(self._stack.pairs)
-            ]
-        )
+        The plan is derived from ``_iter_pair_dates`` and parsed through
+        ``Pairs.from_names`` once per view, which keeps the Stack's configured
+        Pair order. ``Pairs.copy`` re-sorts through its default constructor and
+        would change that order, so the snapshot is built here instead.
+        """
+        if self._planned_pairs_cache is None:
+            from faninsar.stack.session import _iter_pair_dates
+
+            self._planned_pairs_cache = Pairs.from_names(
+                [
+                    f"{first}_{second}"
+                    for first, second in _iter_pair_dates(self._stack.pairs)
+                ]
+            )
+        return self._planned_pairs_cache
+
+    def _selected_pair_names(self) -> list[str]:
+        """Return this view's Pair names, cached for membership checks."""
+        if self._selected_pair_names_cache is None:
+            self._selected_pair_names_cache = self.pairs.to_names().tolist()
+        return self._selected_pair_names_cache
+
+    def _has_selected_pair(self, pair_id: str) -> bool:
+        """Return whether one Pair belongs to this view's immutable selection."""
+        if self._selected_pair_membership_cache is None:
+            self._selected_pair_membership_cache = set(self._selected_pair_names())
+        return pair_id in self._selected_pair_membership_cache
 
     @property
     def pairs(self) -> Pairs:
@@ -766,7 +792,9 @@ class StackInterferogramCollection(InterferogramCollection):
         """
         if self._selection.pairs is not None:
             return self._selection.pairs
-        return self._planned_pairs()
+        # Return a fresh order-preserving copy so a caller cannot mutate the
+        # view's cached plan; ``Pairs.copy`` would sort it.
+        return Pairs(self._planned_pairs().values, sort=False)
 
     @property
     def baseline(self) -> Baselines:
@@ -793,7 +821,7 @@ class StackInterferogramCollection(InterferogramCollection):
         """
         from faninsar.core.baseline import Baselines
 
-        scenes = self._stack.scenes
+        scenes = self._stack._scene_provider()
         dates = list(self.pairs.dates)
         values = [
             scenes[date.strftime("%Y%m%d")].store.baseline["perpendicular_m"]
@@ -845,7 +873,7 @@ class StackInterferogramCollection(InterferogramCollection):
         from faninsar.processing.errors import reject_invalid_state
 
         pair_id = str(pair)
-        if pair_id not in self.pairs.to_names().tolist():
+        if not self._has_selected_pair(pair_id):
             raise KeyError(pair)
         store = InterferogramArtifactStore.open(self._pair_dir(pair_id))
         if _pair_id(store) != pair_id:
@@ -1022,7 +1050,7 @@ class StackInterferogramCollection(InterferogramCollection):
         """
         from faninsar.processing.errors import InvalidProcessingStateError
 
-        if str(pair) not in self.pairs.to_names().tolist():
+        if not self._has_selected_pair(str(pair)):
             raise KeyError(pair)
         assets: dict[str, Any] = {}
         for name in _ASSETS:

@@ -222,7 +222,7 @@ def test_scenes_merge_bursts_returns_lazy_collection(tmp_path: Path) -> None:
     from tests.network.test_scene_collection import _stack_with_scenes
 
     stack = _stack_with_scenes(tmp_path)
-    original = stack.scenes
+    original = stack._scene_provider()
     merged = original.merge_bursts()
     assert isinstance(merged, StackSceneCollection)
     assert merged is not original
@@ -238,7 +238,7 @@ def test_interferograms_sel_representation_and_merge_bursts(
     from tests.network.test_scene_collection import _stack_with_scenes
 
     stack = _stack_with_scenes(tmp_path)
-    collection = stack.interferograms
+    collection = stack._interferogram_provider()
     with pytest.raises(ValueError, match="representation"):
         collection.sel(representation="average")  # type: ignore[arg-type]
     burst_view = collection.sel(representation="burst", burst=0)
@@ -273,7 +273,7 @@ def _merge_scope(
     """Return a radar MergeScope bound to the Stack Reference grid."""
     from faninsar.processing.mosaicking import MergeScope
 
-    store = stack.scenes[stack.reference].store
+    store = stack._scene_provider()[stack.reference].store
     return MergeScope(
         domain="radar",
         track_id="T000_A",
@@ -386,7 +386,7 @@ def _write_date_units(
         mission="sentinel1",
         units=units,
         grid_shape=(8, 16),
-        inputs={"reference": stack.scenes["20240101"].store.write_id},
+        inputs={"reference": stack._scene_provider()["20240101"].store.write_id},
         overwrite=True,
     )
 
@@ -397,7 +397,7 @@ def test_scenes_merge_bursts_read_requires_committed_layout(tmp_path: Path) -> N
     from tests.network.test_scene_collection import _stack_with_scenes
 
     stack = _stack_with_scenes(tmp_path)
-    merged = stack.scenes.merge_bursts()
+    merged = stack._scene_provider().merge_bursts()
     with pytest.raises(InvalidProcessingStateError, match="merge_layout"):
         merged["20240113"].slc.read()
 
@@ -434,11 +434,11 @@ def test_scenes_merge_bursts_reads_committed_layout(tmp_path: Path) -> None:
             },
         ],
         grid_shape=(8, 16),
-        inputs={"reference": stack.scenes["20240101"].store.write_id},
+        inputs={"reference": stack._scene_provider()["20240101"].store.write_id},
         overwrite=True,
     )
     _publish_stack_layout(stack, source_ids=("f0_IW1_b0", "f0_IW2_b0"))
-    values = stack.scenes.merge_bursts()["20240113"].slc.read()
+    values = stack._scene_provider().merge_bursts()["20240113"].slc.read()
     assert values.shape == (8, 16)
     np.testing.assert_allclose(values[:, :8], 1.0)
     np.testing.assert_allclose(values[:, 8:], 2.0)
@@ -472,7 +472,7 @@ def test_selected_merged_view_read_matches_sizes_and_excludes_units(
         ],
     )
     _publish_stack_layout(stack, source_ids=("f0_IW1_b0", "f0_IW2_b0"))
-    view = stack.scenes.merge_bursts()["20240113"].sel(units=("f0_IW1_b0",))
+    view = stack._scene_provider().merge_bursts()["20240113"].sel(units=("f0_IW1_b0",))
     values = view.slc.read()
     assert values.shape == (view.sizes["y"], view.sizes["x"])
     np.testing.assert_allclose(values[:, :8], 1.0)
@@ -495,8 +495,8 @@ def test_interferograms_merge_bursts_reads_committed_layout(tmp_path: Path) -> N
     stack = _stack_with_scenes(tmp_path)
     _publish_stack_layout(stack, source_ids=("f0_IW1_b0", "f0_IW2_b0"))
     pair = ("20240101", "20240113")
-    primary = stack.scenes["20240101"].store.write_id
-    secondary = stack.scenes["20240113"].store.write_id
+    primary = stack._scene_provider()["20240101"].store.write_id
+    secondary = stack._scene_provider()["20240113"].store.write_id
     for burst_id, payload, col0 in (
         ("f0_IW1_b0", np.full((8, 8), 1.0 + 0.0j, dtype=np.complex64), 0),
         ("f0_IW2_b0", np.full((8, 8), 2.0 + 0.0j, dtype=np.complex64), 8),
@@ -522,7 +522,11 @@ def test_interferograms_merge_bursts_reads_committed_layout(tmp_path: Path) -> N
             col_origin=col0,
             grid_shape=(8, 16),
         )
-    values = stack.interferograms.merge_bursts()["20240101_20240113"].complex.read()
+    values = (
+        stack._interferogram_provider()
+        .merge_bursts()["20240101_20240113"]
+        .complex.read()
+    )
     assert values.shape == (8, 16)
     np.testing.assert_allclose(values[:, :8], 1.0)
     np.testing.assert_allclose(values[:, 8:], 2.0)
@@ -539,8 +543,8 @@ def test_interferograms_merge_bursts_layers_lists_without_unwrap_traversal(
     stack = _stack_with_scenes(tmp_path)
     _publish_stack_layout(stack, source_ids=("f0_IW1_b0", "f0_IW2_b0"))
     pair = ("20240101", "20240113")
-    primary = stack.scenes["20240101"].store.write_id
-    secondary = stack.scenes["20240113"].store.write_id
+    primary = stack._scene_provider()["20240101"].store.write_id
+    secondary = stack._scene_provider()["20240113"].store.write_id
     for burst_id, payload, col0 in (
         ("f0_IW1_b0", np.full((8, 8), 1.0 + 0.0j, dtype=np.complex64), 0),
         ("f0_IW2_b0", np.full((8, 8), 2.0 + 0.0j, dtype=np.complex64), 8),
@@ -566,12 +570,12 @@ def test_interferograms_merge_bursts_layers_lists_without_unwrap_traversal(
             col_origin=col0,
             grid_shape=(8, 16),
         )
-    merged = stack.interferograms.merge_bursts()["20240101_20240113"]
+    merged = stack._interferogram_provider().merge_bursts()["20240101_20240113"]
     np.testing.assert_allclose(merged.complex.read()[:, :8], 1.0)
     np.testing.assert_allclose(merged.wrapped_phase.read()[:, :8], 0.0)
     assert merged.layers == ["amplitude", "complex", "wrapped_phase"]
     with pytest.raises(InvalidProcessingStateError, match="allow_burst"):
-        merged.unwrapped_phase
+        _ = merged.unwrapped_phase
 
 
 def test_merge_to_xarray_uses_shared_midpoint_selector(tmp_path: Path) -> None:
@@ -600,7 +604,7 @@ def test_merge_to_xarray_uses_shared_midpoint_selector(tmp_path: Path) -> None:
         ],
     )
     _publish_overlap_layout(stack)
-    layer = stack.scenes.merge_bursts()["20240113"].slc
+    layer = stack._scene_provider().merge_bursts()["20240113"].slc
     eager = layer.read()
     lazy = np.asarray(layer.to_xarray().compute())
     np.testing.assert_array_equal(lazy, eager)
@@ -638,7 +642,7 @@ def test_merge_window_read_keeps_owner_labels_on_shifted_layout(
     _publish_stack_layout(
         stack, source_ids=("f0_IW1_b0", "f0_IW2_b0"), window=(2, 6, 4, 12)
     )
-    layer = stack.scenes.merge_bursts()["20240113"].slc
+    layer = stack._scene_provider().merge_bursts()["20240113"].slc
     roi = layer.read(window=(2, 6, 4, 12))
     assert roi.shape == (4, 8)
     np.testing.assert_allclose(roi[:, :4], 1.0)
@@ -679,7 +683,7 @@ def test_merge_rejects_mismatched_phase_conventions(tmp_path: Path) -> None:
     )
     _publish_stack_layout(stack, source_ids=("f0_IW1_b0", "f0_IW2_b0"))
     with pytest.raises(InvalidProcessingStateError, match="phase_convention"):
-        stack.scenes.merge_bursts()["20240113"].slc.read()
+        stack._scene_provider().merge_bursts()["20240113"].slc.read()
 
 
 def test_merge_read_rejects_replaced_layout_product(tmp_path: Path) -> None:
@@ -709,7 +713,7 @@ def test_merge_read_rejects_replaced_layout_product(tmp_path: Path) -> None:
         ],
     )
     _publish_stack_layout(stack, source_ids=("f0_IW1_b0", "f0_IW2_b0"))
-    layer = stack.scenes.merge_bursts()["20240113"].slc
+    layer = stack._scene_provider().merge_bursts()["20240113"].slc
     np.testing.assert_allclose(layer.read()[:, :8], 1.0)
     _publish_stack_layout(stack, source_ids=("f0_IW1_b0", "f0_IW2_b0"))
     with pytest.raises(InvalidProcessingStateError, match="replaced"):
@@ -742,7 +746,7 @@ def test_scenes_merge_uses_physical_burst_id_not_unit_tag(tmp_path: Path) -> Non
         ],
     )
     _publish_stack_layout(stack, source_ids=_PHYSICAL_IDS)
-    values = stack.scenes.merge_bursts()["20240113"].slc.read()
+    values = stack._scene_provider().merge_bursts()["20240113"].slc.read()
     np.testing.assert_allclose(values[:, :8], 1.0)
     np.testing.assert_allclose(values[:, 8:], 2.0)
 
@@ -775,7 +779,7 @@ def test_scenes_merge_rejects_tag_only_units_missing_burst_id(
     )
     _publish_stack_layout(stack, source_ids=_PHYSICAL_IDS)
     with pytest.raises(InvalidProcessingStateError, match="burst_id"):
-        stack.scenes.merge_bursts()["20240113"].slc.read()
+        stack._scene_provider().merge_bursts()["20240113"].slc.read()
 
 
 def test_interferograms_merge_uses_persisted_physical_burst_id(
@@ -788,8 +792,8 @@ def test_interferograms_merge_uses_persisted_physical_burst_id(
     stack = _stack_with_scenes(tmp_path)
     _publish_stack_layout(stack, source_ids=_PHYSICAL_IDS)
     pair = ("20240101", "20240113")
-    primary = stack.scenes["20240101"].store.write_id
-    secondary = stack.scenes["20240113"].store.write_id
+    primary = stack._scene_provider()["20240101"].store.write_id
+    secondary = stack._scene_provider()["20240113"].store.write_id
     for burst_id, payload, col0 in (
         (_PHYSICAL_IDS[0], np.full((8, 8), 1.0 + 0.0j, dtype=np.complex64), 0),
         (_PHYSICAL_IDS[1], np.full((8, 8), 2.0 + 0.0j, dtype=np.complex64), 8),
@@ -815,7 +819,11 @@ def test_interferograms_merge_uses_persisted_physical_burst_id(
             col_origin=col0,
             grid_shape=(8, 16),
         )
-    values = stack.interferograms.merge_bursts()["20240101_20240113"].complex.read()
+    values = (
+        stack._interferogram_provider()
+        .merge_bursts()["20240101_20240113"]
+        .complex.read()
+    )
     np.testing.assert_allclose(values[:, :8], 1.0)
     np.testing.assert_allclose(values[:, 8:], 2.0)
 
@@ -841,8 +849,8 @@ def test_merged_ifg_rejects_replaced_endpoint_scene(tmp_path: Path) -> None:
     stack = _stack_with_scenes(tmp_path)
     _publish_stack_layout(stack, source_ids=("f0_IW1_b0", "f0_IW2_b0"))
     pair = ("20240101", "20240113")
-    primary = stack.scenes["20240101"].store.write_id
-    secondary = stack.scenes["20240113"].store.write_id
+    primary = stack._scene_provider()["20240101"].store.write_id
+    secondary = stack._scene_provider()["20240113"].store.write_id
     for burst_id, payload, col0 in (
         ("f0_IW1_b0", np.full((8, 8), 1.0 + 0.0j, dtype=np.complex64), 0),
         ("f0_IW2_b0", np.full((8, 8), 2.0 + 0.0j, dtype=np.complex64), 8),
@@ -869,7 +877,9 @@ def test_merged_ifg_rejects_replaced_endpoint_scene(tmp_path: Path) -> None:
             grid_shape=(8, 16),
         )
     np.testing.assert_allclose(
-        stack.interferograms.merge_bursts()["20240101_20240113"].complex.read()[:, :8],
+        stack._interferogram_provider()
+        .merge_bursts()["20240101_20240113"]
+        .complex.read()[:, :8],
         1.0,
     )
     _write_date_units(
@@ -893,7 +903,9 @@ def test_merged_ifg_rejects_replaced_endpoint_scene(tmp_path: Path) -> None:
         ],
     )
     with pytest.raises(InvalidProcessingStateError, match="replaced"):
-        stack.interferograms.merge_bursts()["20240101_20240113"].complex.read()
+        stack._interferogram_provider().merge_bursts()[
+            "20240101_20240113"
+        ].complex.read()
 
 
 def test_merge_rejects_replaced_reference_when_layout_declares_input(
@@ -927,14 +939,14 @@ def test_merge_rejects_replaced_reference_when_layout_declares_input(
             },
         ],
     )
-    reference = open_product(stack.scenes[stack.reference].root)
+    reference = open_product(stack._scene_provider()[stack.reference].root)
     _publish_stack_layout(
         stack,
         source_ids=("f0_IW1_b0", "f0_IW2_b0"),
         inputs={"reference": reference},
     )
     np.testing.assert_allclose(
-        stack.scenes.merge_bursts()["20240113"].slc.read()[:, :8],
+        stack._scene_provider().merge_bursts()["20240113"].slc.read()[:, :8],
         1.0,
     )
     write_scene(
@@ -963,7 +975,7 @@ def test_merge_rejects_replaced_reference_when_layout_declares_input(
         overwrite=True,
     )
     with pytest.raises(InvalidProcessingStateError, match="replaced"):
-        stack.scenes.merge_bursts()["20240113"].slc.read()
+        stack._scene_provider().merge_bursts()["20240113"].slc.read()
 
 
 def _write_polygon_scene(
@@ -1096,24 +1108,118 @@ def test_polygon_merge_uses_nested_layout_not_reference_root(
         stack, 1, primary=ref1.write_id, secondary=sec1.write_id, left=3.0, right=4.0
     )
     pair = "20240101_20240113"
-    values0 = stack.interferograms.sel(polygon=0).merge_bursts()[pair].complex.read()
-    values1 = stack.interferograms.sel(polygon=1).merge_bursts()[pair].complex.read()
+    values0 = (
+        stack._interferogram_provider()
+        .sel(polygon=0)
+        .merge_bursts()[pair]
+        .complex.read()
+    )
+    values1 = (
+        stack._interferogram_provider()
+        .sel(polygon=1)
+        .merge_bursts()[pair]
+        .complex.read()
+    )
     np.testing.assert_allclose(values0[:, :8], 1.0)
     np.testing.assert_allclose(values0[:, 8:], 2.0)
     np.testing.assert_allclose(values1[:, :8], 3.0)
     np.testing.assert_allclose(values1[:, 8:], 4.0)
     assert (
-        stack.interferograms.sel(polygon=0)
+        stack._interferogram_provider()
+        .sel(polygon=0)
         .merge_bursts()[pair]
         .complex._merge_layout.scope.polygon_identity
         == "poly-0"
     )
     assert (
-        stack.interferograms.sel(polygon=1)
+        stack._interferogram_provider()
+        .sel(polygon=1)
         .merge_bursts()[pair]
         .complex._merge_layout.scope.polygon_identity
         == "poly-1"
     )
     shutil.rmtree(layout_root / "p1")
     with pytest.raises(InvalidProcessingStateError, match="merge_layout"):
-        stack.interferograms.sel(polygon=1).merge_bursts()[pair].complex.read()
+        stack._interferogram_provider().sel(polygon=1).merge_bursts()[
+            pair
+        ].complex.read()
+
+
+def _physical_units(left: float, right: float) -> list[dict[str, object]]:
+    """Return two physically identified bursts covering the (8, 16) frame."""
+    return [
+        {
+            "tag": "f0_IW1_b0",
+            "payload": np.full((8, 8), left + 0.0j, dtype=np.complex64),
+            "row_origin": 0,
+            "col_origin": 0,
+            "burst_id": _PHYSICAL_IDS[0],
+        },
+        {
+            "tag": "f0_IW2_b0",
+            "payload": np.full((8, 8), right + 0.0j, dtype=np.complex64),
+            "row_origin": 0,
+            "col_origin": 8,
+            "burst_id": _PHYSICAL_IDS[1],
+        },
+    ]
+
+
+def test_public_scenes_merge_bursts_sel_date_matches_raw_layout(
+    tmp_path: Path,
+) -> None:
+    """Public fis.merge_bursts().sel(dates=) agrees with the raw layout kernel."""
+    import xarray as xr
+
+    from faninsar.io.storage.scene_store import write_scene
+    from tests.network.test_scene_collection import _stack_with_scenes
+    from tests.support.scene_stores import coreg_dir
+
+    stack = _stack_with_scenes(tmp_path)
+    reference = write_scene(
+        coreg_dir(stack.config.work_dir, stack.reference),
+        date_id=stack.reference,
+        reference_id=stack.reference,
+        domain="radar",
+        mission="sentinel1",
+        units=_physical_units(1.0, 2.0),
+        grid_shape=(8, 16),
+        overwrite=True,
+    )
+    for date_id in ("20240113", "20240125"):
+        write_scene(
+            coreg_dir(stack.config.work_dir, date_id),
+            date_id=date_id,
+            reference_id=stack.reference,
+            domain="radar",
+            mission="sentinel1",
+            units=_physical_units(1.0, 2.0),
+            grid_shape=(8, 16),
+            inputs={"reference": reference.write_id},
+            overwrite=True,
+        )
+    _publish_stack_layout(stack, source_ids=_PHYSICAL_IDS)
+
+    native = stack.scenes
+    assert isinstance(native, xr.Dataset)
+    assert "bursts" in native.dims
+    assert native.indexes["bursts"].names == ["subswath", "burst_id"]
+    assert list(native.indexes["bursts"].tolist()) == [
+        ("IW1", "IW1-anx1000000"),
+        ("IW2", "IW2-anx2000000"),
+    ]
+    assert list(native.data_vars) == [
+        "slc",
+        "amplitude",
+        "intensity",
+        "phase",
+        "valid_mask",
+    ]
+    merged = native.fis.merge_bursts()
+    assert isinstance(merged, xr.Dataset)
+    assert "bursts" not in merged.dims
+    public = merged.sel(dates="20240113")["slc"].values
+    expected = stack._scene_provider().merge_bursts()["20240113"].slc.read()
+    np.testing.assert_array_equal(np.asarray(public), expected)
+    np.testing.assert_allclose(public[:, :8], 1.0)
+    np.testing.assert_allclose(public[:, 8:], 2.0)

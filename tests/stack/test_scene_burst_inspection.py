@@ -17,7 +17,7 @@ def test_scenes_bursts_enumerates_one_observation_per_committed_unit(
 ) -> None:
     """Each committed scene unit is one date-scoped observation handle."""
     stack = _stack_with_scenes(tmp_path)
-    bursts = stack.scenes.bursts
+    bursts = stack._scene_provider().bursts
     assert len(bursts) == 6
     tags = [(item.date, item.burst) for item in bursts]
     assert tags == [
@@ -49,7 +49,7 @@ def test_scenes_bursts_discovery_does_not_open_annotation(
 
     monkeypatch.setattr(annotation, "parse_annotation_xml", wrapped)
     stack = _stack_with_scenes(tmp_path)
-    bursts = stack.scenes.bursts
+    bursts = stack._scene_provider().bursts
     assert len(bursts) == 6
     list(bursts)
     _ = bursts[0]
@@ -60,17 +60,17 @@ def test_scenes_bursts_discovery_does_not_open_annotation(
 def test_scenes_bursts_respects_parent_date_selection(tmp_path: Path) -> None:
     """Parent date selection narrows the observation collection."""
     stack = _stack_with_scenes(tmp_path)
-    selected = stack.scenes.sel(dates=["20240113"]).bursts
+    selected = stack._scene_provider().sel(dates=["20240113"]).bursts
     assert len(selected) == 2
     assert {item.date for item in selected} == {"20240113"}
     assert [item.burst for item in selected] == ["f0_IW1_b0", "f0_IW2_b0"]
-    assert len(stack.scenes.bursts) == 6
+    assert len(stack._scene_provider().bursts) == 6
 
 
 def test_scene_layers_bursts_remains_tuple_of_strings(tmp_path: Path) -> None:
     """SceneLayers.bursts stays the existing local-tag tuple."""
     stack = _stack_with_scenes(tmp_path)
-    layers = stack.scenes["20240101"]
+    layers = stack._scene_provider()["20240101"]
     assert isinstance(layers.layers, list)
     assert isinstance(layers.bursts, tuple)
     assert layers.bursts == ("f0_IW1_b0", "f0_IW2_b0")
@@ -84,7 +84,7 @@ def test_handle_exposes_date_local_tag_and_nullable_official_id(
 ) -> None:
     """Missing official IDs stay None; internal burst_id is not substituted."""
     stack = _stack_with_scenes(tmp_path)
-    handle = stack.scenes.bursts[0]
+    handle = stack._scene_provider().bursts[0]
     assert handle.date == "20240101"
     assert handle.burst == "f0_IW1_b0"
     assert handle.absolute_burst_id is None
@@ -100,7 +100,7 @@ def test_footprints_is_epsg4326_gdf_with_required_columns(tmp_path: Path) -> Non
     """Lazy footprints are EPSG:4326 with one row per observation."""
     stack = _stack_with_scenes(tmp_path)
     _enable_s1_burst_hook(stack)
-    gdf = stack.scenes.bursts.footprints
+    gdf = stack._scene_provider().bursts.footprints
     assert list(gdf.columns) == [
         "date",
         "track",
@@ -137,7 +137,7 @@ def test_empty_bursts_footprints_keeps_schema(tmp_path: Path) -> None:
         multilook=(1, 1),
     )
     _enable_s1_burst_hook(stack)
-    gdf = stack.scenes.bursts.footprints
+    gdf = stack._scene_provider().bursts.footprints
     assert len(gdf) == 0
     assert list(gdf.columns) == [
         "date",
@@ -166,7 +166,7 @@ def test_footprints_access_is_lazy_relative_to_collection_construction(
     monkeypatch.setattr(annotation, "parse_annotation_xml", wrapped)
     stack = _stack_with_scenes(tmp_path)
     _enable_s1_burst_hook(stack)
-    bursts = stack.scenes.bursts
+    bursts = stack._scene_provider().bursts
     assert calls["n"] == 0
     _ = bursts.footprints
     # Empty fixture SAFEs have no annotation documents to parse.
@@ -177,7 +177,7 @@ def test_caller_gdf_mutation_does_not_affect_next_access(tmp_path: Path) -> None
     """Returned GeoDataFrames are independent of later footprints access."""
     stack = _stack_with_scenes(tmp_path)
     _enable_s1_burst_hook(stack)
-    bursts = stack.scenes.bursts
+    bursts = stack._scene_provider().bursts
     first = bursts.footprints
     first.loc[:, "burst"] = "mutated"
     second = bursts.footprints
@@ -189,7 +189,7 @@ def test_missing_local_source_keeps_null_geometry_row(tmp_path: Path) -> None:
     """Missing local annotation yields a null-geometry row, not a download."""
     stack = _stack_with_scenes(tmp_path)
     _enable_s1_burst_hook(stack)
-    gdf = stack.scenes.bursts.footprints
+    gdf = stack._scene_provider().bursts.footprints
     assert len(gdf) == 6
     assert gdf.geometry.isna().all()
 
@@ -218,7 +218,7 @@ def test_unsupported_mission_burst_inspection_is_descriptive() -> None:
 def test_existing_local_sel_bursts_and_swaths_unchanged(tmp_path: Path) -> None:
     """SceneLayers.sel(bursts=/swaths=) still selects local unit tags."""
     stack = _stack_with_scenes(tmp_path)
-    layers = stack.scenes["20240101"]
+    layers = stack._scene_provider()["20240101"]
     selected = layers.sel(bursts=["f0_IW1_b0"])
     assert selected._selection == frozenset({"f0_IW1_b0"})
     by_swath = layers.sel(swaths=["IW1"])
@@ -227,7 +227,7 @@ def test_existing_local_sel_bursts_and_swaths_unchanged(tmp_path: Path) -> None:
 
 
 def test_existing_scenes_sel_burst_integer_still_filters_dates(tmp_path: Path) -> None:
-    """scenes.sel(burst=int) remains an absolute-ID date filter, not a local tag."""
+    """The private scene collection burst filter uses absolute IDs, not local tags."""
     import inspect
 
     from faninsar.network.readers.stack import StackSceneCollection
@@ -235,5 +235,5 @@ def test_existing_scenes_sel_burst_integer_still_filters_dates(tmp_path: Path) -
     stack = _stack_with_scenes(tmp_path)
     assert "burst" in inspect.signature(StackSceneCollection.sel).parameters
     with pytest.raises((ValueError, KeyError, NotImplementedError)):
-        stack.scenes.sel(burst=12345)
-    assert len(stack.scenes.bursts) == 6
+        stack._scene_provider().sel(burst=12345)
+    assert len(stack._scene_provider().bursts) == 6

@@ -1,0 +1,157 @@
+"""Labeled views of scientific time-series results."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+import xarray as xr
+
+from faninsar.logging import reject, setup_logger
+
+if TYPE_CHECKING:
+    from faninsar.timeseries.results import TimeSeries
+
+logger = setup_logger(__name__)
+
+
+class TimeSeriesDataset(xr.Dataset):
+    """Native labeled view of a cumulative time-series result."""
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        """Return the native summary with a FanInSAR-owned title."""
+        name = type(self).__name__
+        return super().__repr__().replace(f"<xarray.{name}>", f"<faninsar.{name}>", 1)
+
+    def _repr_html_(self) -> str:
+        """Return the native HTML summary with a FanInSAR-owned title."""
+        name = type(self).__name__
+        return super()._repr_html_().replace(f"xarray.{name}", f"faninsar.{name}", 1)
+
+
+def result_to_dataset(result: TimeSeries) -> TimeSeriesDataset:
+    """Build a labeled view without inferring unavailable validity support.
+
+    Parameters
+    ----------
+    result : TimeSeries
+        Scientific result to label.
+
+    Returns
+    -------
+    TimeSeriesDataset
+        Labeled cumulative values and optional diagnostics.
+
+    Raises
+    ------
+    ValueError
+        If result axes or authoritative grid metadata conflict.
+
+    """
+    value = result.displacement_cumulative_m
+    name = "los_displacement" if value is not None else "cumulative_phase"
+    units = "m" if value is not None else "rad"
+    if value is None:
+        value = result.phase_cumulative_rad
+    values = np.asarray(value)
+    if values.ndim not in (2, 3) or values.shape[0] != len(result.dates):
+        reject(
+            "time-series cumulative shape conflicts with dates",
+            ValueError,
+            logger=logger,
+        )
+    try:
+        dates = np.array(
+            [f"{date[:4]}-{date[4:6]}-{date[6:8]}" for date in result.dates],
+            dtype="datetime64[ns]",
+        )
+    except ValueError as error:
+        reject("time-series dates are invalid", ValueError, cause=error, logger=logger)
+    spatial = result.spatial
+    if spatial is not None:
+        if values.ndim == 3 and values.shape[1:] != spatial.shape:
+            reject(
+                "time-series spatial shape conflicts with grid",
+                ValueError,
+                logger=logger,
+            )
+        if values.ndim == 2 and values.shape[1] != np.prod(spatial.shape):
+            reject(
+                "time-series pixel count conflicts with grid shape",
+                ValueError,
+                logger=logger,
+            )
+        if values.ndim == 2 and result.metadata.get("flatten_order") == "C":
+            values = values.reshape((values.shape[0], *spatial.shape))
+    gridded = values.ndim == 3
+    coords: dict[str, Any] = {"dates": dates}
+    if gridded:
+        height, width = values.shape[1:]
+        coords.update(y=np.arange(height), x=np.arange(width))
+        if spatial is not None and spatial.domain == "geo":
+            a, b, c, d, e, f = spatial.transform
+            if b == 0 and d == 0:
+                coords.update(
+                    x=c + (np.arange(width) + 0.5) * a,
+                    y=f + (np.arange(height) + 0.5) * e,
+                )
+        dims = ("dates", "y", "x")
+        spatial_dims = ("y", "x")
+        shape = (height, width)
+    else:
+        coords["pixels"] = np.arange(values.shape[1])
+        dims = ("dates", "pixels")
+        spatial_dims = ("pixels",)
+        shape = (values.shape[1],)
+    attrs: dict[str, Any] = dict(result.metadata)
+    attrs.update(
+        temporal_reference=result.dates[0] if result.dates else None,
+        reference=result.metadata.get("reference"),
+        source_pairs=list(result.pair_ids),
+        validity_status="available"
+        if result.valid_pixel_mask is not None
+        else "unknown",
+    )
+    if spatial is not None and gridded:
+        attrs.update(spatial.to_dict())
+    data_vars: dict[str, Any] = {
+        name: (dims, values, {**attrs, "units": units}),
+    }
+    residual = np.asarray(result.residual_phase_pairs_rad)
+    expected_residual_shape = (len(result.pair_ids), *shape)
+    flat_residual_shape = (len(result.pair_ids), int(np.prod(shape)))
+    if residual.shape != expected_residual_shape and not (
+        gridded
+        and result.metadata.get("flatten_order") == "C"
+        and residual.shape == flat_residual_shape
+    ):
+        reject(
+            "time-series residual shape conflicts with pair axis",
+            ValueError,
+            logger=logger,
+        )
+    coords["pairs"] = list(result.pair_ids)
+    data_vars["residual_phase"] = (
+        ("pairs", *spatial_dims),
+        residual.reshape((len(result.pair_ids), *shape)),
+        {"units": "rad"},
+    )
+    if result.valid_pixel_mask is not None:
+        mask = np.asarray(result.valid_pixel_mask)
+        if mask.dtype.kind != "b" or (
+            mask.shape != shape
+            and not (
+                gridded
+                and result.metadata.get("flatten_order") == "C"
+                and mask.shape == (int(np.prod(shape)),)
+            )
+        ):
+            reject(
+                "time-series validity mask shape or dtype is invalid",
+                ValueError,
+                logger=logger,
+            )
+        coords["valid_mask"] = (spatial_dims, mask.reshape(shape))
+    return TimeSeriesDataset(data_vars=data_vars, coords=coords, attrs=attrs)

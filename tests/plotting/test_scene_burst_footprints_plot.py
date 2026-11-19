@@ -20,7 +20,6 @@ from faninsar.network.readers.scene_bursts import (
 from faninsar.plotting.burst_footprints import plot_burst_footprints
 
 
-
 def _poly() -> Polygon:
     return Polygon([(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)])
 
@@ -94,11 +93,7 @@ def _burst_label_texts(ax: object) -> list[str]:
 
 
 def _burst_label_artists(ax: object) -> list[object]:
-    return [
-        text
-        for text in ax.texts
-        if str(text.get_text()).startswith("Burst:")
-    ]
+    return [text for text in ax.texts if str(text.get_text()).startswith("Burst:")]
 
 
 def _assert_identity_bboxes_disjoint(ax: object) -> None:
@@ -212,7 +207,7 @@ def test_plot_does_not_open_annotation_or_prepare_inputs(
     monkeypatch.setattr(annotation, "parse_annotation_xml", wrapped)
     stack = _stack_with_scenes(tmp_path)
     stack._sensor_registry_key = "sentinel1"
-    bursts = stack.scenes.bursts
+    bursts = stack._scene_provider().bursts
     monkeypatch.setattr(
         SceneBurstCollection,
         "_resolve_footprints",

@@ -12,7 +12,7 @@ dependencies:
   - numpy
   - matplotlib
   - rasterio >= 1.0.26
-  - xarray
+  - xarray>=2025.12.0
   - psutil
   - rioxarray
   - netcdf4

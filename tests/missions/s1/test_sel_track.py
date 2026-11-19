@@ -425,7 +425,7 @@ def test_scenes_sel_track(tmp_path: Path) -> None:
                 }
             ],
         )
-    scenes = stack.scenes.sel(track="88A")
+    scenes = stack._scene_provider().sel(track="88A")
     assert scenes.dates == ["20240101", "20240113"]
 
 

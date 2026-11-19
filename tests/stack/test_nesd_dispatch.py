@@ -479,7 +479,7 @@ def test_scene_item_records_coreg_mode_and_constants(
     )
     _install_fake_apply(stack, monkeypatch)
     stack.coregister_scenes()
-    scene = stack.scenes["20160113"].store
+    scene = stack._scene_provider()["20160113"].store
     assert not (scene.root / "coreg_done.json").exists()
     assert scene.properties["faninsar:coreg_mode"] == "nesd"
     assert isinstance(scene.properties["faninsar:coreg_identity"], str)
@@ -497,14 +497,14 @@ def test_coregister_reuses_current_scene_and_redoes_stale_one(
     calls: list[dict[str, object]] = []
     _install_fake_apply(stack, monkeypatch, calls)
     stack.coregister_scenes()
-    first = stack.scenes["20160113"].store.write_id
+    first = stack._scene_provider()["20160113"].store.write_id
     stack.coregister_scenes()
     assert len(calls) == 1
-    assert stack.scenes["20160113"].store.write_id == first
+    assert stack._scene_provider()["20160113"].store.write_id == first
     monkeypatch.setattr(stack, "_apply_misreg_constants", lambda _d: (0.1, 0.0))
     stack.coregister_scenes()
     assert len(calls) == 2
-    assert stack.scenes["20160113"].store.write_id != first
+    assert stack._scene_provider()["20160113"].store.write_id != first
 
 
 def test_rewritten_reference_invalidates_secondary(
@@ -526,7 +526,7 @@ def test_rewritten_reference_invalidates_secondary(
     stack.coregister_scenes()
     assert len(calls) == 2
     assert (
-        stack.scenes["20160113"].store.inputs["reference"]
+        stack._scene_provider()["20160113"].store.inputs["reference"]
         == stack.reference_scene.write_id
     )
 
@@ -592,7 +592,7 @@ def test_nesd_secondary_binds_misreg_and_goes_stale_on_reinversion(
     _install_fake_apply(stack, monkeypatch, calls)
     stack.coregister_scenes()
     first_misreg = stack._misreg_write_id
-    assert stack.scenes["20160113"].store.inputs["misreg"] == first_misreg
+    assert stack._scene_provider()["20160113"].store.inputs["misreg"] == first_misreg
     stack.coregister_scenes()
     assert len(calls) == 1
     stack._persist_misreg()

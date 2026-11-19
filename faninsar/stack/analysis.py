@@ -76,7 +76,7 @@ def _resolve_device(stack: Stack, device: str | None) -> str:
 
 def _scene_pair_store(stack: Stack, date_id: str) -> CoregisteredSceneStore:
     """Open one qualified single-unit radar-domain scene generation."""
-    view = stack.scenes.get(date_id)
+    view = stack._scene_provider().get(date_id)
     if view is None:
         reject_invalid_state(
             f"Stack scene product missing for {date_id}; run coregister_scenes first"

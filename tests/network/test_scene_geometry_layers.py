@@ -120,7 +120,7 @@ def test_geometry_layers_materialize_lazily_with_same_write_id(
     write_id = before["properties"]["faninsar:write_id"]
     assert "latitude" not in before["assets"]
 
-    layer = stack.scenes.latitude
+    layer = stack._scene_provider().latitude
     assert layer.shape == _GRID_SHAPE
     values = layer.values
     assert values.shape == _GRID_SHAPE
@@ -144,7 +144,7 @@ def test_geometry_layers_materialize_lazily_with_same_write_id(
 def test_geometry_fields_read_committed_zarr(tmp_path: Path) -> None:
     """All six committed fields read dense float64/uint8 rasters."""
     stack = _stack_with_geometry(tmp_path)
-    scenes = stack.scenes
+    scenes = stack._scene_provider()
     assert scenes.longitude.values.shape == _GRID_SHAPE
     assert scenes.height.values.shape == _GRID_SHAPE
     assert scenes.incidence.values.dtype == np.float64
@@ -159,9 +159,9 @@ def test_los_layers_are_virtual_unit_vectors(tmp_path: Path) -> None:
     """los_* derive ground-to-satellite unit vectors; no asset is persisted."""
     stack = _stack_with_geometry(tmp_path)
     reference_root = stack.config.work_dir / "coreg" / stack.reference
-    east = stack.scenes.los_east
-    north = stack.scenes.los_north
-    up = stack.scenes.los_up
+    east = stack._scene_provider().los_east
+    north = stack._scene_provider().los_north
+    up = stack._scene_provider().los_up
     assert east.path is None  # virtual layer: no payload
     e, n, u = east.values, north.values, up.values
     norm = np.sqrt(e**2 + n**2 + u**2)
@@ -175,7 +175,7 @@ def test_los_layers_are_virtual_unit_vectors(tmp_path: Path) -> None:
 def test_secondary_geometry_layer_raises(tmp_path: Path) -> None:
     """A secondary's geometry layer fails fast: fields are Reference-bound."""
     stack = _stack_with_geometry(tmp_path)
-    secondary = stack.scenes["20240113"]
+    secondary = stack._scene_provider()["20240113"]
     assert not secondary.store.is_reference
     with pytest.raises(InvalidProcessingStateError, match="Reference"):
         secondary.latitude
@@ -184,12 +184,12 @@ def test_secondary_geometry_layer_raises(tmp_path: Path) -> None:
 
 
 def test_los_cache_drops_on_new_collection(tmp_path: Path) -> None:
-    """A fresh stack.scenes collection does not share the LOS cache."""
+    """A fresh private scene collection does not share the LOS cache."""
     stack = _stack_with_geometry(tmp_path)
-    first = stack.scenes
+    first = stack._scene_provider()
     first_layer = first.los_up
     assert first._los_cache  # populated
-    second = stack.scenes
+    second = stack._scene_provider()
     assert second._los_cache == {}  # fresh dict per collection
     assert second.los_up is not first_layer
 
@@ -199,8 +199,9 @@ def test_custom_mask_rejects_layers_with_different_final_grids(
 ) -> None:
     """One custom mask cannot silently span a bbox layer and a full-grid layer."""
     stack = _stack_with_geometry(tmp_path)
-    _ = stack.scenes.incidence.values  # materialize the Reference geometry assets
-    view = stack.scenes[stack.reference].sel(units=("f0_IW1_b0",))
+    scenes = stack._scene_provider()
+    _ = scenes.incidence.values  # materialize the Reference geometry assets
+    view = scenes[stack.reference].sel(units=("f0_IW1_b0",))
     assert view.slc.shape == (8, 8)
     assert view.latitude.shape == _GRID_SHAPE
     destination = tmp_path / "scene-cogs"
@@ -222,7 +223,7 @@ def test_verify_catches_corrupted_geometry_asset(tmp_path: Path) -> None:
 
     stack = _stack_with_geometry(tmp_path)
     reference_root = stack.config.work_dir / "coreg" / stack.reference
-    _ = stack.scenes.incidence.values  # materialize the six assets
+    _ = stack._scene_provider().incidence.values  # materialize the six assets
 
     from faninsar.io.storage.product import ITEM_NAME, open_product, verify_product
 

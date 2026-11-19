@@ -1,0 +1,154 @@
+"""Contract tests for labeled time-series results (P0098)."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from typing import TYPE_CHECKING
+
+import numpy as np
+import pytest
+import xarray as xr
+
+from faninsar.timeseries import (
+    SpatialMetadata,
+    TimeSeries,
+    TimeSeriesDataset,
+    invert_unwrapped_pairs,
+)
+from faninsar.timeseries.io import read_timeseries, write_timeseries_product
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+
+def _result() -> TimeSeries:
+    return invert_unwrapped_pairs(
+        {
+            "20200101_20200102": np.array([[1.0, np.nan]]),
+            "20200102_20200103": np.array([[2.0, np.nan]]),
+            "20200101_20200103": np.array([[3.0, np.nan]]),
+        },
+        wavelength_m=0.056,
+    )
+
+
+def test_subclass_display_uses_runtime_type_and_native_summary() -> None:
+    """Owned subclasses retain their name in text and notebook displays."""
+
+    class DerivedTimeSeriesDataset(TimeSeriesDataset):
+        __slots__ = ()
+
+    view = DerivedTimeSeriesDataset({"value": ("x", [1, 2])})
+    title = "faninsar.DerivedTimeSeriesDataset"
+    assert repr(view).startswith(f"<{title}>")
+    assert "value" in repr(view)
+    html = view._repr_html_()
+    assert title in html
+    assert "xarray.DerivedTimeSeriesDataset" not in html
+    assert "value" in html
+    with xr.set_options(display_style="text"):
+        html = view._repr_html_()
+    assert f"&lt;{title}&gt;" in html
+    assert "value" in html
+
+
+def test_in_memory_view_carries_dates_reference_and_validity() -> None:
+    """Selections preserve labels, applied reference, units, and support."""
+    result = replace(
+        _result(),
+        spatial=SpatialMetadata(
+            domain="geo",
+            shape=(1, 2),
+            grid_identity="grid",
+            crs="EPSG:4326",
+            transform=(2.0, 0.0, 10.0, 0.0, -2.0, 50.0),
+        ),
+        metadata={**_result().metadata, "reference": {"policy": "common"}},
+    )
+    dataset = result.to_dataset()
+    selected = dataset.isel(dates=[2, 0])
+    assert selected.los_displacement.attrs["units"] == "m"
+    assert selected.attrs["reference"] == {"policy": "common"}
+    np.testing.assert_array_equal(
+        selected.dates.values,
+        np.array(["2020-01-03", "2020-01-01"], dtype="datetime64[ns]"),
+    )
+    np.testing.assert_array_equal(dataset.valid_mask.values, [[True, False]])
+    np.testing.assert_array_equal(
+        selected.los_displacement.valid_mask.values, [[True, False]]
+    )
+    np.testing.assert_array_equal(dataset.x.values, [11.0, 13.0])
+    np.testing.assert_array_equal(dataset.y.values, [49.0])
+    np.testing.assert_array_equal(
+        dataset.los_displacement.diff("dates"),
+        np.diff(result.displacement_cumulative_m, axis=0),
+    )
+    assert dataset.sel(dates="2020-01-02").sizes["x"] == 2
+
+
+def test_flat_unknown_validity_and_reopen(tmp_path: Path) -> None:
+    """Unknown support stays unknown after canonical round-trip."""
+    result = _result()
+    flat = replace(
+        result,
+        phase_increments_rad=result.phase_increments_rad.reshape(2, 2),
+        phase_cumulative_rad=result.phase_cumulative_rad.reshape(3, 2),
+        residual_phase_pairs_rad=result.residual_phase_pairs_rad.reshape(3, 2),
+        displacement_increments_m=result.displacement_increments_m.reshape(2, 2),
+        displacement_cumulative_m=result.displacement_cumulative_m.reshape(3, 2),
+        valid_pixel_mask=None,
+    )
+    view = flat.to_dataset()
+    assert view.los_displacement.dims == ("dates", "pixels")
+    assert view.attrs["validity_status"] == "unknown"
+    assert "valid_mask" not in view
+    path = write_timeseries_product(result, tmp_path / "timeseries")
+    reopened = read_timeseries(path).to_dataset()
+    assert reopened.attrs["validity_status"] == "unknown"
+    assert "valid_mask" not in reopened
+
+
+def test_phase_only_and_conflicting_grid() -> None:
+    """Phase units are truthful and conflicting grid shape is rejected."""
+    result = replace(
+        _result(), displacement_cumulative_m=None, displacement_increments_m=None
+    )
+    assert result.to_dataset().cumulative_phase.attrs["units"] == "rad"
+    with pytest.raises(ValueError, match="shape"):
+        replace(
+            result,
+            spatial=SpatialMetadata(domain="radar", shape=(3, 3), grid_identity="bad"),
+        ).to_dataset()
+
+
+def test_detached_nsbas_does_not_infer_validity_from_reference_epoch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An NSBAS zero reference is not proof that any pixel is valid."""
+    from importlib import import_module
+
+    from faninsar import Pairs
+    from faninsar.network import Network
+    from faninsar.processing.interferometry.contracts import InterferogramStack
+
+    pairs = Pairs.from_names(["20200101_20200102", "20200102_20200103"])
+    stack = InterferogramStack.from_unwrapped(
+        "test", pairs, np.array([[1.0, np.nan], [2.0, np.nan]])
+    )
+    monkeypatch.setattr(
+        import_module("faninsar.timeseries.invert"),
+        "invert",
+        lambda *_args, **_kwargs: (
+            np.array([[1.0, np.nan], [2.0, np.nan]]),
+            None,
+            np.zeros((2, 2)),
+            None,
+        ),
+    )
+    network = Network.__new__(Network)
+    monkeypatch.setattr(Network, "_persist_result", lambda _self, result, **_: result)
+    result = network._run_nsbas(stack, model=None)
+    view = result.to_dataset()
+    assert view.cumulative_phase.values[0, 1] == 0
+    assert view.attrs["validity_status"] == "unknown"
+    assert "valid_mask" not in view

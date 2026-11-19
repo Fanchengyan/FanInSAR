@@ -387,7 +387,7 @@ def test_collection_repr_shows_pairs_table(tmp_path: Path) -> None:
 def test_interferogram_layers_repr(coregistered_stack: Stack) -> None:
     """InterferogramLayers repr names the pair and accessible layers."""
     _write_ifg(coregistered_stack)
-    layers = coregistered_stack.interferograms["20240101_20240113"]
+    layers = coregistered_stack._interferogram_provider()["20240101_20240113"]
     text = repr(layers)
     assert "InterferogramLayers(pair='20240101_20240113'" in text
     assert "wrapped_phase" in text

@@ -99,7 +99,7 @@ def test_scene_discovery_skips_merged_container(tmp_path: Path) -> None:
     stores = stack._scene_stores()
     assert set(stores) == {"20160101", "20160113"}
     assert all(store.representation != "merged" for store in stores.values())
-    assert "merged" not in stack.scenes
+    assert "merged" not in stack._scene_provider()
 
 
 def test_form_interferograms_merge_false_writes_burst_products(

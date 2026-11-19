@@ -7,6 +7,7 @@ from faninsar.timeseries.coherence_weight import (
     coherence_to_weight,
     normalize_weight_func,
 )
+from faninsar.timeseries.dataset import TimeSeriesDataset
 from faninsar.timeseries.export import (
     ExporterRegistry,
     NetcdfExporter,
@@ -76,6 +77,7 @@ __all__ = [
     "StacCogExporter",
     "StacZarrExporter",
     "TimeSeries",
+    "TimeSeriesDataset",
     "TimeSeriesExporter",
     "TimeSeriesModels",
     "Uncertainty",

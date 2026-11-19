@@ -187,7 +187,7 @@ def test_apply_ionosphere_correction_writes_complex_ion_without_unwrap(
     assert published[_PAIR_ID] == pair_root / "complex_ion"
     assert open_product(pair_root / "complex_ion").asset_path("complex").exists()
     assert not (pair_root / "unwrap").exists()
-    corrected = stack.interferograms.open(_PAIR_ID, "complex_ion").values
+    corrected = stack._interferogram_provider().open(_PAIR_ID, "complex_ion").values
     np.testing.assert_allclose(np.abs(corrected), 2.0, atol=1e-5)
     np.testing.assert_allclose(np.angle(corrected), 0.2, atol=1e-5)
 
@@ -229,7 +229,7 @@ def test_unwrap_source_complex_ion_does_not_require_ordinary_unwrap(
     pair_root = stack.config.work_dir / "ifg" / "ml_1x1" / _PAIR_ID
     assert (pair_root / "unwrap_ion" / "item.json").is_file()
     assert not (pair_root / "unwrap" / "item.json").is_file()
-    phase = stack.interferograms.open_stack("unwrapped_ion").values[0]
+    phase = stack._interferogram_provider().open_stack("unwrapped_ion").values[0]
     np.testing.assert_allclose(phase, 0.0, atol=1e-5)
 
 
@@ -295,15 +295,15 @@ def test_collection_item_omits_absent_ion_assets_on_ordinary_only(
     """Ordinary item() metadata omits missing ion siblings without raising."""
     stack = _stack_with_ifg(tmp_path)
     stack.unwrap(_IdentityUnwrapper())
-    item = stack.interferograms.item(_PAIR_ID)
+    item = stack._interferogram_provider().item(_PAIR_ID)
     assert "complex" in item["assets"]
     assert "complex_ion" not in item["assets"]
     assert "unwrapped_ion" not in item["assets"]
     assert "wrapped_ion" not in item["assets"]
     with pytest.raises(InvalidProcessingStateError, match="complex_ion"):
-        stack.interferograms.path(_PAIR_ID, "complex_ion")
+        stack._interferogram_provider().path(_PAIR_ID, "complex_ion")
     with pytest.raises(InvalidProcessingStateError, match="complex_ion"):
-        stack.interferograms.open(_PAIR_ID, "complex_ion")
+        stack._interferogram_provider().open(_PAIR_ID, "complex_ion")
 
 
 def test_collection_item_still_rejects_corrupt_original_ifg(tmp_path: Path) -> None:
@@ -312,7 +312,7 @@ def test_collection_item_still_rejects_corrupt_original_ifg(tmp_path: Path) -> N
     broken = stack.config.work_dir / "ifg" / "ml_1x1" / _PAIR_ID / "item.json"
     broken.write_text("{ not valid json", encoding="utf-8")
     with pytest.raises(InvalidProcessingStateError):
-        stack.interferograms.item(_PAIR_ID)
+        stack._interferogram_provider().item(_PAIR_ID)
 
 
 def test_corrected_only_network_admits_explicit_unwrapped_ion(tmp_path: Path) -> None:
@@ -368,15 +368,15 @@ def test_mixed_pair_unwrap_branches_do_not_admit_or_mix(tmp_path: Path) -> None:
     assert not stack.analysis_ready
     assert stack.network is None
     np.testing.assert_allclose(
-        stack.interferograms.open(_PAIR_ID, "unwrapped").values, 1.0
+        stack._interferogram_provider().open(_PAIR_ID, "unwrapped").values, 1.0
     )
     np.testing.assert_allclose(
-        stack.interferograms.open(_PAIR_B_ID, "unwrapped_ion").values, 2.0
+        stack._interferogram_provider().open(_PAIR_B_ID, "unwrapped_ion").values, 2.0
     )
     with pytest.raises(InvalidProcessingStateError):
-        stack.interferograms.open(_PAIR_ID, "unwrapped_ion")
+        stack._interferogram_provider().open(_PAIR_ID, "unwrapped_ion")
     with pytest.raises(FileNotFoundError):
-        stack.interferograms.open(_PAIR_B_ID, "unwrapped")
+        stack._interferogram_provider().open(_PAIR_B_ID, "unwrapped")
 
 
 def test_network_nsbas_routes_selected_unwrapped_ion(

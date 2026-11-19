@@ -78,7 +78,7 @@ def test_unreadable_legacy_footprints_allow_inspection_not_processing(tmp_path: 
     monkeypatch.setattr("faninsar.missions.s1.safe.open_safe_product", unavailable)
     original = path.read_bytes()
     reopened = Stack.open(stack.config.work_dir)
-    assert set(reopened.scenes) == {"20240101", "20240113"}
+    assert set(reopened._scene_provider()) == {"20240101", "20240113"}
     assert not reopened.data_ready
     with pytest.raises(InvalidProcessingStateError, match="not prepared"):
         reopened.coregister_scenes()

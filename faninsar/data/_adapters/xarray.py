@@ -18,8 +18,14 @@ from faninsar.processing.alg import detrend_surface as _detrend_surface
 
 if TYPE_CHECKING:
     from os import PathLike
+    from pathlib import Path
 
+    from faninsar.core.acquisition import Acquisitions
     from faninsar.core.types import CrsLike
+    from faninsar.io.cog import CogExportReport
+    from faninsar.network.layers import ProductLayer
+    from faninsar.processing.geocoding.geocoder import GeocodedRaster
+    from faninsar.stack.grid import GridSpec
 
 _AUTO_DIM_NAME = "auto"
 _SPATIAL_DIM_PAIRS = (
@@ -144,6 +150,93 @@ def _resolve_auto_spatial_dims(
     return resolved_x_dim, resolved_y_dim
 
 
+@xr.register_dataset_accessor("fis")
+class FanInSARDatasetAccessor:
+    """FanInSAR operations on a native :class:`xarray.Dataset`."""
+
+    def __init__(self, dataset: xr.Dataset) -> None:
+        self._dataset = dataset
+
+    def merge_bursts(self) -> xr.Dataset:
+        """Lazily merge the selected physical bursts per date or pair.
+
+        Returns
+        -------
+        xarray.Dataset
+            The merged raster view. This uses the committed merge layout for
+            a verified Stack selection.
+
+        """
+        from faninsar.network.readers._indexed import (
+            _ProductDataset,
+            _require_source,
+        )
+
+        if isinstance(self._dataset, _ProductDataset):
+            from faninsar.network.readers._indexed import _has_scientific_capability
+            from faninsar.processing.errors import reject_invalid_state
+
+            if not _has_scientific_capability(self._dataset, "merge_bursts"):
+                reject_invalid_state("burst merge requires qualified source labels")
+            return self._dataset.merge_bursts()
+        source = _require_source(self._dataset)
+        merged = source.merge_bursts()
+        return self._dataset if merged is source else merged.as_dataset()
+
+    @property
+    def provenance(self) -> xr.Dataset:
+        """Return detached, selection-aligned committed source metadata."""
+        from faninsar.network.readers._indexed import _require_source
+
+        return _require_source(self._dataset).provenance
+
+    @property
+    def acquisitions(self) -> Acquisitions:
+        """Return physical acquisition records for the selected scenes."""
+        from faninsar.network.readers._indexed import (
+            IndexedSceneCollection,
+            _require_source,
+        )
+        from faninsar.processing.errors import reject_invalid_state
+
+        source = _require_source(self._dataset)
+        if not isinstance(source, IndexedSceneCollection):
+            reject_invalid_state("physical acquisition records require a scene view")
+        return source.acquisitions
+
+    def to_cog(
+        self,
+        path: str | Path | None = None,
+        *,
+        mask: np.ndarray | None = None,
+        overwrite: bool = False,
+    ) -> CogExportReport:
+        """Export the selected Dataset rasters as Cloud Optimized GeoTIFFs.
+
+        Parameters
+        ----------
+        path : str or pathlib.Path, optional
+            Destination file or, for a verified source selection, a directory.
+            Select one two-dimensional variable and give an explicit TIFF
+            file when exporting transformed values.
+        mask : numpy.ndarray, optional
+            Additional boolean support restriction on the output raster.
+        overwrite : bool, optional
+            Replace existing exports.
+
+        Returns
+        -------
+        CogExportReport
+            One outcome for each requested raster.
+
+        """
+        from faninsar.network.readers._indexed import _export_native_dataset
+
+        return _export_native_dataset(
+            self._dataset, path, mask=mask, overwrite=overwrite
+        )
+
+
 @xr.register_dataarray_accessor("fis")
 class FanInSARDataArrayAccessor:
     """FanInSAR convenience methods for :class:`xarray.DataArray`.
@@ -162,6 +255,112 @@ class FanInSARDataArrayAccessor:
 
     def __init__(self, data_array: xr.DataArray) -> None:
         self.data_array = data_array
+
+    def merge_bursts(self) -> xr.DataArray:
+        """Merge this source-bound raster across its selected bursts.
+
+        The operation delegates to the authoritative Dataset accessor, which
+        verifies that the array still represents an unchanged indexed source
+        selection. Scalar date or pair selections remain two-dimensional;
+        list selections retain their selected observation order.
+
+        Returns
+        -------
+        xarray.DataArray
+            The selected variable from the merged native Dataset.
+
+        """
+        from faninsar.network.readers._indexed import _ProductDataArray, _source_view
+
+        variable_name = (
+            str(self.data_array.name) if self.data_array.name is not None else "values"
+        )
+        dataset = self.data_array.to_dataset(name=variable_name)
+        if isinstance(self.data_array, _ProductDataArray):
+            from faninsar.network.readers._indexed import _has_scientific_capability
+            from faninsar.processing.errors import reject_invalid_state
+
+            if not _has_scientific_capability(self.data_array, "merge_bursts"):
+                reject_invalid_state("burst merge requires qualified source labels")
+            if _source_view(dataset) is None:
+                return self.data_array.merge_bursts()
+        return dataset.fis.merge_bursts()[variable_name]
+
+    @property
+    def source_layer(self) -> ProductLayer:
+        """Return the qualified committed layer for one unchanged full raster."""
+        from faninsar.network.readers._indexed import _layer_for_array
+
+        return _layer_for_array(self.data_array)
+
+    def geocode(
+        self,
+        grid: GridSpec | None = None,
+        *,
+        path: str | Path | None = None,
+        overwrite: bool = False,
+    ) -> GeocodedRaster:
+        """Geocode one fully selected committed raster through its Stack.
+
+        Parameters
+        ----------
+        grid : GridSpec, optional
+            Destination grid. The Stack default is used when omitted.
+        path : str or pathlib.Path, optional
+            Output product directory.
+        overwrite : bool, optional
+            Recompute an existing matching output.
+
+        Returns
+        -------
+        GeocodedRaster
+            Geocoded values, support, and destination grid.
+
+        """
+        from faninsar.network.readers._indexed import (
+            _has_scientific_capability,
+            _ProductDataArray,
+        )
+        from faninsar.processing.errors import reject_invalid_state
+
+        if isinstance(
+            self.data_array, _ProductDataArray
+        ) and not _has_scientific_capability(self.data_array, "geocode"):
+            reject_invalid_state("geocode requires qualified source labels")
+        return self.source_layer.geocode(grid=grid, path=path, overwrite=overwrite)
+
+    def to_cog(
+        self,
+        path: str | Path | None = None,
+        *,
+        mask: np.ndarray | None = None,
+        overwrite: bool = False,
+    ) -> CogExportReport:
+        """Export the array as a Cloud Optimized GeoTIFF.
+
+        Parameters
+        ----------
+        path : str or pathlib.Path, optional
+            Output path. An explicit TIFF file is required for a transformed
+            or standalone array.
+        mask : numpy.ndarray, optional
+            Additional boolean support restriction on the output raster.
+        overwrite : bool, optional
+            Replace an existing export.
+
+        Returns
+        -------
+        CogExportReport
+            Export outcomes and target paths.
+
+        """
+        from faninsar.network.readers._indexed import _export_native_dataset
+
+        array = self.data_array
+        name = array.name if array.name is not None else "values"
+        return _export_native_dataset(
+            array.to_dataset(name=name), path, mask=mask, overwrite=overwrite
+        )
 
     def set_spatial_ref(
         self,
