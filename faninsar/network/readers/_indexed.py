@@ -3394,6 +3394,38 @@ class InSARDataArray(xr.DataArray):
         @overload
         def __getattr__(self, name: str) -> Any: ...
 
+        @overload
+        def __add__(self, other: complex | np.number) -> Self: ...
+
+        @overload
+        def __add__(self, other: Any) -> InSARDataArray: ...
+
+        def __add__(self, other: Any) -> InSARDataArray: ...
+
+        @overload
+        def __sub__(self, other: complex | np.number) -> Self: ...
+
+        @overload
+        def __sub__(self, other: Any) -> InSARDataArray: ...
+
+        def __sub__(self, other: Any) -> InSARDataArray: ...
+
+        @overload
+        def __mul__(self, other: complex | np.number) -> Self: ...
+
+        @overload
+        def __mul__(self, other: Any) -> InSARDataArray: ...
+
+        def __mul__(self, other: Any) -> InSARDataArray: ...
+
+        @overload
+        def __truediv__(self, other: complex | np.number) -> Self: ...
+
+        @overload
+        def __truediv__(self, other: Any) -> InSARDataArray: ...
+
+        def __truediv__(self, other: Any) -> InSARDataArray: ...
+
     @classmethod
     def from_array(
         cls,
@@ -3560,6 +3592,19 @@ class InSARDataArray(xr.DataArray):
         """Drop positions while retaining aligned support."""
         return self._drop_selection("drop_isel", indexers, **indexers_kwargs)
 
+    @overload
+    def sel(
+        self,
+        indexers: None = None,
+        method: str | None = None,
+        tolerance: Any = None,
+        drop: bool = False,
+        *,
+        dates: Any = None,
+        pairs: Any = None,
+    ) -> Self: ...
+
+    @overload
     def sel(
         self,
         indexers: Mapping[Any, Any] | None = None,
@@ -3567,7 +3612,16 @@ class InSARDataArray(xr.DataArray):
         tolerance: Any = None,
         drop: bool = False,
         **indexers_kwargs: Any,
-    ) -> Self:
+    ) -> InSARDataArray: ...
+
+    def sel(
+        self,
+        indexers: Mapping[Any, Any] | None = None,
+        method: str | None = None,
+        tolerance: Any = None,
+        drop: bool = False,
+        **indexers_kwargs: Any,
+    ) -> InSARDataArray:
         """Select labels while preserving qualified support."""
         return self._select(
             "sel",
