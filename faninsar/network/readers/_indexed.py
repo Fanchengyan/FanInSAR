@@ -3138,6 +3138,51 @@ def _export_native_array(
         x_dim, y_dim = array.rio.x_dim, array.rio.y_dim
     if array.ndim != 2 or set(array.dims) != {y_dim, x_dim}:
         reject_invalid_state("COG export requires one two-dimensional spatial array")
+    geographic_grid = None
+    if (
+        isinstance(array, InSARDataArray)
+        and array.rio.crs is not None
+        and getattr(array, "_faninsar_source", None) is None
+        and support is None
+    ):
+        reject_invalid_state("array export requires qualified validity support")
+    if array.rio.crs is not None:
+        from affine import Affine
+
+        source = getattr(array, "_faninsar_source", None)
+        if source is not None and _qualified_labels(array, source):
+            safe = _geographic_array_metadata(array, source)
+            if safe is None:
+                reject_invalid_state("COG export requires an affine spatial selection")
+            transform = safe.rio.transform(recalc=False)
+        else:
+            transform = array.rio.transform(recalc=True)
+            if isinstance(array, InSARDataArray):
+                if transform.b != 0 or transform.d != 0:
+                    reject_invalid_state(
+                        "COG export requires verified rotated-grid selection evidence"
+                    )
+                for dim, origin, resolution in (
+                    ("x", transform.c, transform.a),
+                    ("y", transform.f, transform.e),
+                ):
+                    if dim not in array.coords:
+                        reject_invalid_state(
+                            "COG export requires spatial coordinate labels"
+                        )
+                    actual = np.asarray(array.coords[dim].values)
+                    expected = origin + (np.arange(actual.size) + 0.5) * resolution
+                    if resolution == 0 or not np.allclose(
+                        actual, expected, rtol=0, atol=1e-8
+                    ):
+                        reject_invalid_state(
+                            "COG export requires evenly spaced spatial labels"
+                        )
+        geographic_grid = GeoGrid(
+            (array.sizes[y_dim], array.sizes[x_dim]),
+            Affine(*transform[:6]),
+            array.rio.crs,
+        )
     array = array.transpose(y_dim, x_dim)
     validate_mask_parameter(mask, array.shape)
     ancestors = list(_indexed_arrays(array.data))
@@ -3163,8 +3208,8 @@ def _export_native_array(
             "indexed array support cannot be recovered; supply an explicit mask"
         )
     grid = None
-    if array.rio.crs is not None:
-        grid = GeoGrid(array.shape, array.rio.transform(recalc=True), array.rio.crs)
+    if geographic_grid is not None:
+        grid = geographic_grid
     elif source_rasters:
         frame = source_rasters[0][1]._frame
         if any(source._frame != frame for _, source in source_rasters[1:]):
@@ -3934,12 +3979,13 @@ def _geographic_array_metadata(
     )
     plain = xr.DataArray(
         array.variable.copy(deep=False),
-        array._coords,
+        dict(array._coords),
         name=array.name,
-        indexes=array._indexes,
+        indexes=dict(array._indexes),
         fastpath=True,
     )
-    return plain.rio.write_crs(frame.crs).rio.write_transform(transform)
+    plain.rio.write_crs(frame.crs, inplace=True)
+    return plain.rio.write_transform(transform, inplace=True)
 
 
 def _classify_array(array: InSARDataArray) -> InSARDataArray:

@@ -245,3 +245,85 @@ def test_committed_geographic_bursts_preserve_grid_and_export(
         assert result.transform == transform * Affine.translation(2, 1)
         np.testing.assert_allclose(result.read(1)[:, :6], 2)
         np.testing.assert_allclose(result.read(1)[:, 6:], 4)
+
+
+def test_geographic_metadata_shares_eager_samples() -> None:
+    """Adding grid metadata neither copies samples nor mutates the input."""
+    from types import SimpleNamespace
+
+    from faninsar.network.readers._indexed import (
+        _geographic_array_metadata,
+        _SpatialFrame,
+    )
+
+    values = np.arange(6).reshape(2, 3)
+    frame = _SpatialFrame((2, 3), "geo", "EPSG:4326", (1, 0, 0, 0, -1, 2))
+    array = InSARDataArray(values, dims=("y", "x"), coords=frame.pixel_coords())
+    original_attrs = dict(array.attrs)
+    result = _geographic_array_metadata(array, SimpleNamespace(_frame=frame))
+    assert result is not None
+    assert np.shares_memory(result.data, values)
+    assert array.attrs == original_attrs
+    assert "spatial_ref" not in array.coords
+    assert result.rio.crs is not None
+
+
+def test_geocoded_irregular_selection_cannot_export(tmp_path: Path) -> None:
+    """COG export checks coordinate centers before creating an output file."""
+    import rasterio
+
+    from tests.stack.test_geocode import stack as make_stack
+
+    stack = make_stack.__wrapped__(tmp_path)
+    array = stack.scenes.amplitude.isel(dates=0).geocode(
+        grid=stack._geocode_destination_grid(None)
+    )
+    for dim, indices in (("x", [0, 2, 5]), ("x", [1, 1]), ("y", [0, 2, 5])):
+        selected = array.isel({dim: indices})
+        for accessor in (selected.to_cog, selected.fis.to_cog):
+            target = tmp_path / f"invalid-{dim}.tif"
+            with pytest.raises(InvalidProcessingStateError):
+                accessor(target)
+            assert not target.exists()
+    forged = array.assign_coords(x=array.x + 5)
+    for accessor in (forged.to_cog, forged.fis.to_cog):
+        target = tmp_path / "forged.tif"
+        with pytest.raises(InvalidProcessingStateError):
+            accessor(target)
+        assert not target.exists()
+    for indices in ([0, 2, 4], [4, 2, 0]):
+        selected = array.isel(x=indices)
+        target = tmp_path / f"regular-{indices[0]}.tif"
+        selected.to_cog(target)
+        with rasterio.open(target) as output:
+            centers = np.array([output.transform * (i + 0.5, 0.5) for i in range(3)])
+            np.testing.assert_allclose(centers[:, 0], selected.x, rtol=0, atol=1e-8)
+    for dim, indices in (("x", [0]), ("y", [0]), ("y", [0, 2, 4]), ("y", [4, 2, 0])):
+        selected = array.isel({dim: indices})
+        target = tmp_path / f"regular-{dim}-{len(indices)}-{indices[0]}.tif"
+        selected.to_cog(target)
+        with rasterio.open(target) as output:
+            axis = 0 if dim == "x" else 1
+            centers = [
+                output.transform
+                * ((index + 0.5, 0.5) if dim == "x" else (0.5, index + 0.5))
+                for index in range(len(indices))
+            ]
+            np.testing.assert_allclose(
+                np.asarray(centers)[:, axis], selected.coords[dim], rtol=0, atol=1e-8
+            )
+
+
+def test_plain_xarray_rotated_accessor_export(tmp_path: Path) -> None:
+    """The legacy accessor retains explicitly supplied rotated georeferencing."""
+    import rasterio
+    from affine import Affine
+
+    transform = Affine(4, 0.5, 361428, 0.25, -20, 5098660)
+    array = xr.DataArray(np.ones((2, 3)), dims=("y", "x"), name="values")
+    array = array.rio.write_crs("EPSG:32632").rio.write_transform(transform)
+    path = tmp_path / "plain-rotated.tif"
+    array.fis.to_cog(path)
+    with rasterio.open(path) as result:
+        assert result.transform == transform
+        assert result.crs.to_epsg() == 32632

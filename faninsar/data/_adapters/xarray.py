@@ -354,9 +354,21 @@ class FanInSARDataArrayAccessor:
             Export outcomes and target paths.
 
         """
-        from faninsar.network.readers._indexed import _export_native_dataset
+        from faninsar.network.readers._indexed import (
+            InSARDataArray,
+            _export_native_array,
+            _export_native_dataset,
+        )
 
         array = self.data_array
+        if isinstance(array, InSARDataArray) and array.rio.crs is not None:
+            return _export_native_array(
+                array,
+                path,
+                mask=mask,
+                support=getattr(array, "_faninsar_support", None),
+                overwrite=overwrite,
+            )
         name = array.name if array.name is not None else "values"
         return _export_native_dataset(
             array.to_dataset(name=name), path, mask=mask, overwrite=overwrite
