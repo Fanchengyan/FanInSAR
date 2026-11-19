@@ -123,3 +123,18 @@ def test_unbound_constructors_cannot_execute_science() -> None:
         RadarDataArray.geocode(plain)
     with pytest.raises(InvalidProcessingStateError):
         BurstMixin.merge_bursts(plain)
+
+
+def test_empty_selection_loses_scientific_capability(tmp_path: Path) -> None:
+    """Zero coverage or observation identity cannot authorize science."""
+    array = _scene_stack(tmp_path).scenes.amplitude
+    empty_views = (
+        array.isel(dates=[]),
+        array.isel(y=slice(0, 0)),
+        array.drop_isel(bursts=[0, 1]),
+        array.where(array.x < -100, drop=True),
+    )
+    for view in empty_views:
+        assert type(view) is InSARDataArray
+        assert not hasattr(view, "merge_bursts")
+        assert not hasattr(view, "geocode")

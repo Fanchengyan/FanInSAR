@@ -5,6 +5,8 @@ Run with ``pyright tests/network/typing_data_arrays.py``.
 
 from typing import Any, assert_type
 
+import xarray as xr
+
 from faninsar.network import (
     BurstGeoDataArray,
     BurstMixin,
@@ -38,12 +40,21 @@ def check_public_array_types(
     assert_type(burst_geo.merge_bursts(), BurstGeoDataArray)
     assert_type(burst.isel(dates=0), BurstRadarDataArray)
     assert_type(burst + 1, BurstRadarDataArray)
-    assert_type((burst.isel(dates=[0]) * 2).merge_bursts().geocode(), GeoDataArray)
+    selected = burst.isel(dates=[0])
+    assert_type(selected, InSARDataArray)
+    if isinstance(selected, BurstRadarDataArray):
+        assert_type((selected * 2).merge_bursts().geocode(), GeoDataArray)
+    assert_type(burst.isel(dates=[]), InSARDataArray)
     assert_type(burst + burst, InSARDataArray)
+    assert_type(burst + xr.Dataset(), xr.Dataset)
+    assert_type(burst.sel(dates=xr.DataArray([0], dims="points")), InSARDataArray)
+    assert_type(burst.isel(dates=xr.DataArray([0], dims="points")), InSARDataArray)
     assert_type(burst - burst, InSARDataArray)
     assert_type(burst * burst, InSARDataArray)
     assert_type(burst / burst, InSARDataArray)
     assert_type(burst.sel(y=0, x=0), InSARDataArray)
+    assert_type(burst.drop_isel(bursts=[0, 1]), InSARDataArray)
+    assert_type(burst.drop_sel(bursts=["a"]), InSARDataArray)
     point = burst.isel(y=0, x=0)
     assert_type(point, InSARDataArray)
     assert_type(point.geocode, None)

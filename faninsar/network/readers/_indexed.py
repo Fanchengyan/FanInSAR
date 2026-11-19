@@ -22,7 +22,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from html import escape
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, Self, overload
+from typing import TYPE_CHECKING, Any, Literal, Self, cast, overload
 
 import numpy as np
 import pandas as pd
@@ -3328,6 +3328,7 @@ def _has_scientific_capability(view: Any, operation: str) -> bool:
     if (
         source is None
         or not {"y", "x"}.issubset(view.dims)
+        or any(size == 0 for size in view.sizes.values())
         or (
             isinstance(view, xr.DataArray)
             and getattr(view, "_faninsar_support", None) is None
@@ -3398,33 +3399,57 @@ class InSARDataArray(xr.DataArray):
         def __add__(self, other: complex | np.number) -> Self: ...
 
         @overload
-        def __add__(self, other: Any) -> InSARDataArray: ...
+        def __add__(self, other: xr.Dataset) -> xr.Dataset: ...
 
-        def __add__(self, other: Any) -> InSARDataArray: ...
+        @overload
+        def __add__(self, other: xr.DataArray) -> InSARDataArray: ...
+
+        @overload
+        def __add__(self, other: Any) -> xr.DataArray | xr.Dataset: ...
+
+        def __add__(self, other: Any) -> xr.DataArray | xr.Dataset: ...
 
         @overload
         def __sub__(self, other: complex | np.number) -> Self: ...
 
         @overload
-        def __sub__(self, other: Any) -> InSARDataArray: ...
+        def __sub__(self, other: xr.Dataset) -> xr.Dataset: ...
 
-        def __sub__(self, other: Any) -> InSARDataArray: ...
+        @overload
+        def __sub__(self, other: xr.DataArray) -> InSARDataArray: ...
+
+        @overload
+        def __sub__(self, other: Any) -> xr.DataArray | xr.Dataset: ...
+
+        def __sub__(self, other: Any) -> xr.DataArray | xr.Dataset: ...
 
         @overload
         def __mul__(self, other: complex | np.number) -> Self: ...
 
         @overload
-        def __mul__(self, other: Any) -> InSARDataArray: ...
+        def __mul__(self, other: xr.Dataset) -> xr.Dataset: ...
 
-        def __mul__(self, other: Any) -> InSARDataArray: ...
+        @overload
+        def __mul__(self, other: xr.DataArray) -> InSARDataArray: ...
+
+        @overload
+        def __mul__(self, other: Any) -> xr.DataArray | xr.Dataset: ...
+
+        def __mul__(self, other: Any) -> xr.DataArray | xr.Dataset: ...
 
         @overload
         def __truediv__(self, other: complex | np.number) -> Self: ...
 
         @overload
-        def __truediv__(self, other: Any) -> InSARDataArray: ...
+        def __truediv__(self, other: xr.Dataset) -> xr.Dataset: ...
 
-        def __truediv__(self, other: Any) -> InSARDataArray: ...
+        @overload
+        def __truediv__(self, other: xr.DataArray) -> InSARDataArray: ...
+
+        @overload
+        def __truediv__(self, other: Any) -> xr.DataArray | xr.Dataset: ...
+
+        def __truediv__(self, other: Any) -> xr.DataArray | xr.Dataset: ...
 
     @classmethod
     def from_array(
@@ -3476,7 +3501,7 @@ class InSARDataArray(xr.DataArray):
 
     def _select(
         self, operation: str, indexers: Mapping[Any, Any] | None, **kwargs: Any
-    ) -> Self:
+    ) -> InSARDataArray:
         source = getattr(self, "_faninsar_source", None)
         support = getattr(self, "_faninsar_support", None)
         method = getattr(super(), operation)
@@ -3524,8 +3549,8 @@ class InSARDataArray(xr.DataArray):
         drop: bool = False,
         missing_dims: str = "raise",
         *,
-        dates: int | slice | list[int] | None = None,
-        pairs: int | slice | list[int] | None = None,
+        dates: int | None = None,
+        pairs: int | None = None,
     ) -> Self: ...
 
     @overload
@@ -3556,7 +3581,7 @@ class InSARDataArray(xr.DataArray):
         *,
         errors: str = "raise",
         **kwargs: Any,
-    ) -> Self:
+    ) -> InSARDataArray:
         """Drop labels or positions from both samples and support."""
         combined = dict(indexers or {})
         combined.update(kwargs)
@@ -3582,13 +3607,13 @@ class InSARDataArray(xr.DataArray):
         *,
         errors: str = "raise",
         **labels_kwargs: Any,
-    ) -> Self:
+    ) -> InSARDataArray:
         """Drop coordinate labels while retaining aligned support."""
         return self._drop_selection("drop_sel", labels, errors=errors, **labels_kwargs)
 
     def drop_isel(
         self, indexers: Mapping[Any, Any] | None = None, **indexers_kwargs: Any
-    ) -> Self:
+    ) -> InSARDataArray:
         """Drop positions while retaining aligned support."""
         return self._drop_selection("drop_isel", indexers, **indexers_kwargs)
 
@@ -3600,8 +3625,8 @@ class InSARDataArray(xr.DataArray):
         tolerance: Any = None,
         drop: bool = False,
         *,
-        dates: Any = None,
-        pairs: Any = None,
+        dates: str | float | np.datetime64 | None = None,
+        pairs: str | float | np.datetime64 | None = None,
     ) -> Self: ...
 
     @overload
@@ -3632,7 +3657,7 @@ class InSARDataArray(xr.DataArray):
             **indexers_kwargs,
         )
 
-    def _binary_op(self, other: Any, f: Any, reflexive: bool = False) -> Self:
+    def _binary_op(self, other: Any, f: Any, reflexive: bool = False) -> InSARDataArray:
         result = super()._binary_op(other, f, reflexive)
         result._faninsar_source = getattr(self, "_faninsar_source", None)
         result._faninsar_support = getattr(self, "_faninsar_support", None)
@@ -3655,7 +3680,7 @@ class InSARDataArray(xr.DataArray):
 
     def where(
         self, cond: Any, other: Any = xr.core.dtypes.NA, drop: bool = False
-    ) -> Self:
+    ) -> InSARDataArray:
         """Apply a condition and intersect the effective validity support."""
         condition = cond(self) if callable(cond) else cond
         replacement = other(self) if callable(other) else other
@@ -3713,7 +3738,7 @@ class RadarDataArray(InSARDataArray):
 
         if not _has_scientific_capability(self, "geocode"):
             reject_invalid_state("geocode requires a qualified radar selection")
-        return geocode_array(self, grid=grid)
+        return cast("GeoDataArray", geocode_array(self, grid=grid))
 
 
 class GeoDataArray(InSARDataArray):
@@ -3737,7 +3762,7 @@ class BurstMixin:
         source = getattr(result, "_faninsar_source", None)
         if source is not None:
             source._attrs["_faninsar_merged_bursts"] = True
-        return _classify_array(result)
+        return cast("Self", _classify_array(result))
 
 
 class BurstRadarDataArray(BurstMixin, RadarDataArray):
@@ -3756,7 +3781,9 @@ def _classify_array(array: InSARDataArray) -> InSARDataArray:
     """Return the concrete class justified by the current physical evidence."""
     source = getattr(array, "_faninsar_source", None)
     support = getattr(array, "_faninsar_support", None)
-    spatial = {"y", "x"}.issubset(array.dims)
+    spatial = {"y", "x"}.issubset(array.dims) and all(
+        size > 0 for size in array.sizes.values()
+    )
     valid = (
         source is not None and support is not None and _qualified_labels(array, source)
     )
@@ -3765,6 +3792,7 @@ def _classify_array(array: InSARDataArray) -> InSARDataArray:
     radar = (
         spatial
         and valid
+        and source is not None
         and source._frame.domain == "radar"
         and source._frame.crs is None
     )
@@ -3780,7 +3808,7 @@ def _classify_array(array: InSARDataArray) -> InSARDataArray:
         )
     )
     geographic = spatial and (
-        (valid and source._frame.domain != "radar")
+        (valid and source is not None and source._frame.domain != "radar")
         or (source is None and array.rio.crs is not None and aligned_support)
     )
     burst = valid and _has_scientific_capability(array, "merge_bursts")
