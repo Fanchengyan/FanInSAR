@@ -2,7 +2,17 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .readers._indexed import (
+        BurstGeoDataArray,
+        BurstMixin,
+        BurstRadarDataArray,
+        GeoDataArray,
+        InSARDataArray,
+        RadarDataArray,
+    )
 
 from .products import (
     AcquisitionKey,
@@ -17,6 +27,14 @@ from .products import (
     PhaseConvention,
 )
 
+_ARRAY_EXPORTS = {
+    "BurstGeoDataArray",
+    "BurstMixin",
+    "BurstRadarDataArray",
+    "GeoDataArray",
+    "InSARDataArray",
+    "RadarDataArray",
+}
 _NETWORK_EXPORTS = {
     "Network",
 }
@@ -30,6 +48,10 @@ _READER_EXPORTS = {
 
 def __getattr__(name: str) -> Any:
     """Lazily resolve path-based Network and reader implementations."""
+    if name in _ARRAY_EXPORTS:
+        from .readers import _indexed
+
+        return getattr(_indexed, name)
     if name in _NETWORK_EXPORTS:
         from . import network as module
 
@@ -58,6 +80,11 @@ __all__ = [
     "AssetKind",
     "AssetTransform",
     "AssetTransformOperation",
+    "BurstGeoDataArray",
+    "BurstMixin",
+    "BurstRadarDataArray",
+    "GeoDataArray",
+    "InSARDataArray",
     "Interferogram",
     "InterferogramCollection",
     "Network",
@@ -67,5 +94,6 @@ __all__ = [
     "NetworkProductRecord",
     "NetworkReader",
     "PhaseConvention",
+    "RadarDataArray",
     "ReaderRegistry",
 ]
