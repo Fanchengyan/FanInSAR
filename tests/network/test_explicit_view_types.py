@@ -47,9 +47,13 @@ def test_unproven_results_have_no_scientific_methods(tmp_path: Path) -> None:
     for result in (
         array.assign_coords(x=array.x + 10),
         array.reset_index("bursts"),
+        array.set_index(x="x"),
+        array.swap_dims({"x": "x"}),
+        array.rename({"x": "col"}),
         array.transpose(..., "x", "y"),
         np.abs(array),
         array.astype(np.float64),
+        array.copy(),
     ):
         assert type(result) in (InSARDataArray, xr.DataArray)
         assert not hasattr(result, "geocode")

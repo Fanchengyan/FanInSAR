@@ -3388,6 +3388,8 @@ class InSARDataArray(xr.DataArray):
     __slots__ = ("_faninsar_source", "_faninsar_support")
 
     if TYPE_CHECKING:
+        # Xarray declares all arithmetic results as Self, but array operands can
+        # lose the physical evidence required by a concrete scientific subtype.
 
         @overload
         def __getattr__(self, name: Literal["geocode", "merge_bursts"]) -> None: ...
@@ -3407,7 +3409,7 @@ class InSARDataArray(xr.DataArray):
         @overload
         def __add__(self, other: Any) -> xr.DataArray | xr.Dataset: ...
 
-        def __add__(self, other: Any) -> xr.DataArray | xr.Dataset: ...
+        def __add__(self, other: Any) -> xr.DataArray | xr.Dataset: ...  # ty: ignore[incompatible-method-override]
 
         @overload
         def __sub__(self, other: complex | np.number) -> Self: ...
@@ -3421,7 +3423,7 @@ class InSARDataArray(xr.DataArray):
         @overload
         def __sub__(self, other: Any) -> xr.DataArray | xr.Dataset: ...
 
-        def __sub__(self, other: Any) -> xr.DataArray | xr.Dataset: ...
+        def __sub__(self, other: Any) -> xr.DataArray | xr.Dataset: ...  # ty: ignore[incompatible-method-override]
 
         @overload
         def __mul__(self, other: complex | np.number) -> Self: ...
@@ -3435,7 +3437,7 @@ class InSARDataArray(xr.DataArray):
         @overload
         def __mul__(self, other: Any) -> xr.DataArray | xr.Dataset: ...
 
-        def __mul__(self, other: Any) -> xr.DataArray | xr.Dataset: ...
+        def __mul__(self, other: Any) -> xr.DataArray | xr.Dataset: ...  # ty: ignore[incompatible-method-override]
 
         @overload
         def __truediv__(self, other: complex | np.number) -> Self: ...
@@ -3449,7 +3451,7 @@ class InSARDataArray(xr.DataArray):
         @overload
         def __truediv__(self, other: Any) -> xr.DataArray | xr.Dataset: ...
 
-        def __truediv__(self, other: Any) -> xr.DataArray | xr.Dataset: ...
+        def __truediv__(self, other: Any) -> xr.DataArray | xr.Dataset: ...  # ty: ignore[incompatible-method-override]
 
     @classmethod
     def from_array(
@@ -3490,6 +3492,46 @@ class InSARDataArray(xr.DataArray):
             source=getattr(self, "_faninsar_source", None),
             support=getattr(self, "_faninsar_support", None),
         )
+
+    def transpose(self, *args: Any, **kwargs: Any) -> InSARDataArray:
+        """Transpose dimensions and discard unverified scientific capabilities."""
+        result = super().transpose(*args, **kwargs)
+        return InSARDataArray.from_array(result)
+
+    def assign_coords(self, *args: Any, **kwargs: Any) -> InSARDataArray:
+        """Assign coordinates and discard unverified scientific capabilities."""
+        result = super().assign_coords(*args, **kwargs)
+        return InSARDataArray.from_array(result)
+
+    def reset_index(self, *args: Any, **kwargs: Any) -> InSARDataArray:
+        """Reset an index and discard unverified scientific capabilities."""
+        result = super().reset_index(*args, **kwargs)
+        return InSARDataArray.from_array(result)
+
+    def set_index(self, *args: Any, **kwargs: Any) -> InSARDataArray:
+        """Set an index and discard unverified scientific capabilities."""
+        result = super().set_index(*args, **kwargs)
+        return InSARDataArray.from_array(result)
+
+    def swap_dims(self, *args: Any, **kwargs: Any) -> InSARDataArray:
+        """Swap dimensions and discard unverified scientific capabilities."""
+        result = super().swap_dims(*args, **kwargs)
+        return InSARDataArray.from_array(result)
+
+    def rename(self, *args: Any, **kwargs: Any) -> InSARDataArray:
+        """Rename and discard unverified scientific capabilities."""
+        result = super().rename(*args, **kwargs)
+        return InSARDataArray.from_array(result)
+
+    def astype(self, *args: Any, **kwargs: Any) -> InSARDataArray:
+        """Convert sample dtype and discard unverified scientific capabilities."""
+        result = super().astype(*args, **kwargs)
+        return InSARDataArray.from_array(result)
+
+    def copy(self, *args: Any, **kwargs: Any) -> InSARDataArray:
+        """Copy the array and discard unverified scientific capabilities."""
+        result = super().copy(*args, **kwargs)
+        return InSARDataArray.from_array(result)
 
     @property
     def valid_mask(self) -> xr.DataArray:
@@ -3765,13 +3807,16 @@ class BurstMixin:
         return cast("Self", _classify_array(result))
 
 
-class BurstRadarDataArray(BurstMixin, RadarDataArray):
+# Xarray's inherited Self contracts cannot express result downgrades after
+# selection or arithmetic. The implementations deliberately return the safe
+# base type when physical evidence no longer qualifies the original subtype.
+class BurstRadarDataArray(BurstMixin, RadarDataArray):  # ty: ignore[incompatible-method-override]
     """A radar array carrying a qualified burst layout."""
 
     __slots__ = ()
 
 
-class BurstGeoDataArray(BurstMixin, GeoDataArray):
+class BurstGeoDataArray(BurstMixin, GeoDataArray):  # ty: ignore[incompatible-method-override]
     """A geographic array carrying a qualified burst layout."""
 
     __slots__ = ()
