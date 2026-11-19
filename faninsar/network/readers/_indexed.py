@@ -22,7 +22,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from html import escape
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, Self
+from typing import TYPE_CHECKING, Any, Literal, Self, overload
 
 import numpy as np
 import pandas as pd
@@ -40,13 +40,20 @@ if TYPE_CHECKING:
     from faninsar.io.cog import CogExportReport
     from faninsar.io.storage.product import Product
     from faninsar.network.layers import ProductLayer
+    from faninsar.processing.geometry.grids import GridSpec
     from faninsar.stack.session import Stack
 
 __all__ = [
+    "BurstGeoDataArray",
+    "BurstMixin",
+    "BurstRadarDataArray",
+    "GeoDataArray",
+    "InSARDataArray",
     "IndexedCollection",
     "IndexedInterferogramCollection",
     "IndexedSceneCollection",
     "InterferogramDataset",
+    "RadarDataArray",
     "SceneDataset",
 ]
 
@@ -3318,7 +3325,14 @@ def _has_scientific_capability(view: Any, operation: str) -> bool:
     source = getattr(view, "_faninsar_source", None)
     if source is None and isinstance(view, xr.Dataset):
         source = _source_view(view)
-    if source is None or not {"y", "x"}.issubset(view.dims):
+    if (
+        source is None
+        or not {"y", "x"}.issubset(view.dims)
+        or (
+            isinstance(view, xr.DataArray)
+            and getattr(view, "_faninsar_support", None) is None
+        )
+    ):
         return False
     if not _qualified_labels(view, source):
         return False
@@ -3367,26 +3381,18 @@ def _compatible_arrays(left: xr.DataArray, right: xr.DataArray) -> bool:
     )
 
 
-class _ProductDataArray(xr.DataArray):
+class InSARDataArray(xr.DataArray):
     """A source-qualified raster carrying its effective validity support."""
 
     __slots__ = ("_faninsar_source", "_faninsar_support")
 
-    def __getattribute__(self, name: str) -> Any:
-        if name in {"merge_bursts", "geocode"} and not _has_scientific_capability(
-            self, name
-        ):
-            raise AttributeError(name)
-        return super().__getattribute__(name)
+    if TYPE_CHECKING:
 
-    def __dir__(self) -> list[str]:
-        """List only currently available scientific operations."""
-        return [
-            name
-            for name in super().__dir__()
-            if name not in {"merge_bursts", "geocode"}
-            or _has_scientific_capability(self, name)
-        ]
+        @overload
+        def __getattr__(self, name: Literal["geocode", "merge_bursts"]) -> None: ...
+
+        @overload
+        def __getattr__(self, name: str) -> Any: ...
 
     @classmethod
     def from_array(
@@ -3395,9 +3401,9 @@ class _ProductDataArray(xr.DataArray):
         *,
         source: IndexedCollection | None = None,
         support: xr.DataArray | None = None,
-    ) -> Self:
+    ) -> InSARDataArray:
         """Wrap an array without computing its values."""
-        result = cls(
+        result = InSARDataArray(
             array.variable,
             array._coords,
             name=array.name,
@@ -3406,13 +3412,27 @@ class _ProductDataArray(xr.DataArray):
         )
         result._faninsar_source = source
         result._faninsar_support = support
-        return result
+        return _classify_array(result)
 
-    def _replace(self, *args: Any, **kwargs: Any) -> Self:
+    def _replace(self, *args: Any, **kwargs: Any) -> InSARDataArray:
+        """Discard capabilities for xarray transformations without explicit proof."""
         result = super()._replace(*args, **kwargs)
-        result._faninsar_source = getattr(self, "_faninsar_source", None)
-        result._faninsar_support = getattr(self, "_faninsar_support", None)
-        return result
+        return InSARDataArray(
+            result.variable,
+            result._coords,
+            name=result.name,
+            indexes=result._indexes,
+            fastpath=True,
+        )
+
+    def chunk(self, *args: Any, **kwargs: Any) -> InSARDataArray:
+        """Change chunking without changing the qualified physical selection."""
+        result = super().chunk(*args, **kwargs)
+        return InSARDataArray.from_array(
+            result,
+            source=getattr(self, "_faninsar_source", None),
+            support=getattr(self, "_faninsar_support", None),
+        )
 
     @property
     def valid_mask(self) -> xr.DataArray:
@@ -3463,7 +3483,27 @@ class _ProductDataArray(xr.DataArray):
                 if k in {"drop", "method", "tolerance", "missing_dims"}
             }
             result._faninsar_support = getattr(support, operation)(combined, **options)
-        return result
+        return _classify_array(result)
+
+    @overload
+    def isel(
+        self,
+        indexers: None = None,
+        drop: bool = False,
+        missing_dims: str = "raise",
+        *,
+        dates: int | slice | list[int] | None = None,
+        pairs: int | slice | list[int] | None = None,
+    ) -> Self: ...
+
+    @overload
+    def isel(
+        self,
+        indexers: Mapping[Any, Any] | None = None,
+        drop: bool = False,
+        missing_dims: str = "raise",
+        **indexers_kwargs: Any,
+    ) -> InSARDataArray: ...
 
     def isel(
         self,
@@ -3471,7 +3511,7 @@ class _ProductDataArray(xr.DataArray):
         drop: bool = False,
         missing_dims: str = "raise",
         **indexers_kwargs: Any,
-    ) -> Self:
+    ) -> InSARDataArray:
         """Select positions while preserving qualified support."""
         return self._select(
             "isel", indexers, drop=drop, missing_dims=missing_dims, **indexers_kwargs
@@ -3502,7 +3542,7 @@ class _ProductDataArray(xr.DataArray):
             result._faninsar_source = source._from_selected(dataset, dataset)
         else:
             result._faninsar_source = None
-        return result
+        return _classify_array(result)
 
     def drop_sel(
         self,
@@ -3540,6 +3580,8 @@ class _ProductDataArray(xr.DataArray):
 
     def _binary_op(self, other: Any, f: Any, reflexive: bool = False) -> Self:
         result = super()._binary_op(other, f, reflexive)
+        result._faninsar_source = getattr(self, "_faninsar_source", None)
+        result._faninsar_support = getattr(self, "_faninsar_support", None)
         if isinstance(other, xr.DataArray):
             left_support = getattr(self, "_faninsar_support", None)
             right_support = getattr(other, "_faninsar_support", None)
@@ -3555,7 +3597,7 @@ class _ProductDataArray(xr.DataArray):
         elif not np.isscalar(other):
             result._faninsar_source = None
             result._faninsar_support = None
-        return result
+        return _classify_array(result)
 
     def where(
         self, cond: Any, other: Any = xr.core.dtypes.NA, drop: bool = False
@@ -3587,23 +3629,7 @@ class _ProductDataArray(xr.DataArray):
                 if source is not None:
                     selected = _plain_dataset(result.to_dataset(name=str(self.name)))
                     result._faninsar_source = source._from_selected(selected, selected)
-        return result
-
-    def merge_bursts(self) -> Self:
-        """Merge current samples using the committed midpoint layout."""
-        from faninsar.network.readers._merge_views import merge_current_array
-
-        result = merge_current_array(self)
-        source = getattr(result, "_faninsar_source", None)
-        if source is not None:
-            source._attrs["_faninsar_merged_bursts"] = True
-        return result
-
-    def geocode(self, *, grid: Any = None) -> Self:
-        """Geocode current samples to the requested grid."""
-        from faninsar.network.readers._geocode_views import geocode_array
-
-        return geocode_array(self, grid=grid)
+        return _classify_array(result)
 
     def to_cog(
         self,
@@ -3620,6 +3646,115 @@ class _ProductDataArray(xr.DataArray):
             support=getattr(self, "_faninsar_support", None),
             overwrite=overwrite,
         )
+
+
+class RadarDataArray(InSARDataArray):
+    """A qualified radar-grid array with direct geocoding."""
+
+    __slots__ = ()
+
+    def geocode(self, *, grid: GridSpec | None = None) -> GeoDataArray:
+        """Geocode the current samples to a geographic grid."""
+        from faninsar.network.readers._geocode_views import geocode_array
+
+        if not _has_scientific_capability(self, "geocode"):
+            reject_invalid_state("geocode requires a qualified radar selection")
+        return geocode_array(self, grid=grid)
+
+
+class GeoDataArray(InSARDataArray):
+    """A qualified geographic-grid array."""
+
+    __slots__ = ()
+
+
+class BurstMixin:
+    """Operations for a qualified burst layout or merged burst lineage."""
+
+    __slots__ = ()
+
+    def merge_bursts(self) -> Self:
+        """Merge current samples using the committed midpoint layout."""
+        from faninsar.network.readers._merge_views import merge_current_array
+
+        if not _has_scientific_capability(self, "merge_bursts"):
+            reject_invalid_state("burst merge requires a qualified physical selection")
+        result = merge_current_array(self)
+        source = getattr(result, "_faninsar_source", None)
+        if source is not None:
+            source._attrs["_faninsar_merged_bursts"] = True
+        return _classify_array(result)
+
+
+class BurstRadarDataArray(BurstMixin, RadarDataArray):
+    """A radar array carrying a qualified burst layout."""
+
+    __slots__ = ()
+
+
+class BurstGeoDataArray(BurstMixin, GeoDataArray):
+    """A geographic array carrying a qualified burst layout."""
+
+    __slots__ = ()
+
+
+def _classify_array(array: InSARDataArray) -> InSARDataArray:
+    """Return the concrete class justified by the current physical evidence."""
+    source = getattr(array, "_faninsar_source", None)
+    support = getattr(array, "_faninsar_support", None)
+    spatial = {"y", "x"}.issubset(array.dims)
+    valid = (
+        source is not None and support is not None and _qualified_labels(array, source)
+    )
+    if valid and not _orthogonal_selection(array.to_dataset(name=str(array.name))):
+        valid = False
+    radar = (
+        spatial
+        and valid
+        and source._frame.domain == "radar"
+        and source._frame.crs is None
+    )
+    aligned_support = (
+        support is not None
+        and support.dims == array.dims
+        and support.shape == array.shape
+        and all(
+            dim in array.coords
+            and dim in support.coords
+            and array.coords[dim].variable.equals(support.coords[dim].variable)
+            for dim in array.dims
+        )
+    )
+    geographic = spatial and (
+        (valid and source._frame.domain != "radar")
+        or (source is None and array.rio.crs is not None and aligned_support)
+    )
+    burst = valid and _has_scientific_capability(array, "merge_bursts")
+    target = (
+        (BurstRadarDataArray if burst else RadarDataArray)
+        if radar
+        else (
+            (BurstGeoDataArray if burst else GeoDataArray)
+            if geographic
+            else InSARDataArray
+        )
+    )
+    if type(array) is target:
+        return array
+    result = target(
+        array.variable,
+        array._coords,
+        name=array.name,
+        indexes=array._indexes,
+        fastpath=True,
+    )
+    result._faninsar_source = source if valid else None
+    result._faninsar_support = support
+    return result
+
+
+# Compatibility for existing internal consumers.
+_ProductDataArray = InSARDataArray
 
 
 def _select_supports(
@@ -3700,6 +3835,26 @@ class _ProductDataset(xr.Dataset):
         result._faninsar_source = source
         result._faninsar_supports = dict(supports or {})
         return result
+
+    @overload
+    def __getitem__(
+        self,
+        key: Literal[
+            "slc",
+            "amplitude",
+            "intensity",
+            "phase",
+            "valid_mask",
+            "complex",
+            "wrapped_phase",
+            "unwrapped_phase",
+            "coherence",
+            "connected_components",
+        ],
+    ) -> InSARDataArray: ...
+
+    @overload
+    def __getitem__(self, key: Any) -> Any: ...
 
     def __getitem__(self, key: Any) -> Any:
         """Select a native variable or variable subset."""
@@ -3931,11 +4086,11 @@ class SceneDataset(_ProductDataset):
     if TYPE_CHECKING:
         dates: xr.DataArray
         bursts: xr.DataArray
-        slc: xr.DataArray
-        amplitude: xr.DataArray
-        intensity: xr.DataArray
-        phase: xr.DataArray
-        valid_mask: xr.DataArray
+        slc: InSARDataArray
+        amplitude: InSARDataArray
+        intensity: InSARDataArray
+        phase: InSARDataArray
+        valid_mask: InSARDataArray
 
     @property
     def acquisitions(self) -> Acquisitions:
@@ -3951,10 +4106,10 @@ class InterferogramDataset(_ProductDataset):
     if TYPE_CHECKING:
         pairs: xr.DataArray
         bursts: xr.DataArray
-        complex: xr.DataArray
-        amplitude: xr.DataArray
-        wrapped_phase: xr.DataArray
-        unwrapped_phase: xr.DataArray
-        coherence: xr.DataArray
-        connected_components: xr.DataArray
-        valid_mask: xr.DataArray
+        complex: InSARDataArray
+        amplitude: InSARDataArray
+        wrapped_phase: InSARDataArray
+        unwrapped_phase: InSARDataArray
+        coherence: InSARDataArray
+        connected_components: InSARDataArray
+        valid_mask: InSARDataArray

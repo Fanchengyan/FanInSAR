@@ -270,7 +270,7 @@ def geocode_array(array: xr.DataArray, *, grid: GridSpec | None = None) -> xr.Da
         Geographic typed view with per-variable validity.
 
     """
-    from faninsar.network.readers._indexed import _ProductDataArray, _qualified_labels
+    from faninsar.network.readers._indexed import InSARDataArray, _qualified_labels
 
     source = getattr(array, "_faninsar_source", None)
     if source is None or not _qualified_labels(array, source):
@@ -282,7 +282,7 @@ def geocode_array(array: xr.DataArray, *, grid: GridSpec | None = None) -> xr.Da
         reject_invalid_state(f"cannot geocode {array.name!r}: {error}")
     destination = source._stack._geocode_destination_grid(grid)
     output, support = _build(array, source, destination, qualified)
-    return _ProductDataArray.from_array(output, source=None, support=support)
+    return InSARDataArray.from_array(output, source=None, support=support)
 
 
 def geocode_dataset(dataset: xr.Dataset, *, grid: GridSpec | None = None) -> xr.Dataset:
