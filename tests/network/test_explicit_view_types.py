@@ -58,6 +58,14 @@ def test_unproven_results_have_no_scientific_methods(tmp_path: Path) -> None:
         array.sortby("x", ascending=False),
         array.fillna(0),
         array.expand_dims(extra=[1]),
+        array.reindex(x=array.x[::-1]),
+        array.reindex_like(array),
+        array.stack(pixel=("y", "x")),
+        array.squeeze(),
+        array.drop_indexes("x"),
+        array.interp(x=[1.5]),
+        array.interp_like(array),
+        array.stack(pixel=("y", "x")).unstack("pixel"),
     ):
         assert type(result) in (InSARDataArray, xr.DataArray)
         assert not hasattr(result, "geocode")
@@ -146,3 +154,94 @@ def test_empty_selection_loses_scientific_capability(tmp_path: Path) -> None:
         assert type(view) is InSARDataArray
         assert not hasattr(view, "merge_bursts")
         assert not hasattr(view, "geocode")
+
+
+def test_reset_coords_preserves_native_return_types(tmp_path: Path) -> None:
+    """Resetting coordinates may produce either an array or a Dataset."""
+    array = _scene_stack(tmp_path).scenes.amplitude.isel(dates=0)
+    dropped = array.reset_coords("reference", drop=True)
+    dataset = array.reset_coords("reference")
+    assert type(dropped) is InSARDataArray
+    assert isinstance(dataset, xr.Dataset)
+    assert not hasattr(dropped, "merge_bursts")
+
+
+@pytest.mark.parametrize("rotated", [False, True])
+def test_committed_geographic_bursts_preserve_grid_and_export(
+    tmp_path: Path, rotated: bool
+) -> None:
+    """Geographic burst views retain the committed affine through crop and COG."""
+    import rasterio
+    from affine import Affine
+
+    from faninsar.io.storage.merge_layout import publish_merge_layout
+    from faninsar.io.storage.scene_store import write_scene
+    from faninsar.network.readers._indexed import BurstGeoDataArray
+    from faninsar.processing.mosaicking import (
+        LayoutSourceWindow,
+        MergeScope,
+        build_merge_layout,
+    )
+    from tests.network.test_indexed_burst_regressions import FIRST_ID, SECOND_ID
+    from tests.network.test_merge_views_p0074 import _physical_units
+    from tests.network.test_scene_collection import _stack_with_scenes
+    from tests.support.scene_stores import coreg_dir
+
+    stack = _stack_with_scenes(tmp_path)
+    transform = Affine(
+        4, 0.5 if rotated else 0, 361428, 0.25 if rotated else 0, -20, 5098660
+    )
+    common = {
+        "reference_id": stack.reference,
+        "domain": "geo",
+        "grid_shape": (8, 16),
+        "grid_identity": "a" * 64,
+        "crs": "EPSG:32632",
+        "transform": list(transform[:6]),
+        "units": _physical_units(1.0, 2.0),
+        "overwrite": True,
+    }
+    reference = write_scene(
+        coreg_dir(stack.config.work_dir, stack.reference),
+        date_id=stack.reference,
+        **common,
+    )
+    for day in ("20240113", "20240125"):
+        write_scene(
+            coreg_dir(stack.config.work_dir, day),
+            date_id=day,
+            inputs={"reference": reference.write_id},
+            **common,
+        )
+    scope = MergeScope(
+        domain="geo",
+        track_id="T000_A",
+        channel="vv",
+        reference_id=str(stack.reference),
+        grid_identity=reference.grid_identity,
+        polygon_identity="poly-0",
+    )
+    layout = build_merge_layout(
+        (
+            LayoutSourceWindow(FIRST_ID, (0, 8, 0, 8), np.ones((8, 8), bool), "IW1"),
+            LayoutSourceWindow(SECOND_ID, (0, 8, 8, 16), np.ones((8, 8), bool), "IW2"),
+        ),
+        scope=scope,
+    )
+    publish_merge_layout(
+        stack.config.work_dir / "layout" / str(stack.reference), layout, overwrite=True
+    )
+    array = stack.scenes.amplitude.isel(dates=0)
+    assert isinstance(array, BurstGeoDataArray)
+    assert array.rio.crs.to_epsg() == 32632
+    assert array.rio.transform(recalc=False) == transform
+    selected = (array * 2).merge_bursts().isel(y=slice(1, 5), x=slice(2, 10))
+    assert selected.rio.crs.to_epsg() == 32632
+    assert selected.rio.transform(recalc=False) == transform * Affine.translation(2, 1)
+    destination = tmp_path / "selected.tif"
+    selected.to_cog(destination)
+    with rasterio.open(destination) as result:
+        assert result.crs.to_epsg() == 32632
+        assert result.transform == transform * Affine.translation(2, 1)
+        np.testing.assert_allclose(result.read(1)[:, :6], 2)
+        np.testing.assert_allclose(result.read(1)[:, 6:], 4)

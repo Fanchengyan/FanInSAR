@@ -22,7 +22,14 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from html import escape
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, Self, cast, overload
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Literal,
+    Self,
+    cast,
+    overload,
+)
 
 import numpy as np
 import pandas as pd
@@ -3493,65 +3500,102 @@ class InSARDataArray(xr.DataArray):
             support=getattr(self, "_faninsar_support", None),
         )
 
-    def transpose(self, *args: Any, **kwargs: Any) -> InSARDataArray:
-        """Transpose dimensions and discard unverified scientific capabilities."""
-        result = super().transpose(*args, **kwargs)
+    def _unqualified_result(
+        self, operation: str, *args: Any, **kwargs: Any
+    ) -> InSARDataArray:
+        """Apply an xarray operation without retaining unverified evidence."""
+        result = getattr(super(), operation)(*args, **kwargs)
         return InSARDataArray.from_array(result)
+
+    # These native operations can invalidate the bound physical selection.
+    def transpose(self, *args: Any, **kwargs: Any) -> InSARDataArray:
+        """Apply xarray transpose without scientific capabilities."""
+        return self._unqualified_result("transpose", *args, **kwargs)
 
     def assign_coords(self, *args: Any, **kwargs: Any) -> InSARDataArray:
-        """Assign coordinates and discard unverified scientific capabilities."""
-        result = super().assign_coords(*args, **kwargs)
-        return InSARDataArray.from_array(result)
+        """Apply xarray assign_coords without scientific capabilities."""
+        return self._unqualified_result("assign_coords", *args, **kwargs)
 
     def reset_index(self, *args: Any, **kwargs: Any) -> InSARDataArray:
-        """Reset an index and discard unverified scientific capabilities."""
-        result = super().reset_index(*args, **kwargs)
-        return InSARDataArray.from_array(result)
+        """Apply xarray reset_index without scientific capabilities."""
+        return self._unqualified_result("reset_index", *args, **kwargs)
 
     def set_index(self, *args: Any, **kwargs: Any) -> InSARDataArray:
-        """Set an index and discard unverified scientific capabilities."""
-        result = super().set_index(*args, **kwargs)
-        return InSARDataArray.from_array(result)
+        """Apply xarray set_index without scientific capabilities."""
+        return self._unqualified_result("set_index", *args, **kwargs)
 
     def swap_dims(self, *args: Any, **kwargs: Any) -> InSARDataArray:
-        """Swap dimensions and discard unverified scientific capabilities."""
-        result = super().swap_dims(*args, **kwargs)
-        return InSARDataArray.from_array(result)
+        """Apply xarray swap_dims without scientific capabilities."""
+        return self._unqualified_result("swap_dims", *args, **kwargs)
 
     def rename(self, *args: Any, **kwargs: Any) -> InSARDataArray:
-        """Rename and discard unverified scientific capabilities."""
-        result = super().rename(*args, **kwargs)
-        return InSARDataArray.from_array(result)
+        """Apply xarray rename without scientific capabilities."""
+        return self._unqualified_result("rename", *args, **kwargs)
 
     def roll(self, *args: Any, **kwargs: Any) -> InSARDataArray:
-        """Roll coordinates and discard unverified scientific capabilities."""
-        result = super().roll(*args, **kwargs)
-        return InSARDataArray.from_array(result)
+        """Apply xarray roll without scientific capabilities."""
+        return self._unqualified_result("roll", *args, **kwargs)
 
     def sortby(self, *args: Any, **kwargs: Any) -> InSARDataArray:
-        """Sort coordinates and discard unverified scientific capabilities."""
-        result = super().sortby(*args, **kwargs)
-        return InSARDataArray.from_array(result)
+        """Apply xarray sortby without scientific capabilities."""
+        return self._unqualified_result("sortby", *args, **kwargs)
 
     def fillna(self, *args: Any, **kwargs: Any) -> InSARDataArray:
-        """Fill missing values and discard unverified scientific capabilities."""
-        result = super().fillna(*args, **kwargs)
-        return InSARDataArray.from_array(result)
+        """Apply xarray fillna without scientific capabilities."""
+        return self._unqualified_result("fillna", *args, **kwargs)
 
     def expand_dims(self, *args: Any, **kwargs: Any) -> InSARDataArray:
-        """Expand dimensions and discard unverified scientific capabilities."""
-        result = super().expand_dims(*args, **kwargs)
-        return InSARDataArray.from_array(result)
+        """Apply xarray expand_dims without scientific capabilities."""
+        return self._unqualified_result("expand_dims", *args, **kwargs)
 
     def astype(self, *args: Any, **kwargs: Any) -> InSARDataArray:
-        """Convert sample dtype and discard unverified scientific capabilities."""
-        result = super().astype(*args, **kwargs)
-        return InSARDataArray.from_array(result)
+        """Apply xarray astype without scientific capabilities."""
+        return self._unqualified_result("astype", *args, **kwargs)
 
     def copy(self, *args: Any, **kwargs: Any) -> InSARDataArray:
-        """Copy the array and discard unverified scientific capabilities."""
-        result = super().copy(*args, **kwargs)
-        return InSARDataArray.from_array(result)
+        """Apply xarray copy without scientific capabilities."""
+        return self._unqualified_result("copy", *args, **kwargs)
+
+    def reindex(self, *args: Any, **kwargs: Any) -> InSARDataArray:
+        """Apply xarray reindex without scientific capabilities."""
+        return self._unqualified_result("reindex", *args, **kwargs)
+
+    def reindex_like(self, *args: Any, **kwargs: Any) -> InSARDataArray:
+        """Apply xarray reindex_like without scientific capabilities."""
+        return self._unqualified_result("reindex_like", *args, **kwargs)
+
+    def stack(self, *args: Any, **kwargs: Any) -> InSARDataArray:
+        """Apply xarray stack without scientific capabilities."""
+        return self._unqualified_result("stack", *args, **kwargs)
+
+    def unstack(self, *args: Any, **kwargs: Any) -> InSARDataArray:
+        """Apply xarray unstack without scientific capabilities."""
+        return self._unqualified_result("unstack", *args, **kwargs)
+
+    def squeeze(self, *args: Any, **kwargs: Any) -> InSARDataArray:
+        """Apply xarray squeeze without scientific capabilities."""
+        return self._unqualified_result("squeeze", *args, **kwargs)
+
+    def interp(self, *args: Any, **kwargs: Any) -> InSARDataArray:
+        """Apply xarray interp without scientific capabilities."""
+        return self._unqualified_result("interp", *args, **kwargs)
+
+    def interp_like(self, *args: Any, **kwargs: Any) -> InSARDataArray:
+        """Apply xarray interp_like without scientific capabilities."""
+        return self._unqualified_result("interp_like", *args, **kwargs)
+
+    def drop_indexes(self, *args: Any, **kwargs: Any) -> InSARDataArray:
+        """Apply xarray drop_indexes without scientific capabilities."""
+        return self._unqualified_result("drop_indexes", *args, **kwargs)
+
+    def reset_coords(  # ty: ignore[incompatible-method-override]
+        self, *args: Any, **kwargs: Any
+    ) -> InSARDataArray | xr.Dataset:
+        """Reset coordinates while retaining xarray's Dataset return behavior."""
+        result = super().reset_coords(*args, **kwargs)
+        if isinstance(result, xr.DataArray):
+            return InSARDataArray.from_array(result)
+        return result
 
     @property
     def valid_mask(self) -> xr.DataArray:
@@ -3821,6 +3865,8 @@ class BurstMixin:
         if not _has_scientific_capability(self, "merge_bursts"):
             reject_invalid_state("burst merge requires a qualified physical selection")
         result = merge_current_array(self)
+        if result is self:
+            return self
         source = getattr(result, "_faninsar_source", None)
         if source is not None:
             source._attrs["_faninsar_merged_bursts"] = True
@@ -3840,6 +3886,60 @@ class BurstGeoDataArray(BurstMixin, GeoDataArray):  # ty: ignore[incompatible-me
     """A geographic array carrying a qualified burst layout."""
 
     __slots__ = ()
+
+
+def _geographic_array_metadata(
+    array: InSARDataArray, source: IndexedCollection
+) -> xr.DataArray | None:
+    """Attach the selected affine grid without reading raster samples."""
+    from affine import Affine
+
+    frame = source._frame
+    if frame.crs is None or frame.transform is None:
+        return None
+    full = frame.pixel_coords()
+    positions: list[tuple[int, int]] = []
+    for dim in ("y", "x"):
+        if dim not in array.coords or array.sizes[dim] == 0:
+            return None
+        labels = np.asarray(array.coords[dim].values)
+        full_labels = np.asarray(full[dim])
+        first = np.flatnonzero(np.isclose(full_labels, labels[0], rtol=0, atol=1e-9))
+        if len(first) != 1:
+            return None
+        start = int(first[0])
+        if len(labels) > 1:
+            second = np.flatnonzero(
+                np.isclose(full_labels, labels[1], rtol=0, atol=1e-9)
+            )
+            if len(second) != 1:
+                return None
+            step = int(second[0]) - start
+        else:
+            step = 1
+        indices = start + step * np.arange(len(labels))
+        if (
+            step == 0
+            or np.any(indices < 0)
+            or np.any(indices >= len(full_labels))
+            or not np.allclose(full_labels[indices], labels, rtol=0, atol=1e-9)
+        ):
+            return None
+        positions.append((start, step))
+    (row, row_step), (col, col_step) = positions
+    transform = (
+        Affine(*frame.transform[:6])
+        * Affine.translation(col + (1 - col_step) / 2, row + (1 - row_step) / 2)
+        * Affine.scale(col_step, row_step)
+    )
+    plain = xr.DataArray(
+        array.variable.copy(deep=False),
+        array._coords,
+        name=array.name,
+        indexes=array._indexes,
+        fastpath=True,
+    )
+    return plain.rio.write_crs(frame.crs).rio.write_transform(transform)
 
 
 def _classify_array(array: InSARDataArray) -> InSARDataArray:
@@ -3872,8 +3972,13 @@ def _classify_array(array: InSARDataArray) -> InSARDataArray:
             for dim in array.dims
         )
     )
+    geo_array = (
+        _geographic_array_metadata(array, source)
+        if spatial and valid and source is not None and source._frame.domain != "radar"
+        else None
+    )
     geographic = spatial and (
-        (valid and source is not None and source._frame.domain != "radar")
+        geo_array is not None
         or (source is None and array.rio.crs is not None and aligned_support)
     )
     burst = valid and _has_scientific_capability(array, "merge_bursts")
@@ -3886,13 +3991,14 @@ def _classify_array(array: InSARDataArray) -> InSARDataArray:
             else InSARDataArray
         )
     )
-    if type(array) is target:
+    if type(array) is target and geo_array is None:
         return array
+    classified = geo_array if geo_array is not None else array
     result = target(
-        array.variable,
-        array._coords,
-        name=array.name,
-        indexes=array._indexes,
+        classified.variable,
+        classified._coords,
+        name=classified.name,
+        indexes=classified._indexes,
         fastpath=True,
     )
     result._faninsar_source = source if valid else None
