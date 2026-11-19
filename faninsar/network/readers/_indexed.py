@@ -3523,6 +3523,26 @@ class InSARDataArray(xr.DataArray):
         result = super().rename(*args, **kwargs)
         return InSARDataArray.from_array(result)
 
+    def roll(self, *args: Any, **kwargs: Any) -> InSARDataArray:
+        """Roll coordinates and discard unverified scientific capabilities."""
+        result = super().roll(*args, **kwargs)
+        return InSARDataArray.from_array(result)
+
+    def sortby(self, *args: Any, **kwargs: Any) -> InSARDataArray:
+        """Sort coordinates and discard unverified scientific capabilities."""
+        result = super().sortby(*args, **kwargs)
+        return InSARDataArray.from_array(result)
+
+    def fillna(self, *args: Any, **kwargs: Any) -> InSARDataArray:
+        """Fill missing values and discard unverified scientific capabilities."""
+        result = super().fillna(*args, **kwargs)
+        return InSARDataArray.from_array(result)
+
+    def expand_dims(self, *args: Any, **kwargs: Any) -> InSARDataArray:
+        """Expand dimensions and discard unverified scientific capabilities."""
+        result = super().expand_dims(*args, **kwargs)
+        return InSARDataArray.from_array(result)
+
     def astype(self, *args: Any, **kwargs: Any) -> InSARDataArray:
         """Convert sample dtype and discard unverified scientific capabilities."""
         result = super().astype(*args, **kwargs)
