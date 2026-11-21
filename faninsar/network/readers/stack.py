@@ -111,6 +111,22 @@ class _Selection:
         object.__setattr__(self, "looks", resolved)
 
 
+@dataclass(frozen=True, slots=True)
+class _IndexedIFGAdmission:
+    """Validated metadata reused while building one indexed IFG collection.
+
+    This is deliberately an admission-scoped snapshot, not a cache.  Lazy
+    product layers retain their normal read-time generation validation.
+    """
+
+    store: InterferogramArtifactStore
+    product: Product
+    reference: CoregisteredSceneStore
+    upstream: tuple[Product, ...]
+    expected: Mapping[str, str]
+    unwrap: Product | None
+
+
 class StackInterferogramCollection(InterferogramCollection):
     """Read-only interferogram collection backed by a Stack work directory.
 
@@ -537,7 +553,12 @@ class StackInterferogramCollection(InterferogramCollection):
         pair_id = pair.name if isinstance(pair, Pair) else str(pair)
         return self._load_layers(pair_id)
 
-    def _load_layers(self, pair_id: str) -> InterferogramLayers:
+    def _load_layers(
+        self,
+        pair_id: str,
+        *,
+        admission: _IndexedIFGAdmission | None = None,
+    ) -> InterferogramLayers:
         """Build the validated lazy-layer view for one committed Pair product."""
         from faninsar.io.storage.ifg_store import IFG_KIND, InterferogramArtifactStore
         from faninsar.io.storage.product import open_product
@@ -548,8 +569,31 @@ class StackInterferogramCollection(InterferogramCollection):
             raise KeyError(pair_id)
         if self._selection.merge_on_read:
             return self._load_merged_layers(pair_id)
-        store = InterferogramArtifactStore.open(self._pair_dir(pair_id))
-        reference = self._stack._reference_scene_for(self._selection.polygon)
+        if admission is None:
+            store = InterferogramArtifactStore.open(self._pair_dir(pair_id))
+            reference = self._stack._reference_scene_for(self._selection.polygon)
+            if reference is None:
+                reject_invalid_state(
+                    "the Reference scene is missing; run coregister_scenes"
+                )
+            upstream, expected = _ifg_endpoint_expectations(
+                self._stack, self._selection.polygon, store.pair
+            )
+            product = open_product(store.root, kind=IFG_KIND)
+        else:
+            store = admission.store
+            self._validate_pair_store(pair_id, store)
+            if (
+                admission.product.path != store.root
+                or admission.product.write_id != store.write_id
+            ):
+                reject_invalid_state(
+                    "IFG product was replaced during indexed admission"
+                )
+            reference = admission.reference
+            upstream = admission.upstream
+            expected = admission.expected
+            product = admission.product
         if reference is None:
             reject_invalid_state(
                 "the Reference scene is missing; run coregister_scenes"
@@ -561,12 +605,9 @@ class StackInterferogramCollection(InterferogramCollection):
             reject_invalid_state(
                 "IFG and Reference scene use different coordinate grids"
             )
-        upstream, expected = _ifg_endpoint_expectations(
-            self._stack, self._selection.polygon, store.pair
-        )
         _require_current_ifg_sources(store.source_manifest_digests, expected)
         return InterferogramLayers(
-            open_product(store.root, kind=IFG_KIND),
+            product,
             reference.grid_shape,
             store.looks,
             store.crs,
@@ -755,20 +796,11 @@ class StackInterferogramCollection(InterferogramCollection):
     def _planned_pairs(self) -> Pairs:
         """Return the planned Stack Pair graph (unselected).
 
-        The plan is derived from ``_iter_pair_dates`` and parsed through
-        ``Pairs.from_names`` once per view, which keeps the Stack's configured
-        Pair order. ``Pairs.copy`` re-sorts through its default constructor and
-        would change that order, so the snapshot is built here instead.
+        The direct value snapshot preserves the configured Pair order and
+        avoids formatting and reparsing every endpoint while admitting a view.
         """
         if self._planned_pairs_cache is None:
-            from faninsar.stack.session import _iter_pair_dates
-
-            self._planned_pairs_cache = Pairs.from_names(
-                [
-                    f"{first}_{second}"
-                    for first, second in _iter_pair_dates(self._stack.pairs)
-                ]
-            )
+            self._planned_pairs_cache = Pairs(self._stack.pairs.values, sort=False)
         return self._planned_pairs_cache
 
     def _selected_pair_names(self) -> list[str]:
@@ -870,12 +902,20 @@ class StackInterferogramCollection(InterferogramCollection):
 
         """
         from faninsar.io.storage.ifg_store import InterferogramArtifactStore
-        from faninsar.processing.errors import reject_invalid_state
 
         pair_id = str(pair)
         if not self._has_selected_pair(pair_id):
             raise KeyError(pair)
         store = InterferogramArtifactStore.open(self._pair_dir(pair_id))
+        self._validate_pair_store(pair_id, store)
+        return store
+
+    def _validate_pair_store(
+        self, pair_id: str, store: InterferogramArtifactStore
+    ) -> None:
+        """Validate one opened IFG store against this immutable view."""
+        from faninsar.processing.errors import reject_invalid_state
+
         if _pair_id(store) != pair_id:
             reject_invalid_state(
                 "Stack IFG artifact pair differs from the configured network"
@@ -884,7 +924,77 @@ class StackInterferogramCollection(InterferogramCollection):
             reject_invalid_state("Stack IFG artifacts use mixed or unexpected looks")
         if store.domain != self._stack.config.coregistration_grid:
             reject_invalid_state("Stack IFG artifacts use mixed or unexpected domains")
-        return store
+
+    def _admit_indexed_layers(
+        self,
+        stores: Iterable[InterferogramArtifactStore],
+        products: Mapping[str, Product],
+    ) -> dict[str, _IndexedIFGAdmission]:
+        """Validate and reuse metadata for one indexed merged-IFG admission.
+
+        Reference and endpoint scene Items are opened once for the complete
+        view.  The resulting objects are only retained while the Dataset is
+        assembled; each lazy layer still validates all recorded generations
+        before it reads samples.
+        """
+        from faninsar.io.storage.product import open_product
+        from faninsar.io.storage.scene_store import SCENE_KIND, CoregisteredSceneStore
+        from faninsar.processing.errors import reject_invalid_state
+
+        ordered = tuple(stores)
+        reference = self._stack._reference_scene_for(self._selection.polygon)
+        if reference is None:
+            reject_invalid_state(
+                "the Reference scene is missing; run coregister_scenes"
+            )
+        reference_product = open_product(reference.root, kind=SCENE_KIND)
+        if reference_product.write_id != reference.write_id:
+            reject_invalid_state(
+                "Reference scene was replaced during indexed admission"
+            )
+        endpoint_products: dict[str, Product] = {}
+        for store in ordered:
+            for date_id in store.pair:
+                if date_id == self._stack.reference or date_id in endpoint_products:
+                    continue
+                scene_product = open_product(
+                    self._stack._scene_dir(date_id, self._selection.polygon),
+                    kind=SCENE_KIND,
+                )
+                scene = CoregisteredSceneStore.open(scene_product.path)
+                if scene.write_id != scene_product.write_id:
+                    reject_invalid_state(
+                        "IFG endpoint was replaced during indexed admission"
+                    )
+                if scene.inputs.get("reference") != reference_product.write_id:
+                    reject_invalid_state("IFG source is bound to a replaced Reference")
+                endpoint_products[date_id] = scene_product
+        admitted: dict[str, _IndexedIFGAdmission] = {}
+        for store in ordered:
+            label = _pair_id(store)
+            product = products[label]
+            if product.path != store.root or product.write_id != store.write_id:
+                reject_invalid_state(
+                    "IFG product was replaced during indexed admission"
+                )
+            expected: dict[str, str] = {}
+            upstream = [reference_product]
+            for role, date_id in zip(("primary", "secondary"), store.pair, strict=True):
+                if date_id == self._stack.reference:
+                    expected[role] = reference_product.write_id
+                    continue
+                scene_product = endpoint_products[date_id]
+                expected[role] = scene_product.write_id
+                upstream.append(scene_product)
+            admitted[label] = _IndexedIFGAdmission(
+                store=store,
+                product=product,
+                reference=reference,
+                upstream=tuple(upstream),
+                expected=expected,
+                unwrap=store._current_unwrap_product(),
+            )
+        return admitted
 
     def _array(self, store: InterferogramArtifactStore, name: str) -> np.ndarray:
         """Read one named layer of one Pair, loading only that layer."""

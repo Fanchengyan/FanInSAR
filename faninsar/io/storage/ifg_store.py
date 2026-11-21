@@ -534,6 +534,16 @@ class InterferogramArtifactStore:
 
         """
         product = open_product(root, kind=IFG_KIND)
+        return cls._from_product(product)
+
+    @classmethod
+    def _from_product(cls, product: Product) -> Self:
+        """Parse one already validated IFG Product into its store metadata."""
+        if product.kind != IFG_KIND:
+            reject_invalid_state(
+                f"product {product.path} has kind {product.kind!r}, "
+                f"expected {IFG_KIND!r}"
+            )
         p = product.properties
         raw_pair = p.get("faninsar:pair")
         if (
@@ -917,13 +927,22 @@ class InterferogramArtifactStore:
         Unwrap consumes merged products; ``unwrap_root`` still rejects
         burst paths unless ``allow_burst=True``.
         """
+        return self._current_unwrap_product() is not None
+
+    def _current_unwrap_product(self) -> Product | None:
+        """Return the current ordinary unwrap Product, if one is available.
+
+        A missing or stale sibling is absent for collection admission.  Invalid
+        committed metadata still raises through :func:`open_product`, matching
+        :meth:`has_unwrapped`'s established behavior.
+        """
         if self.representation == BURST_REPRESENTATION:
-            return False
+            return None
         item = self.unwrap_root / "item.json"
         if not item.is_file():
-            return False
+            return None
         product = open_product(self.unwrap_root, kind=UNWRAP_KIND)
-        return product.inputs.get("ifg") == self.write_id
+        return product if product.inputs.get("ifg") == self.write_id else None
 
     def has_unwrap_ion(self) -> bool:
         """Return whether a current unwrap_ion product is bound to this IFG.

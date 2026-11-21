@@ -27,6 +27,7 @@ from tests.missions.nisar.test_provider import _stack as _nisar_fixture
 from tests.support.scene_stores import write_test_scene
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
     from pathlib import Path
 
     from faninsar.network.readers._indexed import IndexedSceneCollection
@@ -120,6 +121,114 @@ def test_s1_tree_and_typed_leaves_compute_only_on_request(
     assert reads
     assert scenes.identical(stack.scenes)
     assert ifgs.identical(stack.interferograms)
+
+
+def test_stack_rendering_refreshes_product_nodes_once(
+    s1_stack: S1Stack, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each text or HTML render uses one current product-node snapshot."""
+    s1_stack.form_interferograms(phase_filter=None)
+    stack = S1Stack.open(s1_stack.config.work_dir)
+    calls: list[tuple[str, ...]] = []
+    original_refresh = stack._refresh_product_nodes
+
+    def refresh(
+        *names: str, allow_unavailable: bool = False
+    ) -> Mapping[str, xr.DataTree]:
+        calls.append(names)
+        return original_refresh(*names, allow_unavailable=allow_unavailable)
+
+    monkeypatch.setattr(stack, "_refresh_product_nodes", refresh)
+
+    assert repr(stack).startswith("<xarray.DataTree")
+    assert calls == [("scenes", "interferograms")]
+
+    calls.clear()
+    assert str(stack).startswith("<xarray.DataTree")
+    assert calls == [("scenes", "interferograms")]
+
+    calls.clear()
+    html = stack._repr_html_()
+    assert "DataTree" in html
+    assert "interferograms" in html
+    assert calls == [("scenes", "interferograms")]
+
+    calls.clear()
+    with xr.set_options(display_style="text"):
+        assert "&lt;xarray.DataTree" in stack._repr_html_()
+    assert calls == [("scenes", "interferograms")]
+
+
+def test_stack_ipython_display_probes_and_mimebundle_refresh_once(
+    s1_stack: S1Stack, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Missing IPython probes stay metadata-free and MIME rendering stays coherent."""
+    s1_stack.form_interferograms(phase_filter=None)
+    stack = S1Stack.open(s1_stack.config.work_dir)
+    calls: list[tuple[str, ...]] = []
+    original_refresh = stack._refresh_product_nodes
+
+    def refresh(
+        *names: str, allow_unavailable: bool = False
+    ) -> Mapping[str, xr.DataTree]:
+        calls.append(names)
+        return original_refresh(*names, allow_unavailable=allow_unavailable)
+
+    monkeypatch.setattr(stack, "_refresh_product_nodes", refresh)
+    for name in (
+        "_ipython_canary_method_should_not_exist_",
+        "_repr_png_",
+        "_repr_jpeg_",
+        "_repr_svg_",
+    ):
+        with pytest.raises(AttributeError):
+            getattr(stack, name)
+    assert not calls
+
+    bundle = stack._repr_mimebundle_()
+    assert set(bundle) == {"text/plain", "text/html"}
+    assert bundle["text/plain"].startswith("<xarray.DataTree")
+    assert "DataTree" in bundle["text/html"]
+    assert calls == [("scenes", "interferograms")]
+
+    calls.clear()
+    plain = stack._repr_mimebundle_(exclude={"text/html"})
+    assert set(plain) == {"text/plain"}
+    assert calls == [("scenes", "interferograms")]
+
+    calls.clear()
+    with xr.set_options(display_style="text"):
+        html = stack._repr_mimebundle_(include={"text/html"})["text/html"]
+    assert "&lt;xarray.DataTree" in html
+    assert calls == [("scenes", "interferograms")]
+
+
+def test_ifg_product_stamp_tracks_each_merged_branch_and_removal(
+    s1_stack: S1Stack,
+) -> None:
+    """The merged IFG stamp includes every supported branch without globbing."""
+    s1_stack.form_interferograms(phase_filter=None)
+    product_root = s1_stack.config.work_dir / "ifg" / "ml_1x1" / PAIR
+    branch_items = tuple(
+        product_root / branch / "item.json"
+        for branch in ("", "unwrap", "complex_ion", "unwrap_ion")
+    )
+    for path in branch_items:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if not path.is_file():
+            path.write_text("{}")
+
+    initial_paths = {
+        record[0] for record in s1_stack._product_node_stamp("interferograms")[-1]
+    }
+    assert set(branch_items) <= initial_paths
+
+    branch_items[-1].unlink()
+    refreshed_paths = {
+        record[0] for record in s1_stack._product_node_stamp("interferograms")[-1]
+    }
+    assert set(branch_items[:-1]) <= refreshed_paths
+    assert branch_items[-1] not in refreshed_paths
 
 
 def test_xarray_tree_operations_return_detached_snapshots(s1_stack: S1Stack) -> None:

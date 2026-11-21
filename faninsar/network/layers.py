@@ -2133,6 +2133,15 @@ class InterferogramLayers:
             if source == "complex_ion"
             else store.unwrap_product()
         )
+        return self._unwrap_layer_from_product(product, name, asset_kind)
+
+    def _unwrap_layer_from_product(
+        self,
+        product: Product,
+        name: str,
+        asset_kind: AssetKind | None,
+    ) -> ProductLayer:
+        """Build one ordinary unwrap layer from an already validated Product."""
         if name not in product.assets:
             message = (
                 f"unwrap product {product.path} has no {name!r} layer; "

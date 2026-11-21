@@ -1812,13 +1812,20 @@ def _ifg_source(
     origin: tuple[int, int],
     crs: str | None,
     transform: tuple[float, ...] | None,
+    unwrap_product: Product | None = None,
+    unwrap_admitted: bool = False,
 ) -> dict[str, _ObservationSource]:
     """Return variable sources for one committed interferogram product."""
     complex_layer = layers.complex
     support_layer = None
     if "valid_mask" in product.assets:
         support_layer = layers._layer("valid_mask", AssetKind.LABEL)
-    available = set(layers.layers)
+    if unwrap_admitted:
+        available = {"amplitude", "complex", "wrapped_phase"}
+        if "coherence" in product.assets:
+            available.add("coherence")
+    else:
+        available = set(layers.layers)
     common = {
         "product": product,
         "shape": shape,
@@ -1871,9 +1878,24 @@ def _ifg_source(
             support_base=complex_layer,
             **common,
         )
-    if "unwrapped_phase" in available:
+    if unwrap_admitted:
+        if unwrap_product is not None:
+            unwrap_layer = layers._unwrap_layer_from_product(
+                unwrap_product, "unwrapped_phase", AssetKind.UNWRAPPED_PHASE
+            )
+            label_layer = layers._unwrap_layer_from_product(
+                unwrap_product, "connected_components", AssetKind.LABEL
+            )
+        else:
+            unwrap_layer = None
+            label_layer = None
+    elif "unwrapped_phase" in available:
         unwrap_layer = layers.unwrapped_phase
         label_layer = layers.connected_components
+    else:
+        unwrap_layer = None
+        label_layer = None
+    if unwrap_layer is not None and label_layer is not None:
         unwrap_support = _product_support_layer(
             unwrap_layer._product,
             shape=shape,
@@ -2345,7 +2367,7 @@ def build_interferogram_collection(
     force_merged: bool = False,
 ) -> IndexedInterferogramCollection:
     """Build the public indexed Dataset over one Stack IFG provider."""
-    from faninsar.io.storage.ifg_store import IFG_KIND
+    from faninsar.io.storage.ifg_store import IFG_KIND, InterferogramArtifactStore
     from faninsar.io.storage.product import open_product
 
     if getattr(stack, "_inputs_state", None) is None:
@@ -2371,7 +2393,16 @@ def build_interferogram_collection(
             return _build_burst_interferogram_collection(stack, provider, burst_pairs)
         return _empty_collection(stack, provider, "interferogram", _PAIR_AXIS)
     planned = merged_pairs
-    stores = [provider._pair_store(pair) for pair in planned]
+    products = {
+        str(pair): open_product(provider._pair_dir(str(pair)), kind=IFG_KIND)
+        for pair in planned
+    }
+    stores = []
+    for pair in planned:
+        pair_id = str(pair)
+        store = InterferogramArtifactStore._from_product(products[pair_id])
+        provider._validate_pair_store(pair_id, store)
+        stores.append(store)
     first = stores[0]
     for store in stores:
         if (
@@ -2387,15 +2418,12 @@ def build_interferogram_collection(
                 "IFG products use different coordinate grids, affines, or looks"
             )
     labels = [f"{store.pair[0]}_{store.pair[1]}" for store in stores]
-    products = {
-        (label,): open_product(store.root, kind=IFG_KIND)
-        for label, store in zip(labels, stores, strict=True)
-    }
+    admissions = provider._admit_indexed_layers(stores, products)
     sources: dict[str, dict[ObservationKey, _ObservationSource | None]] = {}
     presence: dict[str, list[bool]] = {}
     for index, (label, store) in enumerate(zip(labels, stores, strict=True)):
-        layers = provider._load_layers(label)
-        product = products[(label,)]
+        layers = provider._load_layers(label, admission=admissions[label])
+        product = products[label]
         origin = (int(store.row_origin), int(store.col_origin))
         shape = (
             (int(store.grid_shape[0]), int(store.grid_shape[1]))
@@ -2409,19 +2437,15 @@ def build_interferogram_collection(
             origin=origin,
             crs=store.crs,
             transform=store.transform,
+            unwrap_product=admissions[label].unwrap,
+            unwrap_admitted=True,
         )
-        for name in set(pair_sources) | set(presence):
-            sources.setdefault(name, {})
-            presence.setdefault(name, [False] * len(labels))
         for name, source in pair_sources.items():
+            if name not in sources:
+                sources[name] = {(other_label,): None for other_label in labels}
+                presence[name] = [False] * len(labels)
             sources[name][(label,)] = source
             presence[name][index] = True
-    for mapping in sources.values():
-        for label in labels:
-            mapping.setdefault((label,), None)
-    for _name in presence:
-        for mapping in sources.values():
-            mapping.setdefault((label,), None)
     specs = _ifg_specs(presence)
     frame = _SpatialFrame(
         shape=tuple(first.shape),
@@ -2450,7 +2474,7 @@ def build_interferogram_collection(
         frame,
     )
     provenance_records = {
-        (label,): {"source_write_id": products[(label,)].write_id} for label in labels
+        (label,): {"source_write_id": products[label].write_id} for label in labels
     }
     collection = IndexedInterferogramCollection.__new__(IndexedInterferogramCollection)
     IndexedCollection.__init__(
@@ -3307,8 +3331,12 @@ def _array_support(
     }
     adapter = _VariableArray(holder, "valid_mask")
     template = owner._dataset[name]
+    # Avoid hashing the adapter and its potentially large source collection.
     raw = da.from_array(
-        adapter, chunks=getattr(template.data, "chunks", "auto"), fancy=False
+        adapter,
+        chunks=getattr(template.data, "chunks", "auto"),
+        fancy=False,
+        name=False,
     )
     support = xr.DataArray(raw, dims=template.dims, coords=template.coords)
     positions: dict[str, Any] = {}
@@ -4083,6 +4111,38 @@ class _ProductDataset(xr.Dataset):
     """Native Dataset with typed variables and optional selection evidence."""
 
     __slots__ = ("_faninsar_source", "_faninsar_supports")
+
+    def _display_dataset(self) -> xr.Dataset:
+        """Return a base Dataset projection for metadata-only rendering."""
+        return xr.Dataset._construct_direct(
+            self._variables,
+            self._coord_names,
+            self._dims,
+            self._attrs,
+            self._indexes,
+            self._encoding,
+        )
+
+    def __repr__(self) -> str:
+        """Return the native xarray text display without support construction."""
+        rendered = repr(self._display_dataset())
+        label = f"<xarray.{type(self).__name__}>"
+        return rendered.replace("<xarray.Dataset>", label, 1)
+
+    def _repr_html_(self) -> str:
+        """Return native xarray HTML without constructing variable supports."""
+        if xr.get_options()["display_style"] == "text":
+            return f"<pre>{escape(repr(self))}</pre>"
+        rendered = self._display_dataset()._repr_html_()
+        name = type(self).__name__
+        rendered = rendered.replace(
+            "&lt;xarray.Dataset&gt;", f"&lt;xarray.{name}&gt;", 1
+        )
+        return rendered.replace(
+            "<div class='xr-obj-type'>xarray.Dataset</div>",
+            f"<div class='xr-obj-type'>xarray.{name}</div>",
+            1,
+        )
 
     def __getattribute__(self, name: str) -> Any:
         if name in {"merge_bursts", "geocode"} and not _has_scientific_capability(

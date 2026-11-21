@@ -399,6 +399,7 @@ def test_display_is_native_xarray(
     from html import escape
 
     from faninsar.network.layers import ProductLayer
+    from faninsar.network.readers import _indexed
 
     view = _stack_with_bursts(tmp_path).scenes
 
@@ -407,6 +408,7 @@ def test_display_is_native_xarray(
         raise AssertionError(message)
 
     monkeypatch.setattr(ProductLayer, "read", _forbidden)
+    monkeypatch.setattr(_indexed, "_array_support", _forbidden)
     text = repr(view)
     assert "xarray.SceneDataset" in text
     assert "Data variables:" in text

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shutil
 from html import escape
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -11,13 +12,16 @@ import pytest
 import xarray as xr
 
 from faninsar import Pairs
-from faninsar.io.storage.ifg_store import write_ifg_artifact
+from faninsar.io.storage.ifg_store import (
+    InterferogramArtifactStore,
+    write_ifg_artifact,
+    write_unwrapped_artifact,
+)
 from faninsar.io.storage.scene_store import write_scene
 from tests.support.local_stack import LocalStack
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
-    from pathlib import Path
 
 DATES = ("20240101", "20240113", "20240125", "20240206", "20240218")
 PAIR_NAMES = tuple(
@@ -94,6 +98,22 @@ def _stack_with_committed_ifgs(tmp_path: Path) -> _S1LocalStack:
     return stack
 
 
+def _write_unwrap(stack: _S1LocalStack, pair_id: str) -> Path:
+    """Commit one ordinary unwrap sibling and return its product root."""
+    store = InterferogramArtifactStore.open(
+        stack.config.work_dir / "ifg" / "ml_1x1" / pair_id
+    )
+    product = write_unwrapped_artifact(
+        store.root,
+        unwrapped_phase=np.full(SHAPE, 0.2, dtype=np.float32),
+        connected_components=np.ones(SHAPE, dtype=np.int32),
+        method="SpatialIRLS",
+        method_parameters={},
+        ifg_manifest_digest=store.write_id,
+    )
+    return product.path
+
+
 def test_public_ifg_metadata_parses_planned_network_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -145,6 +165,110 @@ def test_public_ifg_metadata_parses_planned_network_once(
     assert provider._pair_store(PAIR_NAMES[0]).pair == tuple(PAIR_NAMES[0].split("_"))
 
 
+def test_public_ifg_metadata_deduplicates_endpoint_scene_admission(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One indexed admission validates each endpoint scene only once."""
+    from faninsar.io.storage import product as product_module
+
+    stack = _stack_with_committed_ifgs(tmp_path)
+    calls: list[Path] = []
+    original = product_module._read_product_item
+
+    def _counting(path: str | Path, *args: Any, **kwargs: Any) -> Any:
+        calls.append(Path(path))
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(product_module, "_read_product_item", _counting)
+    view = stack.interferograms
+    assert view.sizes["pairs"] == len(PAIR_NAMES)
+
+    scene_roots = [stack.config.work_dir / "coreg" / date_id for date_id in DATES]
+    # The direct Product read and CoregisteredSceneStore schema validation
+    # each parse an Item once.  No scene is reopened for every IFG endpoint.
+    assert all(calls.count(root) == 2 for root in scene_roots)
+    ifg_roots = [stack.config.work_dir / "ifg" / "ml_1x1" / pair for pair in PAIR_NAMES]
+    assert all(calls.count(root) == 1 for root in ifg_roots)
+
+
+def test_public_ifg_metadata_rechecks_replaced_reference_on_next_admission(
+    tmp_path: Path,
+) -> None:
+    """A subsequent admission must reject IFGs bound to an old Reference."""
+    from faninsar.processing.errors import InvalidProcessingStateError
+
+    stack = _stack_with_committed_ifgs(tmp_path)
+    assert stack.interferograms.sizes["pairs"] == len(PAIR_NAMES)
+    write_scene(
+        stack.config.work_dir / "coreg" / DATES[0],
+        date_id=DATES[0],
+        reference_id=DATES[0],
+        domain="radar",
+        grid_shape=SHAPE,
+        units=[
+            {
+                "tag": "f0_IW1_b0",
+                "payload": np.full(SHAPE, 2 + 0j, dtype=np.complex64),
+                "row_origin": 0,
+                "col_origin": 0,
+            }
+        ],
+        overwrite=True,
+    )
+    with pytest.raises(InvalidProcessingStateError, match="replaced Reference"):
+        _ = stack.interferograms
+
+
+def test_public_ifg_metadata_admits_ordinary_unwrap_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One admitted unwrap Product builds both ordinary unwrap variables."""
+    from faninsar.io.storage import product as product_module
+
+    stack = _stack_with_committed_ifgs(tmp_path)
+    unwrap_root = _write_unwrap(stack, PAIR_NAMES[0])
+    calls: list[Path] = []
+    original = product_module._read_product_item
+
+    def _counting(path: str | Path, *args: Any, **kwargs: Any) -> Any:
+        calls.append(Path(path))
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(product_module, "_read_product_item", _counting)
+    view = stack.interferograms
+    assert calls.count(unwrap_root) == 1
+    np.testing.assert_allclose(
+        view["unwrapped_phase"].sel(pairs=PAIR_NAMES[0]).compute(), 0.2
+    )
+    assert bool(
+        (view["connected_components"].sel(pairs=PAIR_NAMES[0]).compute() == 1).all()
+    )
+
+
+def test_public_ifg_metadata_excludes_stale_ordinary_unwrap(tmp_path: Path) -> None:
+    """An unwrap bound to a replaced IFG is absent from the next admission."""
+    stack = _stack_with_committed_ifgs(tmp_path)
+    _write_unwrap(stack, PAIR_NAMES[0])
+    root = stack.config.work_dir / "ifg" / "ml_1x1" / PAIR_NAMES[0]
+    store = InterferogramArtifactStore.open(root)
+    write_ifg_artifact(
+        root,
+        pair=store.pair,
+        looks=store.looks,
+        grid_identity=store.grid_identity,
+        filter_name=store.filter_name,
+        filter_parameters=store.filter_parameters,
+        source_manifest_digests=store.source_manifest_digests,
+        complex_ifg=np.full(SHAPE, np.exp(0.3j), dtype=np.complex64),
+        coherence=np.full(SHAPE, 0.5, dtype=np.float32),
+        valid_mask=np.ones(SHAPE, dtype=bool),
+        replace_existing=True,
+    )
+    view = stack.interferograms
+    assert "unwrapped_phase" not in view
+    assert "connected_components" not in view
+
+
 def test_indexed_repr_html_honors_xarray_text_display_style(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -170,3 +294,28 @@ def test_indexed_repr_html_honors_xarray_text_display_style(
     assert "<div class='xr-obj-type'>" in html
     assert "Attributes" in html
     assert "Indexes" in html
+
+
+def test_ifg_display_and_support_do_not_tokenize_reader(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Display and support access avoid serializing the source collection."""
+    import dask.array.core as dask_core
+
+    from faninsar.network.readers._indexed import _VariableArray
+
+    view = _stack_with_committed_ifgs(tmp_path).interferograms
+    original_tokenize = dask_core.tokenize
+
+    def _guard_tokenize(*args: Any, **kwargs: Any) -> str:
+        if any(isinstance(arg, _VariableArray) for arg in args):
+            message = "support reader must not be tokenized"
+            raise AssertionError(message)
+        return original_tokenize(*args, **kwargs)
+
+    monkeypatch.setattr(dask_core, "tokenize", _guard_tokenize)
+    assert "InterferogramDataset" in repr(view)
+    assert "InterferogramDataset" in view._repr_html_()
+    support = view["complex"].valid_mask.compute()
+    assert support.shape == (len(PAIR_NAMES), *SHAPE)
+    assert bool(support.all())

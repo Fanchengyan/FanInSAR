@@ -24,7 +24,7 @@ from datetime import UTC, datetime
 from functools import wraps
 from itertools import chain
 from pathlib import Path
-from threading import RLock
+from threading import RLock, local
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -152,6 +152,7 @@ if TYPE_CHECKING:
 
 logger = setup_logger(__name__)
 _product_node_lock = RLock()
+_displaying_stack = local()
 
 GEOCODED_KIND = "geocoded"
 
@@ -1164,6 +1165,8 @@ class Stack(xr.DataTree, NetworkContract, ABC):
     @property
     def children(self) -> Mapping[str, xr.DataTree]:
         """Return this tree's child nodes at the current product generation."""
+        if getattr(_displaying_stack, "value", None) is self:
+            return super().children
         return self._refresh_product_nodes(
             "scenes", "interferograms", allow_unavailable=True
         )
@@ -1189,6 +1192,66 @@ class Stack(xr.DataTree, NetworkContract, ABC):
             finally:
                 self._refreshing_product_nodes = was_refreshing
 
+    def __getattr__(self, name: str) -> Any:
+        """Avoid refreshing live products for absent rich-display probes."""
+        if name.startswith(("_ipython_", "_repr_")):
+            message = f"{type(self).__name__!r} object has no attribute {name!r}"
+            raise AttributeError(message)
+        return super().__getattr__(name)
+
+    @contextmanager
+    def _display_current_products(self) -> Iterator[None]:
+        """Refresh once and keep one coherent product view while rendering."""
+        if getattr(_displaying_stack, "value", None) is self:
+            yield
+            return
+        with _product_node_lock:
+            previous = getattr(_displaying_stack, "value", None)
+            _displaying_stack.value = self
+            try:
+                self._refresh_product_nodes(
+                    "scenes", "interferograms", allow_unavailable=True
+                )
+                yield
+            finally:
+                _displaying_stack.value = previous
+
+    def __repr__(self) -> str:
+        """Return the current text representation."""
+        with self._display_current_products():
+            return super().__repr__()
+
+    def __str__(self) -> str:
+        """Return the current text representation."""
+        return repr(self)
+
+    def _repr_html_(self) -> str:
+        """Return the current HTML representation."""
+        with self._display_current_products():
+            return super()._repr_html_()
+
+    def _repr_mimebundle_(
+        self,
+        include: Iterable[str] | None = None,
+        exclude: Iterable[str] | None = None,
+    ) -> dict[str, str]:
+        """Return supported display representations from one current view."""
+        supported = ("text/plain", "text/html")
+        requested = set(supported if include is None else include).intersection(
+            supported
+        )
+        if exclude is not None:
+            requested.difference_update(exclude)
+        if not requested:
+            return {}
+        with self._display_current_products():
+            bundle = {}
+            if "text/plain" in requested:
+                bundle["text/plain"] = repr(self)
+            if "text/html" in requested:
+                bundle["text/html"] = self._repr_html_()
+            return bundle
+
     def __iter__(self) -> Iterator[str]:
         """Iterate over the variables and child names at the root."""
         return chain(self.data_vars, self.children)
@@ -1209,10 +1272,6 @@ class Stack(xr.DataTree, NetworkContract, ABC):
             looks = coerce_looks(self.config.multilook)
             view = f"ml_{looks.range}x{looks.azimuth}"
             patterns.append(f"ifg/bursts/{view}/*/*/item.json")
-            patterns.extend(
-                f"ifg/{view}/*/{suffix}item.json"
-                for suffix in ("", "unwrap/", "complex_ion/", "unwrap_ion/")
-            )
             topology += (view, tuple(inputs.pairs.to_names()))
         records = []
         for pattern in patterns:
@@ -1224,6 +1283,30 @@ class Stack(xr.DataTree, NetworkContract, ABC):
                     # traversal and stat. The second stamp checks admission.
                     continue
                 records.append((path, stat.st_ino, stat.st_mtime_ns, stat.st_size))
+        if name == "interferograms" and inputs is not None:
+            merged_root = root / "ifg" / view
+            merged_records = []
+            try:
+                with os.scandir(merged_root) as entries:
+                    for entry in entries:
+                        try:
+                            is_directory = entry.is_dir()
+                        except FileNotFoundError:
+                            continue
+                        if not is_directory:
+                            continue
+                        for branch in ("", "unwrap", "complex_ion", "unwrap_ion"):
+                            path = Path(entry.path, branch, "item.json")
+                            try:
+                                stat = path.stat()
+                            except (FileNotFoundError, NotADirectoryError):
+                                continue
+                            merged_records.append(
+                                (path, stat.st_ino, stat.st_mtime_ns, stat.st_size)
+                            )
+            except (FileNotFoundError, NotADirectoryError):
+                pass
+            records.extend(sorted(merged_records))
         return (*topology, tuple(records))
 
     def _refresh_product_nodes(
