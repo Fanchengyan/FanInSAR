@@ -510,8 +510,10 @@ def test_raw_scene_metadata_display_does_not_read_or_materialize(
     html = view._repr_html_()
     assert "Raster layers" in html
     assert "Indexes" in html
-    assert "xr-var-dtype'>full" in html
-    assert "xr-var-dims'>(y:" in html
+    assert "xr-var-dtype'>bbox" in html
+    height, width = view._layer_shape("slc")
+    assert f"xr-var-dims'>(y: {height}, x: {width})" in html
+    assert "<span>slc</span>" in html
     assert view.store.date_id in html
     with xr.set_options(display_style="text"):
         assert view._repr_html_() == f"<pre>{escape(text)}</pre>"

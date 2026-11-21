@@ -10,7 +10,7 @@ from collections import OrderedDict
 from functools import lru_cache, partial
 from html import escape
 from importlib.resources import files
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import xarray as xr
 
@@ -26,10 +26,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Hashable, Mapping, Sequence
 
     import numpy as np
-    from xarray import DataArray, Dataset, Variable
-    from xarray.core.coordinates import DatasetCoordinates
-    from xarray.core.datatree import DataTree
-    from xarray.core.indexes import Index, Indexes
+    from xarray import Coordinates, DataArray, Dataset, DataTree, Index, Variable
 
     from faninsar import Pairs
     from faninsar.plotting.render._metadata import (
@@ -163,7 +160,7 @@ def summarize_variable(
     )
 
 
-def summarize_coords(variables: DatasetCoordinates) -> str:
+def summarize_coords(variables: Coordinates) -> str:
     """Return a summary of the coordinates as HTML."""
     li_items = []
     for k, v in variables.items():
@@ -263,7 +260,7 @@ def summarize_index(coord_names: Hashable, index: Index) -> str:
     )
 
 
-def summarize_indexes(indexes: Indexes) -> str:
+def summarize_indexes(indexes: Any) -> str:
     """Return a summary of the indexes as HTML."""
     indexes_li = "".join(
         f"<li class='xr-var-item'>{summarize_index(v, i)}</li>"
@@ -272,7 +269,7 @@ def summarize_indexes(indexes: Indexes) -> str:
     return f"<ul class='xr-var-list'>{indexes_li}</ul>"
 
 
-def summarize_indexes_faninsar(indexes: Indexes) -> str:
+def summarize_indexes_faninsar(indexes: Any) -> str:
     """Return a summary of the indexes as HTML for FanInSAR objects."""
     from faninsar.plotting.render import HtmlIndexes
 
@@ -463,7 +460,7 @@ property_section = partial(
 )
 
 
-def _get_indexes_dict(indexes: Indexes) -> dict[tuple[str], int]:
+def _get_indexes_dict(indexes: Any) -> dict[tuple[str], int]:
     """Return a dictionary of indexes with their variables."""
     return {
         tuple(index_vars.keys()): idx for idx, index_vars in indexes.group_by_index()
@@ -586,56 +583,6 @@ def pairs_repr(pairs: Pairs) -> str:
     return _obj_repr(pairs, header_components, sections, fallback=fallback)
 
 
-def summarize_datatree_children(children: Mapping[str, DataTree]) -> str:
-    """Render DataTree children as nested HTML sections."""
-    n_children = len(children) - 1
-
-    # Get result from datatree_node_repr and wrap it
-    def lines_callback(n, c, end):  # noqa: ANN001, ANN202
-        return _wrap_datatree_repr(datatree_node_repr(n, c), end=end)
-
-    children_html = "".join(
-        (
-            lines_callback(n, c, end=False)  # Long lines
-            if i < n_children
-            else lines_callback(n, c, end=True)
-        )  # Short lines
-        for i, (n, c) in enumerate(children.items())
-    )
-    style_str = (
-        "<div style='display: inline-grid; "
-        "grid-template-columns: 100%; "
-        "grid-column: 1 / -1'>"
-    )
-    return f"{style_str}{children_html}</div>"
-
-
-children_section = partial(
-    _mapping_section,
-    name="Groups",
-    details_func=summarize_datatree_children,
-    max_items_collapse=1,
-    expand_option_name="display_expand_groups",
-)
-
-
-def datatree_node_repr(group_title: str, dt: DataTree) -> str:
-    """Render one DataTree node as HTML."""
-    header_components = [f"<div class='xr-obj-type'>{escape(group_title)}</div>"]
-
-    ds = dt._to_dataset_view(rebuild_dims=False)
-
-    sections = [
-        children_section(dt.children),
-        dim_section(ds),
-        coord_section(ds.coords),
-        datavar_section(ds.data_vars),
-        attr_section(ds.attrs),
-    ]
-
-    return _obj_repr(ds, header_components, sections)
-
-
 def _wrap_datatree_repr(r: str, end: bool = False) -> str:
     """Wrap HTML representation with a tee to the left of it.
 
@@ -708,11 +655,7 @@ def _wrap_datatree_repr(r: str, end: bool = False) -> str:
 
 def datatree_repr(dt: DataTree) -> str:
     """Render a DataTree as HTML."""
-    if isinstance(dt, xr.DataTree):
-        return _native_xarray_repr(dt, xr.DataTree)
-
-    obj_type = owner_title(dt)
-    return datatree_node_repr(obj_type, dt)
+    return _native_xarray_repr(dt, xr.DataTree)
 
 
 def _native_xarray_repr(obj: object, xarray_type: type) -> str:
@@ -792,7 +735,7 @@ def _model_attrs(attrs: tuple[tuple[str, str], ...]) -> str:
     return (
         "<dl class='xr-attrs'>"
         + "".join(
-            f"<dt><span>{escape(key)}</span></dt><dd>{escape(value)}</dd>"
+            f"<dt><span>{escape(key)} :</span></dt><dd>{escape(value)}</dd>"
             for key, value in attrs
         )
         + "</dl>"

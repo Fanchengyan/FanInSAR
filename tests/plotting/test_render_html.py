@@ -45,6 +45,7 @@ def test_sections_escaping_and_independent_controls() -> None:
     assert "<img src=x>" not in html
     assert "&lt;script&gt;" in html
     assert "&lt;bad&gt;" in html
+    assert "<span>title :</span>" in html
     assert all(
         section in html
         for section in ("Dimensions", "Coordinates", "Data variables", "Attributes")
@@ -150,18 +151,32 @@ def test_auto_thresholds_explicit_groups_and_empty_tree() -> None:
         {f"v{i}": ("x", [i]) for i in range(16)}, attrs={f"a{i}": i for i in range(11)}
     )
     model = project_display(ds, title="faninsar.Test")
-    native = _semantic(ds._repr_html_())
     actual = _semantic(render_html(model))
-    assert actual.entries == native.entries
-    assert actual.controls == native.controls
+    # Frozen semantic baseline from xarray 2025.12.0, independent of the
+    # installed xarray version and unstable element identifiers.
+    assert actual.entries == [
+        ("xr-section-summary", "Dimensions:"),
+        ("xr-section-summary", "Data variables: (16)"),
+        *(("xr-var-name", f"v{i}") for i in range(16)),
+        ("xr-section-summary", "Attributes: (11)"),
+    ]
+    assert actual.controls == [
+        ("xr-section-summary-in", False, True),
+        ("xr-section-summary-in", False, False),
+        *[("xr-var-attrs-in", False, True), ("xr-var-data-in", False, False)] * 16,
+        ("xr-section-summary-in", False, False),
+    ]
     tree = xr.DataTree.from_dict(
         {"/": xr.Dataset(), "/a": xr.Dataset(), "/b": xr.Dataset()}
     )
     with xr.set_options(display_expand_groups=False):
         actual = _semantic(render_html(project_display(tree, title="faninsar.Tree")))
-        native = _semantic(tree._repr_html_())
-    assert actual.entries == native.entries
-    assert actual.controls == native.controls
+    assert actual.entries == [
+        ("xr-section-summary", "Groups: (2)"),
+        ("xr-group-name", "/a"),
+        ("xr-group-name", "/b"),
+    ]
+    assert actual.controls == [("xr-section-summary-in", False, False)]
     assert "grid-template-columns: 100%; grid-column: 1 / -1" in render_html(
         project_display(tree, title="faninsar.Tree")
     )

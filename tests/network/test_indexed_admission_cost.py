@@ -290,7 +290,10 @@ def test_indexed_repr_html_honors_xarray_text_display_style(
 
     with xr.set_options(display_default_indexes=True):
         html = view._repr_html_()
-    assert html.startswith("<div>")
+    assert html.startswith("<div class='faninsar-display'>")
+    assert "Dimensions" in html
+    assert "Coordinates" in html
+    assert "Data variables" in html
     assert "<div class='xr-obj-type'>" in html
     assert "Attributes" in html
     assert "Indexes" in html

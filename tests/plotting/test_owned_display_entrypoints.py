@@ -10,6 +10,8 @@ from faninsar.network import InSARDataArray
 from faninsar.timeseries import TimeSeriesDataset
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     import pytest
 
 
@@ -49,3 +51,51 @@ def test_mimebundle_projects_once(monkeypatch: pytest.MonkeyPatch) -> None:
     assert calls == [1]
     assert "faninsar.TimeSeriesDataset" in bundle["text/plain"]
     assert "faninsar.TimeSeriesDataset" in bundle["text/html"]
+
+
+def test_real_owned_displays_do_not_use_native_renderers_or_compute(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Display public lazy products without native formatting or sample reads."""
+    import dask.array as da
+    import numpy as np
+    import xarray.core.formatting as native_text
+    import xarray.core.formatting_html as native_html
+    from dask import delayed
+    from dask.callbacks import Callback
+
+    from faninsar.network.layers import ProductLayer
+    from faninsar.network.readers import _indexed
+    from tests.network.test_indexed_collections import _stack_with_bursts
+
+    view = _stack_with_bursts(tmp_path).scenes
+    lazy = TimeSeriesDataset(
+        {
+            "value": (
+                "x",
+                da.from_delayed(
+                    delayed(lambda: np.array([1]))(), shape=(1,), dtype=int
+                ),
+            )
+        }
+    )
+
+    def forbidden(*_args: Any, **_kwargs: Any) -> Any:
+        message = "display invoked a native renderer or read lazy data"
+        raise AssertionError(message)
+
+    for module, names in (
+        (native_text, ("array_repr", "dataset_repr", "datatree_repr")),
+        (
+            native_html,
+            ("array_repr", "dataset_repr", "datatree_repr", "_load_static_files"),
+        ),
+    ):
+        for name in names:
+            monkeypatch.setattr(module, name, forbidden)
+    monkeypatch.setattr(ProductLayer, "read", forbidden)
+    monkeypatch.setattr(_indexed, "_array_support", forbidden)
+    with Callback(pretask=forbidden):
+        for obj in (view, lazy):
+            assert "faninsar." in repr(obj)
+            assert "faninsar." in obj._repr_html_()

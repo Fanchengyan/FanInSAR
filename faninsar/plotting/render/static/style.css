@@ -1,4 +1,4 @@
-/* Adapted from xarray 2025.12.0, BSD-3-Clause; see LICENSE-xarray.txt. */
+/* Adapted from xarray 2025.12.0, Apache-2.0; see LICENSE-xarray.txt. */
 .faninsar-display { --xr-font-color0: var(--jp-content-font-color0, #111); --xr-font-color2: var(--jp-content-font-color2, #666); --xr-font-color3: var(--jp-content-font-color3, #999); --xr-border-color: var(--jp-border-color2, #ccc); --xr-disabled-color: var(--jp-layout-color3, #999); --xr-background-color: var(--jp-layout-color0, white); --xr-background-color-row-even: var(--jp-layout-color1, #f7f7f7); --xr-background-color-row-odd: var(--jp-layout-color2, #eee); }
 .faninsar-display .xr-wrap {
   display: block !important;
