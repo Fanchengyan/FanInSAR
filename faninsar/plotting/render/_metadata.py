@@ -19,12 +19,14 @@ class DisplaySettings:
     max_rows: int = 12
     max_attrs: int = 12
     max_preview: int = 12
+    max_details: int = 200
     max_string: int = 160
     expand_coords: bool = True
     expand_data_vars: bool = True
     expand_indexes: bool = False
     expand_attrs: bool = True
     expand_data: bool = True
+    expand_groups: bool | None = None
     default_indexes: bool = False
     max_children: int = 6
 
@@ -41,11 +43,19 @@ def display_settings() -> DisplaySettings:
         width=max(20, min(500, int(options.get("display_width", 80)))),
         max_rows=max(1, min(100, int(options.get("display_max_rows", 12)))),
         max_children=max(1, min(100, int(options.get("display_max_children", 6)))),
+        max_details=max(
+            1, min(1000, int(options.get("display_values_threshold", 200)))
+        ),
         expand_coords=enabled("display_expand_coords", True),
         expand_data_vars=enabled("display_expand_data_vars", True),
         expand_indexes=enabled("display_expand_indexes", False),
         expand_attrs=enabled("display_expand_attrs", True),
         expand_data=enabled("display_expand_data", True),
+        expand_groups=(
+            options.get("display_expand_groups")
+            if isinstance(options.get("display_expand_groups"), bool)
+            else None
+        ),
         default_indexes=bool(options.get("display_default_indexes", False)),
     )
 
@@ -105,7 +115,9 @@ class DisplayModel:
 
 def _scalar(value: object, limit: int) -> str:
     """Format known scalar types without invoking arbitrary object reprs."""
-    if (
+    if type(value) is np.datetime64:
+        result = np.datetime_as_string(value, unit="auto")
+    elif (
         value is None
         or type(value) in (str, int, float, bool, complex, bytes)
         or (isinstance(value, np.generic) and value.dtype.kind != "O")
@@ -140,21 +152,30 @@ def _attributes(
     return tuple(result)
 
 
+def _safe_array(array: object) -> bool:
+    """Prove that every array view leads to ordinary owned NumPy memory."""
+    seen: set[int] = set()
+    while type(array) is np.ndarray:
+        if id(array) in seen:
+            return False
+        seen.add(id(array))
+        if array.base is None:
+            return bool(array.flags.owndata)
+        array = array.base
+    return False
+
+
 def _preview(variable: xr.Variable, settings: DisplaySettings) -> tuple[str, str]:
     """Inspect public backing storage; only exact ndarrays can be sampled safely."""
     storage = xr.NamedArray.data.__get__(variable)
     placeholder = f"[{variable.size} values with dtype={variable.dtype}]"
-    if type(storage) is not np.ndarray:
+    if not _safe_array(storage):
         if type(storage).__module__.startswith("dask.array"):
             import dask.array as da
 
             if type(storage) is da.Array:
                 chunks = tuple(max(axis, default=0) for axis in storage.chunks)
-                summary = (
-                    f"dask.array<shape={storage.shape}, "
-                    f"chunksize={chunks}, dtype={storage.dtype}>"
-                )
-                return summary, summary
+                return f"dask.array<chunksize={chunks}, meta=np.ndarray>", repr(storage)
         return placeholder, placeholder
     count = min(storage.size, settings.max_preview)
     values = [
@@ -166,13 +187,15 @@ def _preview(variable: xr.Variable, settings: DisplaySettings) -> tuple[str, str
     if storage.size > count:
         values.append("...")
     inline = " ".join(values)
-    if storage.dtype.kind not in "OUS" and storage.size <= settings.max_preview:
+    if storage.dtype.kind not in "OUS" and (
+        storage.ndim <= 3 or storage.size <= settings.max_details
+    ):
         details = (
             "array("
             + np.array2string(
                 storage,
-                threshold=settings.max_preview,
-                edgeitems=max(1, settings.max_preview // 2),
+                threshold=settings.max_details,
+                edgeitems=1,
                 max_line_width=settings.width,
                 separator=", ",
             ).replace("\n", "\n      ")
@@ -193,16 +216,65 @@ def _variable(
     index: object = None,
 ) -> DisplayVariable:
     preview, details = _preview(variable, settings)
-    if type(index) is xr.indexes.PandasIndex and variable.ndim == 1:
+    if type(index) in (xr.indexes.PandasIndex, xr.indexes.PandasMultiIndex):
         values = index.to_pandas_index()
-        items = [
-            _scalar(values[i], settings.max_string)
-            for i in range(min(len(values), settings.max_preview))
-        ]
-        if len(values) > settings.max_preview:
-            items.append("...")
-        preview = " ".join(items)
-        details = "[" + ", ".join(items) + "]"
+        if type(values) is pd.MultiIndex:
+            if name == variable.dims[0]:
+                preview = "MultiIndex"
+                details = preview
+            elif name in values.names:
+                level = values.names.index(name)
+                indices = values.codes[level]
+                index_level = values.levels[level]
+                source = (
+                    index_level.values
+                    if type(index_level)
+                    in (pd.Index, pd.DatetimeIndex, pd.TimedeltaIndex)
+                    else None
+                )
+                if type(index_level) is pd.RangeIndex:
+                    source = index_level
+                if (
+                    not _safe_array(source) and type(source) is not pd.RangeIndex
+                ) or not _safe_array(indices):
+                    return DisplayVariable(
+                        str(name),
+                        tuple(map(str, variable.dims)),
+                        tuple(variable.shape),
+                        str(variable.dtype),
+                        int(variable.nbytes),
+                        preview,
+                        details,
+                        _attributes(variable.attrs, settings),
+                        is_index,
+                        inherited,
+                    )
+                items = [
+                    _scalar(source[indices[i]], settings.max_string)
+                    for i in range(min(len(indices), settings.max_preview))
+                ]
+                preview = " ".join(items)
+                details = preview
+        elif type(values) is pd.RangeIndex:
+            count = min(len(values), settings.max_preview)
+            items = [str(values.start + i * values.step) for i in range(count)]
+            if len(values) > count:
+                items.append("...")
+            preview = " ".join(items)
+            details = "[" + ", ".join(items) + "]"
+        elif type(values) in (pd.Index, pd.DatetimeIndex, pd.TimedeltaIndex):
+            source = values.values
+            if _safe_array(source):
+                items = [
+                    _scalar(source[i], settings.max_string)
+                    for i in range(min(len(source), settings.max_preview))
+                ]
+                if source.dtype.kind in "OUS":
+                    items = [repr(item) for item in items]
+                if len(source) > settings.max_preview:
+                    items.append("...")
+                preview = " ".join(items)
+                details = "[" + ", ".join(items) + "]"
     return DisplayVariable(
         str(name),
         tuple(map(str, variable.dims)),

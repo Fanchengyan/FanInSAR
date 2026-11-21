@@ -97,3 +97,78 @@ def test_dask_preview_does_not_compute() -> None:
     model = project_display(view, title="faninsar.Array")
     assert model.variable is not None
     assert "chunksize=(3,)" in model.variable.preview
+
+
+def test_memmap_views_are_not_read(tmp_path) -> None:
+    mapped = np.memmap(tmp_path / "mapped.bin", dtype="i4", mode="w+", shape=(3,))
+    mapped[:] = [1234, 2345, 3456]
+    view = np.asarray(mapped)
+    assert type(view) is np.ndarray
+    model = project_display(xr.Dataset({"v": ("x", view)}), title="faninsar.Dataset")
+    assert "1234" not in render_text(model)
+    assert "[3 values with dtype=int32]" in model.node.data_vars[0].preview
+
+
+def test_collapsed_sections_and_tree_inherited_dimensions() -> None:
+    ds = xr.Dataset({"a": ("x", [1]), "b": ("x", [2])}, coords={"x": [1]})
+    with xr.set_options(display_expand_coords=False, display_max_rows=1):
+        actual = render_text(project_display(ds, title="faninsar.Dataset"))
+        assert actual == repr(ds).replace("xarray.Dataset", "faninsar.Dataset", 1)
+    tree = xr.DataTree.from_dict(
+        {
+            "/": xr.Dataset(coords={"x": [1, 2]}),
+            "/child": xr.Dataset({"y": ("x", [3, 4])}),
+        }
+    )
+    child = render_text(project_display(tree, title="faninsar.Tree")).split(
+        "Group: /child"
+    )[1]
+    assert "Dimensions without coordinates" not in child
+
+
+def test_eager_large_matrix_keeps_native_shape() -> None:
+    view = xr.DataArray(np.arange(25).reshape(5, 5), dims=("y", "x"))
+    actual = render_text(project_display(view, title="faninsar.DataArray"))
+    assert actual == repr(view).replace("xarray.DataArray", "faninsar.DataArray", 1)
+
+
+def test_numeric_multiindex_matches_native() -> None:
+    import pandas as pd
+
+    index = pd.MultiIndex.from_product([[1, 2], [3, 4]], names=["a", "b"])
+    view = xr.Dataset(
+        {"v": ("z", np.arange(4))},
+        coords=xr.Coordinates.from_pandas_multiindex(index, "z"),
+    )
+    assert render_text(project_display(view, title="faninsar.Dataset")) == repr(
+        view
+    ).replace("xarray.Dataset", "faninsar.Dataset", 1)
+
+
+def test_memoryview_buffer_is_not_sampled() -> None:
+    raw = bytearray(np.array([1234, 2345], dtype=np.int32).tobytes())
+    view = np.frombuffer(memoryview(raw), dtype=np.int32)
+    model = project_display(xr.Dataset({"v": ("x", view)}), title="faninsar.Dataset")
+    assert "1234" not in render_text(model)
+    assert model.node.data_vars[0].preview == "[2 values with dtype=int32]"
+
+
+def test_range_index_preview_is_bounded() -> None:
+    import pandas as pd
+
+    from faninsar.plotting.render._metadata import _variable
+
+    index = xr.indexes.PandasIndex(pd.RangeIndex(0, 10**12), "x")
+    variable = xr.Variable("x", np.arange(2))
+    result = _variable("x", variable, DisplaySettings(max_preview=2), index=index)
+    assert result.preview == "0 1 ..."
+
+
+def test_numpy_backed_string_and_date_values() -> None:
+    strings = xr.Dataset({"value": ("x", np.array(["one", "two"]))})
+    assert "'one' 'two'" in render_text(project_display(strings, title="Dataset"))
+    dates = xr.Dataset(
+        coords={"date": np.array(["2020-01-01", "2020-01-02"], dtype="datetime64[ns]")}
+    )
+    rendered = render_text(project_display(dates, title="Dataset"))
+    assert "2020-01-01" in rendered and "2020-01-02" in rendered

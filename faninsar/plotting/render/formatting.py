@@ -1,14 +1,20 @@
-"""FanInSAR-owned text formatting for scientific displays."""
+"""FanInSAR-owned text formatting for scientific displays.
+
+Layout based on xarray (Copyright 2014-2024 xarray Developers), Apache-2.0:
+https://www.apache.org/licenses/LICENSE-2.0
+"""
 
 from __future__ import annotations
 
-import numpy as np
+import xarray as xr
 
 from ._metadata import (
     DisplayModel,
     DisplayNode,
     DisplaySettings,
     DisplayVariable,
+    _preview,
+    _safe_array,
     display_settings,
 )
 
@@ -24,15 +30,34 @@ def _size(size: int) -> str:
 
 
 def _rows(
-    title: str, variables: tuple[DisplayVariable, ...], settings: DisplaySettings
+    title: str,
+    variables: tuple[DisplayVariable, ...],
+    settings: DisplaySettings,
+    *,
+    width: int | None = None,
+    expanded: bool = True,
 ) -> list[str]:
-    """Format one variable section with bounded rows and columns."""
+    """Format a mapping with native-style row counts and head/tail limits."""
     if not variables:
         return []
-    shown = variables[: settings.max_rows]
-    width = max(7, max((len(v.name) for v in shown), default=0))
-    lines = [title + ":"]
+    width = width if width is not None else max([7, *(len(v.name) for v in variables)])
+    total = len(variables)
+    if not expanded:
+        return [f"{title}: ({total})"]
+    truncated = total > settings.max_rows
+    lines = [f"{title}: ({settings.max_rows}/{total})" if truncated else f"{title}:"]
+    if truncated:
+        first = (settings.max_rows + 1) // 2
+        last = settings.max_rows // 2
+        shown = list(variables[:first])
+        if last:
+            shown += [None, *variables[-last:]]
+    else:
+        shown = list(variables)
     for variable in shown:
+        if variable is None:
+            lines.append(f"    {'...':<{width}}  ...")
+            continue
         marker = "*" if variable.is_index else " "
         dims = f"({', '.join(variable.dims)}) " if variable.dims else ""
         prefix = (
@@ -44,8 +69,6 @@ def _rows(
         if len(preview) > available:
             preview = preview[: max(0, available - 3)] + "..."
         lines.append(prefix + preview)
-    if len(variables) > len(shown):
-        lines.append("    ...")
     return lines
 
 
@@ -56,15 +79,32 @@ def _node_lines(
     include_inherited: bool = True,
     show_empty: bool = False,
 ) -> list[str]:
+    width = max([7, *(len(v.name) for v in (*node.coordinates, *node.data_vars))])
     sizes = ", ".join(f"{name}: {size}" for name, size in node.sizes)
-    lines = [f"Dimensions:  ({sizes})"]
+    lines = [f"{'Dimensions:':<{width + 6}}({sizes})"]
     coords = tuple(v for v in node.coordinates if include_inherited or not v.inherited)
-    lines.extend(_rows("Coordinates", coords, settings))
-    coord_names = {v.name for v in coords}
+    lines.extend(
+        _rows(
+            "Coordinates",
+            coords,
+            settings,
+            width=width,
+            expanded=settings.expand_coords,
+        )
+    )
+    coord_names = {v.name for v in node.coordinates}
     without = [name for name, _ in node.sizes if name not in coord_names]
     if without:
         lines.append("Dimensions without coordinates: " + ", ".join(without))
-    lines.extend(_rows("Data variables", node.data_vars, settings))
+    lines.extend(
+        _rows(
+            "Data variables",
+            node.data_vars,
+            settings,
+            width=width,
+            expanded=settings.expand_data_vars,
+        )
+    )
     if show_empty and not node.data_vars:
         lines.extend(("Data variables:", "    *empty*"))
     indexes = tuple(
@@ -80,6 +120,9 @@ def _node_lines(
             for index in indexes[: settings.max_rows]
         )
     if node.attrs:
+        if not settings.expand_attrs:
+            lines.append(f"Attributes: ({len(node.attrs)})")
+            return lines
         lines.append("Attributes:")
         width = max([7, *(len(key) for key, _ in node.attrs)])
         lines.extend(
@@ -161,9 +204,16 @@ def render_text(model: DisplayModel, settings: DisplaySettings | None = None) ->
         lines = [
             f"<{model.title}{name} ({dims})> Size: "
             f"{_size(variable.nbytes)}{model.suffix}",
-            variable.details,
+            variable.details if settings.expand_data else variable.preview,
         ]
-        lines.extend(_rows("Coordinates", model.node.coordinates, settings))
+        lines.extend(
+            _rows(
+                "Coordinates",
+                model.node.coordinates,
+                settings,
+                expanded=settings.expand_coords,
+            )
+        )
         coord_names = {v.name for v in model.node.coordinates}
         without = [dim for dim in variable.dims if dim not in coord_names]
         if without:
@@ -187,8 +237,9 @@ def render_text(model: DisplayModel, settings: DisplaySettings | None = None) ->
 
 def short_data_repr(array: object) -> str:
     """Return a bounded preview for a directly supplied eager NumPy array."""
-    if type(array) is np.ndarray:
-        return np.array2string(array, threshold=12, edgeitems=3)
+    if _safe_array(array):
+        variable = xr.Variable(tuple(f"dim_{i}" for i in range(array.ndim)), array)
+        return _preview(variable, display_settings())[1]
     size = getattr(array, "size", "?")
     dtype = getattr(array, "dtype", "?")
     return f"[{size} values with dtype={dtype}]"
