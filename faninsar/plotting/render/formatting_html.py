@@ -8,7 +8,7 @@ from __future__ import annotations
 import uuid
 from collections import OrderedDict
 from functools import lru_cache, partial
-from html import escape
+from html import escape, unescape
 from importlib.resources import files
 from typing import TYPE_CHECKING, Any
 
@@ -347,7 +347,6 @@ def summarize_index(coord_names: Hashable, index: Index) -> str:
 
     index_id = f"index-{uuid.uuid4()}"
     details = short_index_repr_html(index)
-    from html import unescape
 
     if details.startswith("<pre>") and details.endswith("</pre>"):
         preview = escape(unescape(details[5:-6]))
