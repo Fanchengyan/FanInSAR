@@ -209,6 +209,7 @@ def test_index_memmap_is_opaque(tmp_path) -> None:
 
 
 def test_dask_does_not_invent_meta_type() -> None:
+    """Masked Dask metadata stays truthful without executing tasks."""
     import dask.array as da
     from dask.callbacks import Callback
 

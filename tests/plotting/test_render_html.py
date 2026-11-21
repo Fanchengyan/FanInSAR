@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import re
 from html.parser import HTMLParser
+from typing import TYPE_CHECKING
 
 import xarray as xr
 
 from faninsar.plotting.render._metadata import project_display
 from faninsar.plotting.render.formatting_html import render_html
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 class _Elements(HTMLParser):
@@ -88,7 +92,8 @@ class _SemanticHTML(HTMLParser):
         self.in_wrapper = False
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        self.depth += 1
+        if tag not in {"input", "br", "hr", "img", "meta", "link"}:
+            self.depth += 1
         a = dict(attrs)
         classes = (a.get("class") or "").split()
         if "xr-wrap" in classes:
@@ -106,6 +111,8 @@ class _SemanticHTML(HTMLParser):
             parts.append(data)
 
     def handle_endtag(self, _tag: str) -> None:
+        if _tag in {"input", "br", "hr", "img", "meta", "link"}:
+            return
         if self.capture and self.capture[-1][0] == self.depth:
             _, cls, parts = self.capture.pop()
             self.entries.append((cls, " ".join("".join(parts).split())))
@@ -210,3 +217,267 @@ def test_domain_text_mode_fallback() -> None:
         assert plain.startswith("<pre>")
         assert f"faninsar.{title}" in plain
         assert data in plain
+
+
+class _FullLayout(HTMLParser):
+    """Record the complete ordered content and structure of the display body."""
+
+    _void = frozenset({"input", "br", "hr", "img", "meta", "link"})
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.events: list[tuple] = []
+        self.inside = False
+        self.depth = 0
+        self.icon_depth = 0
+        self.skip_depth = 0
+        self.ids: list[str] = []
+        self.labels: list[str] = []
+        self.pairs: list[tuple[str, str]] = []
+        self.last_control: str | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        a = dict(attrs)
+        if not self.inside:
+            if "xr-wrap" not in (a.get("class") or "").split():
+                return
+            self.inside = True
+        if (
+            self.skip_depth
+            or tag == "style"
+            or "xr-text-repr-fallback" in (a.get("class") or "").split()
+        ):
+            if tag not in self._void:
+                self.skip_depth += 1
+            return
+        if self.icon_depth or tag == "svg":
+            if tag not in self._void:
+                self.icon_depth += 1
+            return
+        if tag == "input" and a.get("id"):
+            self.ids.append(a["id"])
+            self.last_control = a["id"]
+        if tag == "label" and a.get("for"):
+            self.labels.append(a["for"])
+            self.pairs.append((self.last_control or "", a["for"]))
+            self.last_control = None
+        # IDs are random. Preserve their role, and verify linkage separately.
+        kept = []
+        for key, value in attrs:
+            if key == "class" and value in {
+                "faninsar-display",
+                "xr-group-box",
+                "xr-group-box-vline",
+                "xr-group-box-hline",
+                "xr-group-box-contents",
+            }:
+                continue
+            if key in {"aria-label", "title", "style"}:
+                continue
+            if key in {"id", "for"}:
+                kept.append((key, re.sub(r"-[0-9a-f-]{36}$", "-UUID", value or "")))
+            else:
+                kept.append((key, value))
+        self.events.append(("start", tag, tuple(sorted(kept))))
+        if tag not in self._void:
+            self.depth += 1
+
+    def handle_endtag(self, tag: str) -> None:
+        if not self.inside:
+            return
+        if self.skip_depth:
+            self.skip_depth -= 1
+            return
+        if self.icon_depth:
+            self.icon_depth -= 1
+            return
+        if tag not in self._void:
+            self.events.append(("end", tag))
+            self.depth -= 1
+            if not self.depth:
+                self.inside = False
+
+    def handle_data(self, data: str) -> None:
+        if self.inside and not self.icon_depth and not self.skip_depth and data.strip():
+            self.events.append(("text", data))
+
+
+def _full_layout(html: str) -> _FullLayout:
+    parser = _FullLayout()
+    parser.feed(html)
+    return parser
+
+
+def test_frozen_complete_html_layouts() -> None:
+    """Preserve every content node, row, panel, and control in frozen HTML."""
+    from pathlib import Path
+
+    fixtures = Path(__file__).parent / "fixtures"
+    objects = {
+        "array": xr.DataArray(
+            [1, 2], dims="x", coords={"x": [3, 4]}, name="example", attrs={"unit": "m"}
+        ),
+        "dataset": xr.Dataset(
+            {"v": ("x", [1, 2])}, coords={"x": [3, 4]}, attrs={"unit": "m"}
+        ),
+        "tree": xr.DataTree.from_dict(
+            {
+                "/": xr.Dataset({"a": ("x", [1])}),
+                "/child": xr.Dataset({"b": ("y", [2])}),
+                "/child/grand": xr.Dataset({"c": ("z", [3])}),
+            }
+        ),
+    }
+    for name, obj in objects.items():
+        expected_html = (fixtures / f"native_{name}_html.txt").read_text()
+        expected = _full_layout(
+            expected_html.replace(
+                f"<div class='xr-obj-type'>xarray.{type(obj).__name__}</div>",
+                f"<div class='xr-obj-type'>faninsar.{type(obj).__name__}</div>",
+                1,
+            )
+        )
+        actual = _full_layout(
+            render_html(project_display(obj, title=f"faninsar.{type(obj).__name__}"))
+        )
+        assert len(actual.ids) == len(set(actual.ids))
+        assert sorted(actual.ids) == sorted(actual.labels)
+        assert all(control == label for control, label in actual.pairs)
+        assert actual.events == expected.events
+
+
+def test_original_typed_empty_and_inherited_snapshots() -> None:
+    """Check original typed, empty, tree and inherited subtree representations."""
+    from pathlib import Path
+
+    from faninsar.network import InSARDataArray
+    from faninsar.plotting.render.formatting import render_text
+    from faninsar.timeseries import TimeSeriesDataset
+
+    tree = xr.DataTree.from_dict(
+        {
+            "/": xr.Dataset(coords={"x": [3, 4]}),
+            "/child": xr.Dataset({"v": ("x", [1, 2])}),
+        }
+    )
+    objects = {
+        "typed_array": InSARDataArray(
+            [1, 2], dims="x", coords={"x": [3, 4]}, name="example", attrs={"unit": "m"}
+        ),
+        "typed_dataset": TimeSeriesDataset(
+            {"v": ("x", [1, 2])}, coords={"x": [3, 4]}, attrs={"unit": "m"}
+        ),
+        "empty": xr.Dataset(),
+        "inherited_tree": tree,
+        "subtree": tree["child"],
+    }
+    fixtures = Path(__file__).parent / "fixtures"
+    for name, obj in objects.items():
+        old_title = f"xarray.{type(obj).__name__}"
+        title = f"faninsar.{type(obj).__name__}"
+        model = project_display(obj, title=title)
+        original_text = (fixtures / f"original_{name}_text.txt").read_text()
+        assert render_text(model) == original_text.replace(old_title, title, 1)
+        original_html = (fixtures / f"original_{name}_html.txt").read_text()
+        expected = _full_layout(original_html.replace(old_title, title, 1))
+        actual = _full_layout(render_html(model))
+        assert len(actual.ids) == len(set(actual.ids))
+        assert sorted(actual.ids) == sorted(actual.labels)
+        assert all(control == label for control, label in actual.pairs)
+        assert actual.events == expected.events
+
+
+def test_original_dayspan_and_additive_section() -> None:
+    """Keep the legacy DaySpan display and append custom sections to the baseline."""
+    from pathlib import Path
+
+    from faninsar.core.dates import DaySpan
+    from faninsar.plotting.render.formatting import render_text
+
+    fixtures = Path(__file__).parent / "fixtures"
+    value = DaySpan([12, 24])
+    assert repr(value) == (fixtures / "original_dayspan_text.txt").read_text()
+    assert (
+        _full_layout(value._repr_html_()).events
+        == _full_layout((fixtures / "original_dayspan_html.txt").read_text()).events
+    )
+
+    view = xr.Dataset({"v": ("x", [1, 2])}, coords={"x": [3, 4]}, attrs={"unit": "m"})
+    base = project_display(view, title="faninsar.Dataset")
+    extended = project_display(
+        view, title="faninsar.Dataset", sections=(("Quality", "verified"),)
+    )
+    assert render_text(extended) == render_text(base) + "\nQuality:\nverified"
+    original = _full_layout(render_html(base)).events
+    extra = _full_layout(render_html(extended)).events
+    assert extra[: len(original) - 2] == original[:-2]
+    assert ("text", "Quality: ") in extra
+    assert ("text", "verified") in extra
+
+
+def test_original_indexed_and_pairs_layouts() -> None:
+    """Keep collection identity and complete expandable legacy pair details."""
+    from pathlib import Path
+
+    from faninsar import Pairs
+    from faninsar.network.readers._indexed import IndexedCollection
+
+    fixtures = Path(__file__).parent / "fixtures"
+    collection = IndexedCollection(
+        xr.Dataset({"v": ("x", [1, 2])}, coords={"x": [3, 4]}, attrs={"unit": "m"}),
+        family="scene",
+        obs_dims=(),
+        obs_keys=[],
+        sources={},
+        specs={},
+        frame=None,
+        attrs={},
+    )
+    old_text = (fixtures / "original_indexed_text.txt").read_text()
+    assert repr(collection) == old_text.replace(
+        "FanInSAR SceneCollection", "faninsar.IndexedCollection", 1
+    )
+    old_html = (fixtures / "original_indexed_html.txt").read_text()
+    expected = _full_layout(
+        old_html.replace("FanInSAR SceneCollection", "faninsar.IndexedCollection", 1)
+    )
+    actual = _full_layout(collection._repr_html_())
+    assert actual.events == expected.events
+    assert sorted(actual.ids) == sorted(actual.labels)
+    assert all(control == label for control, label in actual.pairs)
+
+    pairs = Pairs([["2024-01-01", "2024-01-13"]])
+    assert repr(pairs) == (fixtures / "original_pairs_text.txt").read_text()
+    old_html = (
+        (fixtures / "original_pairs_html.txt")
+        .read_text()
+        .replace(
+            "faninsar.Pairs<pairs=1,dates=2>", "faninsar.Pairs&lt;pairs=1,dates=2&gt;"
+        )
+    )
+    expected = _full_layout(old_html)
+    actual = _full_layout(pairs._repr_html_())
+    assert actual.events == expected.events
+    assert len(actual.ids) == len(set(actual.ids))
+    assert sorted(actual.ids) == sorted(actual.labels)
+    assert all(control == label for control, label in actual.pairs)
+
+
+def test_original_scene_layers_layout(tmp_path: Path) -> None:
+    """Preserve a real scene's complete metadata and expandable controls."""
+    from pathlib import Path
+
+    from tests.io.storage.test_scene_naming import _scene
+
+    fixtures = Path(__file__).parent / "fixtures"
+    store = _scene(tmp_path)
+    view = store.layers
+    text = repr(view).replace(store.write_id, "WRITE_ID")
+    html = view._repr_html_().replace(store.write_id, "WRITE_ID")
+    assert text == (fixtures / "original_scene_layers_text.txt").read_text()
+    expected = _full_layout((fixtures / "original_scene_layers_html.txt").read_text())
+    actual = _full_layout(html)
+    assert actual.events == expected.events
+    assert len(actual.ids) == len(set(actual.ids))
+    assert sorted(actual.ids) == sorted(actual.labels)
+    assert all(control == label for control, label in actual.pairs)

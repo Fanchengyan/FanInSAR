@@ -1,0 +1,6 @@
+<xarray.InSARDataArray 'example' (x: 2)> Size: 16B
+array([1, 2])
+Coordinates:
+  * x        (x) int64 16B 3 4
+Attributes:
+    unit:     m

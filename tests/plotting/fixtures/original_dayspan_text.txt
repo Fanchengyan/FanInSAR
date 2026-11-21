@@ -1,0 +1,1 @@
+DaySpan([12, 24], dtype='int64')

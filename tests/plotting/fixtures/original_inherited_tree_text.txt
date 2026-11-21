@@ -1,0 +1,9 @@
+<xarray.DataTree>
+Group: /
+│   Dimensions:  (x: 2)
+│   Coordinates:
+│     * x        (x) int64 16B 3 4
+└── Group: /child
+        Dimensions:  (x: 2)
+        Data variables:
+            v        (x) int64 16B 1 2

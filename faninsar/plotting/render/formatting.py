@@ -82,7 +82,8 @@ def _node_lines(
     width = max([7, *(len(v.name) for v in (*node.coordinates, *node.data_vars))])
     sizes = ", ".join(f"{name}: {size}" for name, size in node.sizes)
     lines = [f"{'Dimensions:':<{width + 6}}({sizes})"]
-    coords = tuple(v for v in node.coordinates if include_inherited or not v.inherited)
+    coords = tuple(v for v in node.coordinates if not v.inherited)
+    inherited = tuple(v for v in node.coordinates if v.inherited)
     lines.extend(
         _rows(
             "Coordinates",
@@ -92,6 +93,16 @@ def _node_lines(
             expanded=settings.expand_coords,
         )
     )
+    if include_inherited:
+        lines.extend(
+            _rows(
+                "Inherited coordinates",
+                inherited,
+                settings,
+                width=width,
+                expanded=settings.expand_coords,
+            )
+        )
     coord_names = {v.name for v in node.coordinates}
     without = [name for name, _ in node.sizes if name not in coord_names]
     if without:
@@ -155,7 +166,7 @@ def _tree_lines(
     ):
         lines.extend(
             content_prefix + line
-            for line in _node_lines(node, settings, include_inherited=False)
+            for line in _node_lines(node, settings, include_inherited=root)
         )
     for index, child in enumerate(node.children):
         lines.extend(

@@ -83,6 +83,7 @@ class DisplayIndex:
     name: str
     type_name: str
     summary: str
+    html_details: str
 
 
 @dataclass(frozen=True)
@@ -273,6 +274,22 @@ def _index_summary(index: object, names: list[str], settings: DisplaySettings) -
     return f"{type(index).__name__} ({', '.join(names)}): [{body}]"
 
 
+def _index_html_details(index: object, settings: DisplaySettings) -> str:
+    """Describe index values without accessing unsafe storage."""
+    if type(index) not in (xr.indexes.PandasIndex, xr.indexes.PandasMultiIndex):
+        return type(index).__name__
+    values = index.to_pandas_index()
+    items = _index_items(values, settings)
+    if items is None:
+        return f"{type(index).__name__}(values unavailable)"
+    body = ", ".join(items)
+    name = _scalar(values.name, settings.max_string)
+    if type(values) is pd.MultiIndex:
+        return f"PandasIndex(MultiIndex([{body}], name={name}))"
+    dtype = _scalar(str(values.dtype), settings.max_string)
+    return f"PandasIndex(Index([{body}], dtype={dtype}, name={name}))"
+
+
 def _variable(
     name: object,
     variable: xr.Variable,
@@ -310,7 +327,7 @@ def _variable(
             items = _index_items(values, settings)
             if items is not None:
                 preview = " ".join(items)
-                details = "[" + ", ".join(items) + "]"
+                details = "array([" + ", ".join(items) + "])"
 
     return DisplayVariable(
         str(name),
@@ -365,6 +382,7 @@ def _node(
             ", ".join(names),
             type(index).__name__,
             _index_summary(index, names, settings),
+            _index_html_details(index, settings),
         )
         for index, names in groups.values()
     )

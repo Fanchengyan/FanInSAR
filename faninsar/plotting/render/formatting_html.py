@@ -50,26 +50,84 @@ def _load_static_files() -> list[str]:
 
 
 def _safe_preview(value: object) -> str:
-    """Format bounded eager values without sampling unknown backends."""
+    """Format only positively verified eager values, with bounded output."""
     import numpy as np
     import pandas as pd
 
-    if type(value) is np.ndarray:
-        return np.array2string(value, threshold=12, edgeitems=3, max_line_width=80)
-    if isinstance(value, pd.Index):
-        return str(value[:12].tolist()) + (" ..." if len(value) > 12 else "")
-    if isinstance(value, (list, tuple)):
-        return str(value[:12]) + (" ..." if len(value) > 12 else "")
-    return f"[{getattr(value, 'size', '?')} values with dtype={getattr(value, 'dtype', '?')}]"  # noqa: E501
+    from faninsar.core.acquisition import Acquisition
+    from faninsar.core.dates import DaySpan
+
+    from ._metadata import _index_source, _safe_array
+
+    if type(value) in (Acquisition, DaySpan):
+        value = value.values
+    elif type(value) in (pd.Index, pd.DatetimeIndex, pd.TimedeltaIndex, pd.RangeIndex):
+        value = _index_source(value)
+    if _safe_array(value):
+        shown = value.flat[:12]
+        parts = []
+        for original in shown:
+            item = original
+            if value.dtype.hasobject and value.dtype.kind != "O":
+                parts.append("<structured value>")
+                continue
+            if value.dtype.kind == "O" and type(item) not in (
+                str,
+                bytes,
+                bool,
+                int,
+                float,
+                complex,
+            ):
+                parts.append(f"<{type(item).__name__}>")
+                continue
+            if isinstance(item, np.generic) and item.dtype.kind != "O":
+                item = item.item() if item.dtype.kind not in "mM" else item
+            if isinstance(item, np.datetime64):
+                parts.append(np.datetime_as_string(item, unit="auto"))
+            elif type(item) in (str, bytes):
+                parts.append(repr(item))
+            elif type(item) in (bool, int, float, complex) or isinstance(
+                item, np.generic
+            ):
+                parts.append(str(item))
+            else:
+                parts.append(f"<{type(item).__name__}>")
+        if value.size > 12:
+            parts.append("...")
+        return " ".join(parts)
+    if type(value) in (list, tuple):
+        parts = []
+        for item in value[:12]:
+            if type(item) in (str, bytes, int, float, bool, complex):
+                parts.append(repr(item) if type(item) in (str, bytes) else str(item))
+            else:
+                parts.append(f"<{type(item).__name__}>")
+        return " ".join(parts) + (" ..." if len(value) > 12 else "")
+    return "[values unavailable]"
 
 
 def short_data_repr_html(array: object) -> str:
-    """Return a safely escaped bounded data preview."""
-    if isinstance(array, xr.Variable):
+    """Return a bounded representation without reading unknown backends."""
+    import numpy as np
+
+    from faninsar.core.acquisition import Acquisition
+    from faninsar.core.dates import DaySpan
+
+    from ._metadata import _safe_array
+
+    if type(array) in (Acquisition, DaySpan):
+        data = array.values
+    elif isinstance(array, xr.Variable):
         data = xr.NamedArray.data.__get__(array)
     else:
         data = array
-    return f"<pre>{escape(_safe_preview(data))}</pre>"
+    if _safe_array(data) and not data.dtype.hasobject:
+        with np.printoptions(threshold=200, edgeitems=3):
+            details = np.array_repr(data, max_line_width=120)
+    else:
+        details = _safe_preview(data)
+    return f"<pre>{escape(details)}</pre>"
 
 
 def format_dims(
@@ -130,15 +188,27 @@ def summarize_variable(
     data_id = "data-" + str(uuid.uuid4())
     disabled = "" if len(var.attrs) else "disabled"
 
-    preview = escape(
-        _safe_preview(
-            xr.NamedArray.data.__get__(variable)
-            if isinstance(variable, xr.Variable)
-            else variable
-        )
+    source = (
+        xr.NamedArray.data.__get__(variable)
+        if isinstance(variable, xr.Variable)
+        else variable
     )
+    if is_index and type(var) is xr.DataArray:
+        import numpy as np
+        import pandas as pd
+
+        from ._metadata import _index_source
+
+        index = var.indexes.get(var.name)
+        if type(index) is pd.Index:
+            eager = _index_source(index)
+            if eager is not None:
+                sample = eager[:200]
+                if all(type(item) is str for item in sample):
+                    source = np.asarray(sample, dtype=variable.dtype)
+    preview = escape(_safe_preview(source))
     attrs_ul = summarize_attrs(var.attrs)
-    data_repr = short_data_repr_html(variable)
+    data_repr = short_data_repr_html(source)
 
     attrs_icon = _icon("icon-file-text2")
     data_icon = _icon("icon-database")
@@ -235,7 +305,38 @@ def raster_layer_section(layers: Sequence[Mapping[str, object]]) -> str:
 
 
 def short_index_repr_html(index: Index) -> str:
-    """Return a short repr of the index as HTML."""
+    """Render only known eager indexes without invoking their HTML hooks."""
+    import numpy as np
+    import pandas as pd
+
+    from faninsar.core.acquisition import Acquisition
+    from faninsar.core.dates import DaySpan
+
+    from ._metadata import _index_source
+
+    if type(index) in (Acquisition, DaySpan):
+        return array_repr(index)
+    if type(index) in (pd.Index, pd.DatetimeIndex, pd.TimedeltaIndex, pd.RangeIndex):
+        source = _index_source(index)
+        if source is not None and type(index) is pd.Index:
+            values = list(source[:12])
+            if all(
+                type(item) in (str, bytes, int, float, bool)
+                or (isinstance(item, np.generic) and item.dtype.kind != "O")
+                for item in values
+            ):
+                contents = ", ".join(repr(item) for item in values)
+                if len(index) > 12:
+                    contents += ", ..."
+                name = (
+                    repr(index.name)
+                    if type(index.name) in (str, int, type(None))
+                    else "None"
+                )
+                details = (
+                    f"Index([{contents}], dtype={str(index.dtype)!r}, name={name})"
+                )
+                return f"<pre>{escape(details)}</pre>"
     return f"<pre>{escape(_safe_preview(index))}</pre>"
 
 
@@ -245,8 +346,13 @@ def summarize_index(coord_names: Hashable, index: Index) -> str:
     name = "<br>".join([escape(str(n)) for n in names])
 
     index_id = f"index-{uuid.uuid4()}"
-    preview = escape(_safe_preview(index))
     details = short_index_repr_html(index)
+    from html import unescape
+
+    if details.startswith("<pre>") and details.endswith("</pre>"):
+        preview = escape(unescape(details[5:-6]))
+    else:
+        preview = escape(_safe_preview(index))
 
     data_icon = _icon("icon-database")
 
@@ -747,16 +853,11 @@ def _model_variable(var: DisplayVariable) -> str:
     attrs_id = f"attrs-{uuid.uuid4()}"
     data_id = f"data-{uuid.uuid4()}"
     indexed = " class='xr-has-index'" if var.is_index else ""
-    inherited = (
-        " <span title='Inherited coordinate'>(inherited)</span>"
-        if var.inherited
-        else ""
-    )
     disabled = " disabled" if not var.attrs else ""
     dims = ", ".join(escape(dim) for dim in var.dims)
     return (
         "<li class='xr-var-item'>"
-        f"<div class='xr-var-name'><span{indexed}>{escape(var.name)}</span>{inherited}</div>"  # noqa: E501
+        f"<div class='xr-var-name'><span{indexed}>{escape(var.name)}</span></div>"
         f"<div class='xr-var-dims'>({dims})</div>"
         f"<div class='xr-var-dtype'>{escape(var.dtype)}</div>"
         f"<div class='xr-var-preview xr-preview'>{escape(var.preview)}</div>"
@@ -777,10 +878,12 @@ def _model_indexes(indexes: tuple[DisplayIndex, ...]) -> str:
         rows.append(
             "<li class='xr-var-item'>"
             f"<div class='xr-index-name'><div>{escape(index.name)}</div></div>"
-            f"<div class='xr-index-preview'>{escape(index.type_name)}: {escape(index.summary)}</div><div></div>"  # noqa: E501
+            f"<div class='xr-index-preview'>{escape(index.type_name)}</div>"
+            "<input type='checkbox' disabled><label></label>"
             f"<input id='{control}' class='xr-index-data-in' type='checkbox' aria-label='Show index'>"  # noqa: E501
             f"<label for='{control}' title='Show/Hide index repr'>{_icon('icon-database')}</label>"  # noqa: E501
-            f"<div class='xr-index-data'><pre>{escape(index.summary)}</pre></div></li>"
+            f"<div class='xr-index-data'><pre>{escape(index.html_details)}</pre>"
+            "</div></li>"
         )
     return "<ul class='xr-var-list'>" + "".join(rows) + "</ul>"
 
@@ -798,8 +901,11 @@ def _model_node(
     tree: bool = False,
     array: bool = False,
     root: bool = True,
+    ancestor_sizes: tuple[tuple[str, int], ...] = (),
 ) -> str:
     """Render dataset sections and recursively connected tree children."""
+    sizes = dict(ancestor_sizes)
+    sizes.update(node.sizes)
     sections: list[str] = []
     local_coords = tuple(v for v in node.coordinates if not v.inherited)
     inherited = tuple(v for v in node.coordinates if v.inherited)
@@ -821,7 +927,13 @@ def _model_node(
                 "<div class='xr-header'><div class='xr-group-name'>"
                 + escape(child.path)
                 + "</div></div><ul class='xr-sections'>"
-                + _model_node(child, settings, tree=True, root=False)
+                + _model_node(
+                    child,
+                    settings,
+                    tree=True,
+                    root=False,
+                    ancestor_sizes=tuple(sizes.items()),
+                )
                 + "</ul>"
             )
             children.append(_wrap_datatree_repr(content, end=i == count - 1))
@@ -848,7 +960,7 @@ def _model_node(
             collapsible_section(
                 "Dimensions",
                 inline_details=format_dims(
-                    dict(node.sizes),
+                    sizes,
                     {v.name: True for v in node.coordinates if v.is_index},
                 ),
                 enabled=False,
@@ -934,6 +1046,8 @@ def render_html(model: DisplayModel, settings: DisplaySettings | None = None) ->
         return f"<pre>{fallback}</pre>"
     (css,) = _load_static_files()
     header = f"<div class='xr-obj-type'>{escape(model.title)}</div>"
+    if model.suffix:
+        header += f"<div class='xr-obj-type'>{escape(model.suffix.strip())}</div>"
     if model.name is not None:
         header += f"<div class='xr-obj-name'>{escape(repr(model.name))}</div>"
     if model.kind == "array":

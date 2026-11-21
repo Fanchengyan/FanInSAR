@@ -1,0 +1,22 @@
+<div class='xr-wrap' style='display:none'><div class='xr-header'><div class='xr-obj-type'>faninsar.DaySpan</div><div class='xr-array-name'></div><ul class='xr-dim-list'><li><span>days</span>: 2</li></ul></div><ul class='xr-sections'><li class='xr-section-item'><div class='xr-array-wrap'><input id='section-UUID' class='xr-array-in' type='checkbox' checked><label for='section-UUID' title='Show/hide data repr'><svg class='icon xr-icon-database'><use xlink:href='#icon-database'></use></svg></label><div class='xr-array-preview xr-preview'><span>12 24</span></div><div class='xr-array-data'><pre>array([12, 24])</pre></div></div></li><li class='xr-section-item'><input id='section-UUID' class='xr-section-summary-in' type='checkbox'  checked><label for='section-UUID' class='xr-section-summary' >Statistic: <span>(4)</span></label><div class='xr-section-inline-details'></div><div class='xr-section-details'><div style="width: 100%; margin: 0px 0px 0px 1em;">
+  <table style="margin: 5px 2.5%; width: 95%;">
+    <body>
+      <tr>
+        <th>min</th>
+        <td>12</td>
+      </tr>
+      <tr>
+        <th>max</th>
+        <td>24</td>
+      </tr>
+      <tr>
+        <th>unique</th>
+        <td>2</td>
+      </tr>
+      <tr>
+        <th>total</th>
+        <td>2</td>
+      </tr>
+    </body>
+  </table>
+</div></div></li></ul></div></div>

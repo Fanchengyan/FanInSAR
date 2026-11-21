@@ -1,0 +1,8 @@
+<faninsar.TimeSeriesDataset> Size: 32B
+Dimensions:  (x: 2)
+Coordinates:
+  * x        (x) int64 16B 3 4
+Data variables:
+    v        (x) int64 16B 1 2
+Attributes:
+    unit:     m

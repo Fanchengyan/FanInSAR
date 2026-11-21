@@ -1,0 +1,7 @@
+<xarray.DataTree 'child'>
+Group: /child
+    Dimensions:  (x: 2)
+    Inherited coordinates:
+      * x        (x) int64 16B 3 4
+    Data variables:
+        v        (x) int64 16B 1 2

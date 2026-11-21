@@ -1,0 +1,6 @@
+SceneLayers(date='20170110', kind='burst', units=1/1, frame='bbox')
+Dimensions: unit=1, y=6, x=8
+Coordinates: unit, date, reference, mission, swath
+Indexes: unit
+Raster layers: amplitude, intensity, phase, slc
+Attributes: mission='sentinel1', domain='radar', reference='20170110', source_write_id='WRITE_ID'

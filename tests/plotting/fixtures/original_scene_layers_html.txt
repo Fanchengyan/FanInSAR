@@ -1,0 +1,64 @@
+<div class='xr-wrap' style='display:none'><div class='xr-header'><div class='xr-obj-type'>faninsar.SceneLayers</div><div class='xr-array-name'>&#x27;20170110&#x27;</div><ul class='xr-dim-list'><li><span class='xr-has-index'>unit</span>: 1</li><li><span>y</span>: 6</li><li><span>x</span>: 8</li></ul><div>Dimensions without coordinates: y, x</div></div><ul class='xr-sections'><li class='xr-section-item'><input id='section-UUID' class='xr-section-summary-in' type='checkbox' disabled ><label for='section-UUID' class='xr-section-summary'  title='Expand/collapse section'>Dimensions:</label><div class='xr-section-inline-details'><ul class='xr-dim-list'><li><span class='xr-has-index'>unit</span>: 1</li><li><span>y</span>: 6</li><li><span>x</span>: 8</li></ul><div>Dimensions without coordinates: y, x</div></div><div class='xr-section-details'></div></li><li class='xr-section-item'><input id='section-UUID' class='xr-section-summary-in' type='checkbox'  checked><label for='section-UUID' class='xr-section-summary' >Coordinates: <span>(5)</span></label><div class='xr-section-inline-details'></div><div class='xr-section-details'><ul class='xr-var-list'><li class='xr-var-item'><div class='xr-var-name'><span class='xr-has-index'>unit</span></div><div class='xr-var-dims'>(unit)</div><div class='xr-var-dtype'>&lt;U9</div><div class='xr-var-preview xr-preview'>&#x27;f0_IW1_b0&#x27;</div><input id='attrs-UUID' class='xr-var-attrs-in' type='checkbox' disabled><label for='attrs-UUID' title='Show/Hide attributes'><svg class='icon xr-icon-file-text2'><use xlink:href='#icon-file-text2'></use></svg></label><input id='data-UUID' class='xr-var-data-in' type='checkbox'><label for='data-UUID' title='Show/Hide data repr'><svg class='icon xr-icon-database'><use xlink:href='#icon-database'></use></svg></label><div class='xr-var-attrs'><div style="width: 100%; margin: 0px 0px 0px 1em;">
+  <table style="margin: 5px 2.5%; width: 95%;"></table>
+</div></div><div class='xr-var-data'><pre>array([&#x27;f0_IW1_b0&#x27;], dtype=&#x27;&lt;U9&#x27;)</pre></div></li><li class='xr-var-item'><div class='xr-var-name'><span>date</span></div><div class='xr-var-dims'>()</div><div class='xr-var-dtype'>&lt;U8</div><div class='xr-var-preview xr-preview'>&#x27;20170110&#x27;</div><input id='attrs-UUID' class='xr-var-attrs-in' type='checkbox' disabled><label for='attrs-UUID' title='Show/Hide attributes'><svg class='icon xr-icon-file-text2'><use xlink:href='#icon-file-text2'></use></svg></label><input id='data-UUID' class='xr-var-data-in' type='checkbox'><label for='data-UUID' title='Show/Hide data repr'><svg class='icon xr-icon-database'><use xlink:href='#icon-database'></use></svg></label><div class='xr-var-attrs'><div style="width: 100%; margin: 0px 0px 0px 1em;">
+  <table style="margin: 5px 2.5%; width: 95%;"></table>
+</div></div><div class='xr-var-data'><pre>array(&#x27;20170110&#x27;, dtype=&#x27;&lt;U8&#x27;)</pre></div></li><li class='xr-var-item'><div class='xr-var-name'><span>reference</span></div><div class='xr-var-dims'>()</div><div class='xr-var-dtype'>&lt;U8</div><div class='xr-var-preview xr-preview'>&#x27;20170110&#x27;</div><input id='attrs-UUID' class='xr-var-attrs-in' type='checkbox' disabled><label for='attrs-UUID' title='Show/Hide attributes'><svg class='icon xr-icon-file-text2'><use xlink:href='#icon-file-text2'></use></svg></label><input id='data-UUID' class='xr-var-data-in' type='checkbox'><label for='data-UUID' title='Show/Hide data repr'><svg class='icon xr-icon-database'><use xlink:href='#icon-database'></use></svg></label><div class='xr-var-attrs'><div style="width: 100%; margin: 0px 0px 0px 1em;">
+  <table style="margin: 5px 2.5%; width: 95%;"></table>
+</div></div><div class='xr-var-data'><pre>array(&#x27;20170110&#x27;, dtype=&#x27;&lt;U8&#x27;)</pre></div></li><li class='xr-var-item'><div class='xr-var-name'><span>mission</span></div><div class='xr-var-dims'>()</div><div class='xr-var-dtype'>&lt;U9</div><div class='xr-var-preview xr-preview'>&#x27;sentinel1&#x27;</div><input id='attrs-UUID' class='xr-var-attrs-in' type='checkbox' disabled><label for='attrs-UUID' title='Show/Hide attributes'><svg class='icon xr-icon-file-text2'><use xlink:href='#icon-file-text2'></use></svg></label><input id='data-UUID' class='xr-var-data-in' type='checkbox'><label for='data-UUID' title='Show/Hide data repr'><svg class='icon xr-icon-database'><use xlink:href='#icon-database'></use></svg></label><div class='xr-var-attrs'><div style="width: 100%; margin: 0px 0px 0px 1em;">
+  <table style="margin: 5px 2.5%; width: 95%;"></table>
+</div></div><div class='xr-var-data'><pre>array(&#x27;sentinel1&#x27;, dtype=&#x27;&lt;U9&#x27;)</pre></div></li><li class='xr-var-item'><div class='xr-var-name'><span>swath</span></div><div class='xr-var-dims'>(unit)</div><div class='xr-var-dtype'>&lt;U3</div><div class='xr-var-preview xr-preview'>&#x27;IW1&#x27;</div><input id='attrs-UUID' class='xr-var-attrs-in' type='checkbox' disabled><label for='attrs-UUID' title='Show/Hide attributes'><svg class='icon xr-icon-file-text2'><use xlink:href='#icon-file-text2'></use></svg></label><input id='data-UUID' class='xr-var-data-in' type='checkbox'><label for='data-UUID' title='Show/Hide data repr'><svg class='icon xr-icon-database'><use xlink:href='#icon-database'></use></svg></label><div class='xr-var-attrs'><div style="width: 100%; margin: 0px 0px 0px 1em;">
+  <table style="margin: 5px 2.5%; width: 95%;"></table>
+</div></div><div class='xr-var-data'><pre>array([&#x27;IW1&#x27;], dtype=&#x27;&lt;U3&#x27;)</pre></div></li></ul></div></li><li class='xr-section-item'><input id='section-UUID' class='xr-section-summary-in' type='checkbox'  checked><label for='section-UUID' class='xr-section-summary' >Raster layers: <span>(4)</span></label><div class='xr-section-inline-details'></div><div class='xr-section-details'><ul class='xr-var-list'><li class='xr-var-item'><div class='xr-var-name'><span>amplitude</span></div><div class='xr-var-dims'>(y: 6, x: 8)</div><div class='xr-var-dtype'>bbox</div></li><li class='xr-var-item'><div class='xr-var-name'><span>intensity</span></div><div class='xr-var-dims'>(y: 6, x: 8)</div><div class='xr-var-dtype'>bbox</div></li><li class='xr-var-item'><div class='xr-var-name'><span>phase</span></div><div class='xr-var-dims'>(y: 6, x: 8)</div><div class='xr-var-dtype'>bbox</div></li><li class='xr-var-item'><div class='xr-var-name'><span>slc</span></div><div class='xr-var-dims'>(y: 6, x: 8)</div><div class='xr-var-dtype'>bbox</div></li></ul></div></li><li class='xr-section-item'><input id='section-UUID' class='xr-section-summary-in' type='checkbox'  ><label for='section-UUID' class='xr-section-summary' >Indexes: <span>(1)</span></label><div class='xr-section-inline-details'></div><div class='xr-section-details'><ul class='xr-var-list'><li class='xr-var-item'><div class='xr-index-name'><div>unit</div></div><div class='xr-index-preview'>Index([&#x27;f0_IW1_b0&#x27;], dtype=&#x27;str&#x27;, name=&#x27;unit&#x27;)</div><div></div><input id='index-UUID' class='xr-index-data-in' type='checkbox'/><label for='index-UUID' title='Show/Hide index repr'><svg class='icon xr-icon-database'><use xlink:href='#icon-database'></use></svg></label><div class='xr-index-data'><pre>Index([&#x27;f0_IW1_b0&#x27;], dtype=&#x27;str&#x27;, name=&#x27;unit&#x27;)</pre></div></li></ul></div></li><li class='xr-section-item'><input id='section-UUID' class='xr-section-summary-in' type='checkbox'  ><label for='section-UUID' class='xr-section-summary' >Attributes: <span>(12)</span></label><div class='xr-section-inline-details'></div><div class='xr-section-details'><div style="width: 100%; margin: 0px 0px 0px 1em;">
+  <table style="margin: 5px 2.5%; width: 95%;">
+    <body>
+      <tr>
+        <th>mission</th>
+        <td>sentinel1</td>
+      </tr>
+      <tr>
+        <th>domain</th>
+        <td>radar</td>
+      </tr>
+      <tr>
+        <th>crs</th>
+        <td>None</td>
+      </tr>
+      <tr>
+        <th>date</th>
+        <td>20170110</td>
+      </tr>
+      <tr>
+        <th>reference</th>
+        <td>20170110</td>
+      </tr>
+      <tr>
+        <th>source_write_id</th>
+        <td>WRITE_ID</td>
+      </tr>
+      <tr>
+        <th>common_grid_shape</th>
+        <td>(6, 8)</td>
+      </tr>
+      <tr>
+        <th>shape</th>
+        <td>(6, 8)</td>
+      </tr>
+      <tr>
+        <th>origin</th>
+        <td>(0, 0)</td>
+      </tr>
+      <tr>
+        <th>frame</th>
+        <td>bbox</td>
+      </tr>
+      <tr>
+        <th>aliases</th>
+        <td>('bursts', 'swaths')</td>
+      </tr>
+      <tr>
+        <th>layers</th>
+        <td>('amplitude', 'intensity', 'phase', 'slc')</td>
+      </tr>
+    </body>
+  </table>
+</div></div></li></ul></div></div>

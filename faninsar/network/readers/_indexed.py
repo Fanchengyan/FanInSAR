@@ -872,7 +872,7 @@ class IndexedCollection:
         model, settings = display_model(
             self, self._dataset, suffix=" backed by xarray.Dataset"
         )
-        return html_from_model(model, settings)
+        return html_from_model(model, replace(settings, default_indexes=True))
 
     def __repr__(self) -> str:
         """Return an owned sample-free collection text representation."""
