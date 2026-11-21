@@ -16,6 +16,7 @@ from __future__ import annotations
 import shutil
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
+from html import escape
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -2294,41 +2295,66 @@ class StackSceneCollection(dict):
     def __str__(self) -> str:
         """Return a one-line summary of this view."""
         return (
-            f"StackSceneCollection({len(self.dates)} scenes, "
+            f"{type(self).__name__}({len(self.dates)} scenes, "
             f"reference={self.reference!r})"
         )
 
     def __repr__(self) -> str:
         """Return a Pairs-like tabular representation of this view."""
         header = (
-            f"StackSceneCollection({len(self.dates)} scenes, "
+            f"{type(self).__name__}({len(self.dates)} scenes, "
             f"reference={self.reference!r}, "
             f"root={self._stack.config.work_dir / 'coreg'!r})"
         )
         return f"{header}\n{self._frame().__repr__()}"
 
     def _repr_html_(self) -> str:
-        """Return an owned metadata-only summary of the date axis."""
-        from faninsar.plotting.render._xarray_display import (
-            display_model,
-            html_from_model,
-        )
+        """Return an xarray-style summary of the actual date axis."""
+        from faninsar.plotting.render import formatting_html
 
         dates = self.dates
-        dataset = xr.Dataset(
-            coords={"date": ("date", list(dates)), "reference": self.reference},
-            attrs={
-                "reference": self.reference,
-                "dates": tuple(dates),
-                "merge_on_read": self._merge_on_read,
-                "layers": ("slc", "amplitude", "intensity", "phase"),
-            },
+        dims = {"date": len(dates)}
+        date_index = pd.Index(dates)
+        coords = xr.Coordinates(
+            {"date": ("date", list(dates)), "reference": self.reference}
         )
-        layers = "\n".join(
-            f"{date}: {self[date].sizes['y']} x {self[date].sizes['x']}"
-            for date in dates
+        title = escape(formatting_html.owner_title(self))
+        header = [
+            f"<div class='xr-obj-type'>{title}</div>",
+            f"<div class='xr-array-name'>{escape(repr(self.reference))}</div>",
+            formatting_html.format_dims(dims, {"date": date_index}),
+        ]
+        entries = []
+        for date in dates:
+            view = self[date]
+            height, width = view.sizes["y"], view.sizes["x"]
+            entries.append(
+                {
+                    "name": date,
+                    "shape": (height, width),
+                    "frame": view.attrs["frame"],
+                    "available": True,
+                }
+            )
+        sections = [
+            formatting_html.collapsible_section(
+                "Dimensions",
+                inline_details=formatting_html.format_dims(dims, {"date": date_index}),
+                enabled=False,
+                collapsed=True,
+            ),
+            formatting_html.coord_section(coords),
+            formatting_html.raster_layer_section(entries),
+            formatting_html.index_section({"date": date_index}),
+            formatting_html.attr_section(
+                {
+                    "reference": self.reference,
+                    "dates": tuple(dates),
+                    "merge_on_read": self._merge_on_read,
+                    "layers": ("slc", "amplitude", "intensity", "phase"),
+                }
+            ),
+        ]
+        return formatting_html._obj_repr(
+            self, header, sections, fallback=StackSceneCollection.__repr__(self)
         )
-        model, settings = display_model(
-            self, dataset, sections=(("Raster layers", layers),)
-        )
-        return html_from_model(model, settings)

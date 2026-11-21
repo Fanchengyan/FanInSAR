@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from html import escape
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -445,8 +446,7 @@ def test_raw_scene_reference_lists_only_committed_geometry(tmp_path: Path) -> No
     assert "latitude" not in reference.layers
     assert "los_east" not in reference.layers
     html = reference._repr_html_()
-    assert ">y</span>" in html
-    assert ">x</span>" in html
+    assert "Dimensions without coordinates: y, x" in html
 
 
 def test_raw_scene_view_selection_uses_unit_and_mission_aliases(tmp_path: Path) -> None:
@@ -507,7 +507,14 @@ def test_raw_scene_metadata_display_does_not_read_or_materialize(
     monkeypatch.setattr(CoregisteredSceneStore, "read_valid_mask", explode)
     before = sorted(path.name for path in view.store.root.iterdir())
     text = repr(view)
-    assert "Raster layers" in view._repr_html_()
+    html = view._repr_html_()
+    assert "Raster layers" in html
+    assert "Indexes" in html
+    assert "xr-var-dtype'>full" in html
+    assert "xr-var-dims'>(y:" in html
+    assert view.store.date_id in html
+    with xr.set_options(display_style="text"):
+        assert view._repr_html_() == f"<pre>{escape(text)}</pre>"
     after = sorted(path.name for path in view.store.root.iterdir())
     assert "SceneLayers" in text
     assert "latitude" not in view.layers
