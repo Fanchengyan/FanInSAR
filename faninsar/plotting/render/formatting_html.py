@@ -12,19 +12,15 @@ from html import escape
 from importlib.resources import files
 from typing import TYPE_CHECKING
 
-from xarray.core.formatting import (
-    format_array_flat,
-    inline_index_repr,
-    inline_variable_array_repr,
-)
-from xarray.core.options import _get_boolean_with_default
+import xarray as xr
 
-from .formatting import short_data_repr
 
-STATIC_FILES = (
-    ("xarray.static.html", "icons-svg-inline.html"),
-    ("xarray.static.css", "style.css"),
-)
+def owner_title(owner: object) -> str:
+    """Return the owned runtime title."""
+    return f"faninsar.{type(owner).__name__}"
+
+
+STATIC_FILES = (("faninsar.plotting.render", "static/style.css"),)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Hashable, Mapping, Sequence
@@ -36,6 +32,13 @@ if TYPE_CHECKING:
     from xarray.core.indexes import Index, Indexes
 
     from faninsar import Pairs
+    from faninsar.plotting.render._metadata import (
+        DisplayIndex,
+        DisplayModel,
+        DisplayNode,
+        DisplaySettings,
+        DisplayVariable,
+    )
 
     T_Xarray = DataArray | Variable | Dataset
 
@@ -49,13 +52,27 @@ def _load_static_files() -> list[str]:
     ]
 
 
-def short_data_repr_html(array: np.ndarray) -> str:
-    """Format "data" for DataArray and Variable."""
-    internal_data = getattr(array, "variable", array)._data
-    if hasattr(internal_data, "_repr_html_"):
-        return internal_data._repr_html_()
-    text = escape(short_data_repr(array))
-    return f"<pre>{text}</pre>"
+def _safe_preview(value: object) -> str:
+    """Format bounded eager values without sampling unknown backends."""
+    import numpy as np
+    import pandas as pd
+
+    if type(value) is np.ndarray:
+        return np.array2string(value, threshold=12, edgeitems=3, max_line_width=80)
+    if isinstance(value, pd.Index):
+        return str(value[:12].tolist()) + (" ..." if len(value) > 12 else "")
+    if isinstance(value, (list, tuple)):
+        return str(value[:12]) + (" ..." if len(value) > 12 else "")
+    return f"[{getattr(value, 'size', '?')} values with dtype={getattr(value, 'dtype', '?')}]"  # noqa: E501
+
+
+def short_data_repr_html(array: object) -> str:
+    """Return a safely escaped bounded data preview."""
+    if isinstance(array, xr.Variable):
+        data = xr.NamedArray.data.__get__(array)
+    else:
+        data = array
+    return f"<pre>{escape(_safe_preview(data))}</pre>"
 
 
 def format_dims(
@@ -81,11 +98,13 @@ def format_dims(
 
 
 def _icon(icon_name: str) -> str:
-    """Return an SVG icon in HTML."""
-    # icon_name should be defined in xarray/static/html/icon-svg-inline.html
-    return (
-        f"<svg class='icon xr-{icon_name}'><use xlink:href='#{icon_name}'></use></svg>"
-    )
+    """Return an inline icon without document-global identifiers."""
+    paths = {
+        "icon-database": "M16 0C7 0 0 2 0 5v4c0 3 7 5 16 5s16-2 16-5V5c0-3-7-5-16-5zM0 12v6c0 3 7 5 16 5s16-2 16-5v-6c-3 3-29 3-32 0zm0 9v6c0 3 7 5 16 5s16-2 16-5v-6c-3 3-29 3-32 0z",  # noqa: E501
+        "icon-file-text2": "M4 0h16l8 8v22a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V2a2 2 0 0 1 2-2zm1 3v26h20V10h-7V3zm4 12h14v2H9zm0 5h14v2H9zm0 5h14v2H9z",  # noqa: E501
+    }
+    path = paths.get(icon_name, "")
+    return f"<svg aria-hidden='true' class='icon xr-{escape(icon_name)}' viewBox='0 0 32 32'><path d='{path}'></path></svg>"  # noqa: E501
 
 
 def summarize_attrs(attrs: dict[Hashable, object]) -> str:
@@ -114,7 +133,13 @@ def summarize_variable(
     data_id = "data-" + str(uuid.uuid4())
     disabled = "" if len(var.attrs) else "disabled"
 
-    preview = escape(inline_variable_array_repr(variable, 35))
+    preview = escape(
+        _safe_preview(
+            xr.NamedArray.data.__get__(variable)
+            if isinstance(variable, xr.Variable)
+            else variable
+        )
+    )
     attrs_ul = summarize_attrs(var.attrs)
     data_repr = short_data_repr_html(variable)
 
@@ -214,10 +239,7 @@ def raster_layer_section(layers: Sequence[Mapping[str, object]]) -> str:
 
 def short_index_repr_html(index: Index) -> str:
     """Return a short repr of the index as HTML."""
-    if hasattr(index, "_repr_html_"):
-        return index._repr_html_()
-
-    return f"<pre>{escape(repr(index))}</pre>"
+    return f"<pre>{escape(_safe_preview(index))}</pre>"
 
 
 def summarize_index(coord_names: Hashable, index: Index) -> str:
@@ -226,7 +248,7 @@ def summarize_index(coord_names: Hashable, index: Index) -> str:
     name = "<br>".join([escape(str(n)) for n in names])
 
     index_id = f"index-{uuid.uuid4()}"
-    preview = escape(inline_index_repr(index, 50))
+    preview = escape(_safe_preview(index))
     details = short_index_repr_html(index)
 
     data_icon = _icon("icon-database")
@@ -254,7 +276,11 @@ def summarize_indexes_faninsar(indexes: Indexes) -> str:
     """Return a summary of the indexes as HTML for FanInSAR objects."""
     from faninsar.plotting.render import HtmlIndexes
 
-    return str(HtmlIndexes(indexes, format_array_flat))
+    return str(
+        HtmlIndexes(
+            indexes, lambda value, max_width=50: _safe_preview(value)[:max_width]
+        )
+    )
 
 
 def collapsible_section(
@@ -285,6 +311,12 @@ def collapsible_section(
     )
 
 
+def _display_boolean(name: str, default: bool) -> bool:
+    """Read public xarray display preferences with an owned default."""
+    value = xr.get_options().get(name, "default")
+    return default if value == "default" else bool(value)
+
+
 def _mapping_section(
     mapping: T_Xarray,
     name: str,
@@ -294,7 +326,7 @@ def _mapping_section(
     enabled: bool = True,
 ) -> str:
     n_items = len(mapping)
-    expanded = _get_boolean_with_default(
+    expanded = _display_boolean(
         expand_option_name,
         n_items < max_items_collapse,
     )
@@ -326,12 +358,16 @@ def array_section(obj: DataArray) -> str:
     # "unique" id to expand/collapse the section
     data_id = "section-" + str(uuid.uuid4())
     collapsed = (
-        "checked"
-        if _get_boolean_with_default("display_expand_data", default=True)
-        else ""
+        "checked" if _display_boolean("display_expand_data", default=True) else ""
     )
     variable = getattr(obj, "variable", obj)
-    preview = escape(inline_variable_array_repr(variable, max_width=70))
+    preview = escape(
+        _safe_preview(
+            xr.NamedArray.data.__get__(variable)
+            if isinstance(variable, xr.Variable)
+            else variable
+        )
+    )
     data_repr = short_data_repr_html(obj)
     data_icon = _icon("icon-database")
 
@@ -352,7 +388,9 @@ def pairs_section(pairs: Pairs) -> str:
 
     # "unique" id to expand/collapse the section
     data_id = "section-" + str(uuid.uuid4())
-    preview = f"faninsar.Pairs<pairs={len(pairs)},dates={len(pairs.dates)}>"
+    preview = escape(
+        f"{owner_title(pairs)}<pairs={len(pairs)},dates={len(pairs.dates)}>"
+    )
     data_repr = pairs.to_dataframe().to_html(max_rows=5, justify="center")
     data_repr = add_svg_string(data_repr, PairsSVG(len(pairs)).to_tag())
     data_icon = _icon("icon-database")
@@ -441,11 +479,11 @@ def _obj_repr(obj: T_Xarray, header_components: str, sections: list) -> str:
     header = f"<div class='xr-header'>{''.join(h for h in header_components)}</div>"
     sections = "".join(f"<li class='xr-section-item'>{s}</li>" for s in sections)
 
-    icons_svg, css_style = _load_static_files()
+    (css_style,) = _load_static_files()
     return (
-        "<div>"
-        f"{icons_svg}<style>{css_style}</style>"
-        f"<pre class='xr-text-repr-fallback'>{escape(repr(obj))}</pre>"
+        "<div class='faninsar-display'>"
+        f"<style>{css_style}</style>"
+        f"<pre class='xr-text-repr-fallback'>{escape(owner_title(obj))}</pre>"
         "<div class='xr-wrap' style='display:none'>"
         f"{header}"
         f"<ul class='xr-sections'>{sections}</ul>"
@@ -456,11 +494,14 @@ def _obj_repr(obj: T_Xarray, header_components: str, sections: list) -> str:
 
 def array_repr(arr: DataArray) -> str:
     """Render a data array as HTML."""
+    if isinstance(arr, xr.DataArray):
+        return _native_xarray_repr(arr, xr.DataArray)
+
     dims = OrderedDict((k, v) for k, v in zip(arr.dims, arr.shape, strict=True))
     indexed_dims = arr.xindexes.dims if hasattr(arr, "xindexes") else {}
 
-    obj_type = f"faninsar.{type(arr).__name__}"
-    arr_name = f"'{arr.name}'" if getattr(arr, "name", None) else ""
+    obj_type = escape(owner_title(arr))
+    arr_name = escape(f"'{arr.name}'") if getattr(arr, "name", None) else ""
 
     header_components = [
         f"<div class='xr-obj-type'>{obj_type}</div>",
@@ -486,7 +527,10 @@ def array_repr(arr: DataArray) -> str:
 
 def dataset_repr(ds: Dataset) -> str:
     """Render a dataset as HTML."""
-    obj_type = f"faninsar.{type(ds).__name__}"
+    if isinstance(ds, xr.Dataset):
+        return _native_xarray_repr(ds, xr.Dataset)
+
+    obj_type = owner_title(ds)
 
     header_components = [f"<div class='xr-obj-type'>{escape(obj_type)}</div>"]
 
@@ -506,7 +550,7 @@ def pairs_repr(pairs: Pairs) -> str:
     # function import is delayed to avoid circular import
     from faninsar.plotting.render import HtmlDims
 
-    obj_type = "faninsar.Pairs"
+    obj_type = owner_title(pairs)
     dim = HtmlDims({"pairs": len(pairs), "dates": len(pairs.dates)}, sep="=")
     header_components = [
         f"<div class='xr-obj-type'>{escape(obj_type)}</div>",
@@ -644,8 +688,20 @@ def _wrap_datatree_repr(r: str, end: bool = False) -> str:
 
 def datatree_repr(dt: DataTree) -> str:
     """Render a DataTree as HTML."""
-    obj_type = f"datatree.{type(dt).__name__}"
+    if isinstance(dt, xr.DataTree):
+        return _native_xarray_repr(dt, xr.DataTree)
+
+    obj_type = owner_title(dt)
     return datatree_node_repr(obj_type, dt)
+
+
+def _native_xarray_repr(obj: object, xarray_type: type) -> str:
+    """Dispatch explicitly so subclasses may delegate here without recursion."""
+    from faninsar.plotting.render._xarray_display import FanInSARDisplayMixin
+
+    if isinstance(obj, FanInSARDisplayMixin):
+        return FanInSARDisplayMixin._repr_html_(obj)
+    return xarray_type._repr_html_(obj)
 
 
 def repr_inline(
@@ -709,3 +765,197 @@ def _parse_max_width(*args, **kwargs) -> int:
     if max_width is not None:
         return max_width
     return 75
+
+
+def _model_attrs(attrs: tuple[tuple[str, str], ...]) -> str:
+    """Render bounded projected attribute text."""
+    return (
+        "<dl class='xr-attrs'>"
+        + "".join(
+            f"<dt><span>{escape(key)}</span></dt><dd>{escape(value)}</dd>"
+            for key, value in attrs
+        )
+        + "</dl>"
+    )
+
+
+def _model_variable(var: DisplayVariable) -> str:
+    """Render a projected variable with independent accessible controls."""
+    attrs_id = f"attrs-{uuid.uuid4()}"
+    data_id = f"data-{uuid.uuid4()}"
+    indexed = " class='xr-has-index'" if var.is_index else ""
+    inherited = (
+        " <span title='Inherited coordinate'>(inherited)</span>"
+        if var.inherited
+        else ""
+    )
+    disabled = " disabled" if not var.attrs else ""
+    dims = ", ".join(escape(dim) for dim in var.dims)
+    return (
+        "<li class='xr-var-item'>"
+        f"<div class='xr-var-name'><span{indexed}>{escape(var.name)}</span>{inherited}</div>"  # noqa: E501
+        f"<div class='xr-var-dims'>({dims})</div>"
+        f"<div class='xr-var-dtype'>{escape(var.dtype)}</div>"
+        f"<div class='xr-var-preview xr-preview'>{escape(var.preview)}</div>"
+        f"<input id='{attrs_id}' class='xr-var-attrs-in' type='checkbox'{disabled} aria-label='Show attributes'>"  # noqa: E501
+        f"<label for='{attrs_id}' title='Show/Hide attributes'>{_icon('icon-file-text2')}</label>"  # noqa: E501
+        f"<input id='{data_id}' class='xr-var-data-in' type='checkbox' aria-label='Show data'>"  # noqa: E501
+        f"<label for='{data_id}' title='Show/Hide data repr'>{_icon('icon-database')}</label>"  # noqa: E501
+        f"<div class='xr-var-attrs'>{_model_attrs(var.attrs)}</div>"
+        f"<div class='xr-var-data'><pre>{escape(var.details)}</pre></div></li>"
+    )
+
+
+def _model_indexes(indexes: tuple[DisplayIndex, ...]) -> str:
+    """Render projected index summaries."""
+    rows = []
+    for index in indexes:
+        control = f"index-{uuid.uuid4()}"
+        rows.append(
+            "<li class='xr-var-item'>"
+            f"<div class='xr-index-name'><div>{escape(index.name)}</div></div>"
+            f"<div class='xr-index-preview'>{escape(index.type_name)}: {escape(index.summary)}</div><div></div>"  # noqa: E501
+            f"<input id='{control}' class='xr-index-data-in' type='checkbox' aria-label='Show index'>"  # noqa: E501
+            f"<label for='{control}' title='Show/Hide index repr'>{_icon('icon-database')}</label>"  # noqa: E501
+            f"<div class='xr-index-data'><pre>{escape(index.summary)}</pre></div></li>"
+        )
+    return "<ul class='xr-var-list'>" + "".join(rows) + "</ul>"
+
+
+def _model_node(
+    node: DisplayNode,
+    settings: DisplaySettings,
+    *,
+    tree: bool = False,
+    array: bool = False,
+) -> str:
+    """Render dataset sections and recursively connected tree children."""
+    sections = []
+    if tree and node.children:
+        children = "".join(
+            _wrap_datatree_repr(
+                "<div class='xr-header'><div class='xr-group-name'>"
+                + escape(child.name or child.path)
+                + "</div></div><ul class='xr-sections'>"
+                + _model_node(child, settings, tree=True)
+                + "</ul>",
+                end=i == len(node.children) - 1,
+            )
+            for i, child in enumerate(node.children)
+        )
+        sections.append(
+            collapsible_section(
+                "Groups", details=children, n_items=len(node.children), collapsed=False
+            )
+        )
+    if not array:
+        sections.append(
+            collapsible_section(
+                "Dimensions",
+                inline_details=format_dims(
+                    dict(node.sizes),
+                    {v.name: True for v in node.coordinates if v.is_index},
+                ),
+                enabled=False,
+                collapsed=True,
+            )
+        )
+    for label, values, expanded in (
+        ("Coordinates", node.coordinates, settings.expand_coords),
+        ("Data variables", node.data_vars, settings.expand_data_vars),
+    ):
+        if values or (label == "Data variables" and not array):
+            rows = (
+                "<ul class='xr-var-list'>"
+                + "".join(map(_model_variable, values))
+                + "</ul>"
+            )
+            sections.append(
+                collapsible_section(
+                    label, details=rows, n_items=len(values), collapsed=not expanded
+                )
+            )
+    indexes = tuple(
+        index
+        for index in node.indexes
+        if settings.default_indexes
+        or index.type_name not in ("PandasIndex", "PandasMultiIndex")
+    )
+    if indexes:
+        sections.append(
+            collapsible_section(
+                "Indexes",
+                details=_model_indexes(indexes),
+                n_items=len(indexes),
+                collapsed=not settings.expand_indexes,
+            )
+        )
+    if node.attrs:
+        sections.append(
+            collapsible_section(
+                "Attributes",
+                details=_model_attrs(node.attrs),
+                n_items=len(node.attrs),
+                collapsed=not settings.expand_attrs,
+            )
+        )
+    return "".join(
+        f"<li class='xr-section-item'>{section}</li>" for section in sections
+    )
+
+
+def render_html(model: DisplayModel, settings: DisplaySettings | None = None) -> str:
+    """Render an owned metadata snapshot as self-contained notebook HTML.
+
+    Parameters
+    ----------
+    model : DisplayModel
+        A bounded snapshot produced by the owned public metadata projection.
+    settings : DisplaySettings, optional
+        Initial expansion states and text formatting limits.
+
+    Returns
+    -------
+    str
+        Escaped HTML with self-contained styling and keyboard controls.
+
+    """
+    from ._metadata import display_settings
+    from .formatting import render_text
+
+    settings = settings or display_settings()
+    fallback = escape(render_text(model, settings))
+    if xr.get_options().get("display_style") == "text":
+        return f"<pre>{fallback}</pre>"
+    (css,) = _load_static_files()
+    header = f"<div class='xr-obj-type'>{escape(model.title)}</div>"
+    if model.name is not None:
+        header += f"<div class='xr-obj-name'>{escape(repr(model.name))}</div>"
+    if model.kind == "array":
+        header += format_dims(
+            dict(model.node.sizes),
+            {v.name: True for v in model.node.coordinates if v.is_index},
+        )
+    body = _model_node(
+        model.node, settings, tree=model.kind == "tree", array=model.kind == "array"
+    )
+    if model.kind == "array" and model.variable is not None:
+        control = f"section-{uuid.uuid4()}"
+        checked = " checked" if settings.expand_data else ""
+        var = model.variable
+        array = (
+            "<li class='xr-section-item'><div class='xr-array-wrap'>"
+            f"<input id='{control}' class='xr-array-in' type='checkbox'{checked} aria-label='Show data'>"  # noqa: E501
+            f"<label for='{control}' title='Show/Hide data repr'>{_icon('icon-database')}</label>"  # noqa: E501
+            f"<div class='xr-array-preview xr-preview'><span>{escape(var.preview)}</span></div>"  # noqa: E501
+            f"<div class='xr-array-data'><pre>{escape(var.details)}</pre></div></div></li>"  # noqa: E501
+        )
+        body = array + body
+    for label, content in model.sections:
+        body += f"<li class='xr-section-item'>{collapsible_section(escape(label), details=f'<pre>{escape(content)}</pre>', n_items=1)}</li>"  # noqa: E501
+    return (
+        "<div class='faninsar-display'>"
+        f"<style>{css}</style><pre class='xr-text-repr-fallback'>{fallback}</pre>"
+        "<div class='xr-wrap' style='display:none'>"
+        f"<div class='xr-header'>{header}</div><ul class='xr-sections'>{body}</ul></div></div>"  # noqa: E501
+    )

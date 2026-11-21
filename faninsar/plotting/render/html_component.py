@@ -24,7 +24,7 @@ from dominate.tags import (
 )
 from dominate.util import raw
 
-from faninsar.plotting.render.formatting_html import short_index_repr_html
+from faninsar.plotting.render.formatting_html import _icon, short_index_repr_html
 
 if TYPE_CHECKING:
     from collections.abc import Hashable
@@ -35,14 +35,6 @@ li.is_inline = True
 span.is_inline = True
 div.is_inline = True
 label.is_inline = True
-
-
-def _icon(icon_name: str) -> str:
-    """Return an SVG icon in HTML."""
-    # icon_name should be defined in xarray/static/html/icon-svg-inline.html
-    return (
-        f"<svg class='icon xr-{icon_name}'><use xlink:href='#{icon_name}'></use></svg>"
-    )
 
 
 attrs_icon = raw(_icon("icon-file-text2"))

@@ -1,0 +1,325 @@
+/* Adapted from xarray 2025.12.0, BSD-3-Clause; see LICENSE-xarray.txt. */
+.faninsar-display { --xr-font-color0: var(--jp-content-font-color0, #111); --xr-font-color2: var(--jp-content-font-color2, #666); --xr-font-color3: var(--jp-content-font-color3, #999); --xr-border-color: var(--jp-border-color2, #ccc); --xr-disabled-color: var(--jp-layout-color3, #999); --xr-background-color: var(--jp-layout-color0, white); --xr-background-color-row-even: var(--jp-layout-color1, #f7f7f7); --xr-background-color-row-odd: var(--jp-layout-color2, #eee); }
+.faninsar-display .xr-wrap {
+  display: block !important;
+  min-width: 300px;
+  max-width: 700px;
+  line-height: 1.6;
+}
+.faninsar-display .xr-text-repr-fallback {
+  /* fallback to plain text repr when CSS is not injected (untrusted notebook) */
+  display: none;
+}
+.faninsar-display .xr-header {
+  padding-top: 6px;
+  padding-bottom: 6px;
+  margin-bottom: 4px;
+  border-bottom: solid 1px var(--xr-border-color);
+}
+.faninsar-display .xr-header > div,
+.faninsar-display .xr-header > ul {
+  display: inline;
+  margin-top: 0;
+  margin-bottom: 0;
+}
+.faninsar-display .xr-obj-type,
+.faninsar-display .xr-obj-name,
+.faninsar-display .xr-group-name {
+  margin-left: 2px;
+  margin-right: 10px;
+}
+.faninsar-display .xr-group-name::before {
+  content: "📁";
+  padding-right: 0.3em;
+}
+.faninsar-display .xr-group-name,
+.faninsar-display .xr-obj-type {
+  color: var(--xr-font-color2);
+}
+.faninsar-display .xr-sections {
+  padding-left: 0 !important;
+  display: grid;
+  grid-template-columns: 150px auto auto 1fr 0 20px 0 20px;
+  margin-block-start: 0;
+  margin-block-end: 0;
+}
+.faninsar-display .xr-section-item {
+  display: contents;
+}
+.faninsar-display .xr-section-item input {
+  display: inline-block;
+  opacity: 0;
+  height: 0;
+  margin: 0;
+}
+.faninsar-display .xr-section-item input + label {
+  color: var(--xr-disabled-color);
+  border: 2px solid transparent !important;
+}
+.faninsar-display .xr-section-item input:enabled + label {
+  cursor: pointer;
+  color: var(--xr-font-color2);
+}
+.faninsar-display .xr-section-item input:focus + label {
+  border: 2px solid var(--xr-font-color0) !important;
+}
+.faninsar-display .xr-section-item input:enabled + label:hover {
+  color: var(--xr-font-color0);
+}
+.faninsar-display .xr-section-summary {
+  grid-column: 1;
+  color: var(--xr-font-color2);
+  font-weight: 500;
+}
+.faninsar-display .xr-section-summary > span {
+  display: inline-block;
+  padding-left: 0.5em;
+}
+.faninsar-display .xr-section-summary-in:disabled + label {
+  color: var(--xr-font-color2);
+}
+.faninsar-display .xr-section-summary-in + label:before {
+  display: inline-block;
+  content: "►";
+  font-size: 11px;
+  width: 15px;
+  text-align: center;
+}
+.faninsar-display .xr-section-summary-in:disabled + label:before {
+  color: var(--xr-disabled-color);
+}
+.faninsar-display .xr-section-summary-in:checked + label:before {
+  content: "▼";
+}
+.faninsar-display .xr-section-summary-in:checked + label > span {
+  display: none;
+}
+.faninsar-display .xr-section-summary,
+.faninsar-display .xr-section-inline-details {
+  padding-top: 4px;
+}
+.faninsar-display .xr-section-inline-details {
+  grid-column: 2 / -1;
+}
+.faninsar-display .xr-section-details {
+  display: none;
+  grid-column: 1 / -1;
+  margin-top: 4px;
+  margin-bottom: 5px;
+}
+.faninsar-display .xr-section-summary-in:checked ~ .xr-section-details {
+  display: contents;
+}
+.faninsar-display .xr-group-box {
+  display: inline-grid;
+  grid-template-columns: 0px 20px auto;
+  width: 100%;
+}
+.faninsar-display .xr-group-box-vline {
+  grid-column-start: 1;
+  border-right: 0.2em solid;
+  border-color: var(--xr-border-color);
+  width: 0px;
+}
+.faninsar-display .xr-group-box-hline {
+  grid-column-start: 2;
+  grid-row-start: 1;
+  height: 1em;
+  width: 20px;
+  border-bottom: 0.2em solid;
+  border-color: var(--xr-border-color);
+}
+.faninsar-display .xr-group-box-contents {
+  grid-column-start: 3;
+}
+.faninsar-display .xr-array-wrap {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: 20px auto;
+}
+.faninsar-display .xr-array-wrap > label {
+  grid-column: 1;
+  vertical-align: top;
+}
+.faninsar-display .xr-preview {
+  color: var(--xr-font-color3);
+}
+.faninsar-display .xr-array-preview,
+.faninsar-display .xr-array-data {
+  padding: 0 5px !important;
+  grid-column: 2;
+}
+.faninsar-display .xr-array-data,
+.faninsar-display .xr-array-in:checked ~ .xr-array-preview {
+  display: none;
+}
+.faninsar-display .xr-array-in:checked ~ .xr-array-data,
+.faninsar-display .xr-array-preview {
+  display: inline-block;
+}
+.faninsar-display .xr-dim-list {
+  display: inline-block !important;
+  list-style: none;
+  padding: 0 !important;
+  margin: 0;
+}
+.faninsar-display .xr-dim-list li {
+  display: inline-block;
+  padding: 0;
+  margin: 0;
+}
+.faninsar-display .xr-dim-list:before {
+  content: "(";
+}
+.faninsar-display .xr-dim-list:after {
+  content: ")";
+}
+.faninsar-display .xr-dim-list li:not(:last-child):after {
+  content: ",";
+  padding-right: 5px;
+}
+.faninsar-display .xr-has-index {
+  font-weight: bold;
+}
+.faninsar-display .xr-var-list,
+.faninsar-display .xr-var-item {
+  display: contents;
+}
+.faninsar-display .xr-var-item > div,
+.faninsar-display .xr-var-item label,
+.faninsar-display .xr-var-item > .xr-var-name span {
+  background-color: var(--xr-background-color-row-even);
+  border-color: var(--xr-background-color-row-odd);
+  margin-bottom: 0;
+  padding-top: 2px;
+}
+.faninsar-display .xr-var-item > .xr-var-name:hover span {
+  padding-right: 5px;
+}
+.faninsar-display .xr-var-list > li:nth-child(odd) > div,
+.faninsar-display .xr-var-list > li:nth-child(odd) > label,
+.faninsar-display .xr-var-list > li:nth-child(odd) > .xr-var-name span {
+  background-color: var(--xr-background-color-row-odd);
+  border-color: var(--xr-background-color-row-even);
+}
+.faninsar-display .xr-var-name {
+  grid-column: 1;
+}
+.faninsar-display .xr-var-dims {
+  grid-column: 2;
+}
+.faninsar-display .xr-var-dtype {
+  grid-column: 3;
+  text-align: right;
+  color: var(--xr-font-color2);
+}
+.faninsar-display .xr-var-preview {
+  grid-column: 4;
+}
+.faninsar-display .xr-index-preview {
+  grid-column: 2 / 5;
+  color: var(--xr-font-color2);
+}
+.faninsar-display .xr-var-name,
+.faninsar-display .xr-var-dims,
+.faninsar-display .xr-var-dtype,
+.faninsar-display .xr-preview,
+.faninsar-display .xr-attrs dt {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding-right: 10px;
+}
+.faninsar-display .xr-var-name:hover,
+.faninsar-display .xr-var-dims:hover,
+.faninsar-display .xr-var-dtype:hover,
+.faninsar-display .xr-attrs dt:hover {
+  overflow: visible;
+  width: auto;
+  z-index: 1;
+}
+.faninsar-display .xr-var-attrs,
+.faninsar-display .xr-var-data,
+.faninsar-display .xr-index-data {
+  display: none;
+  border-top: 2px dotted var(--xr-background-color);
+  padding-bottom: 20px !important;
+  padding-top: 10px !important;
+}
+.faninsar-display .xr-var-attrs-in + label,
+.faninsar-display .xr-var-data-in + label,
+.faninsar-display .xr-index-data-in + label {
+  padding: 0 1px;
+}
+.faninsar-display .xr-var-attrs-in:checked ~ .xr-var-attrs,
+.faninsar-display .xr-var-data-in:checked ~ .xr-var-data,
+.faninsar-display .xr-index-data-in:checked ~ .xr-index-data {
+  display: block;
+}
+.faninsar-display .xr-var-data > table {
+  float: right;
+}
+.faninsar-display .xr-var-data > pre,
+.faninsar-display .xr-index-data > pre,
+.faninsar-display .xr-var-data > table > tbody > tr {
+  background-color: transparent !important;
+}
+.faninsar-display .xr-var-name span,
+.faninsar-display .xr-var-data,
+.faninsar-display .xr-index-name div,
+.faninsar-display .xr-index-data,
+.faninsar-display .xr-attrs {
+  padding-left: 25px !important;
+}
+.faninsar-display .xr-attrs,
+.faninsar-display .xr-var-attrs,
+.faninsar-display .xr-var-data,
+.faninsar-display .xr-index-data {
+  grid-column: 1 / -1;
+}
+.faninsar-display dl.xr-attrs {
+  padding: 0;
+  margin: 0;
+  display: grid;
+  grid-template-columns: 125px auto;
+}
+.faninsar-display .xr-attrs dt,
+.faninsar-display .xr-attrs dd {
+  padding: 0;
+  margin: 0;
+  float: left;
+  padding-right: 10px;
+  width: auto;
+}
+.faninsar-display .xr-attrs dt {
+  font-weight: normal;
+  grid-column: 1;
+}
+.faninsar-display .xr-attrs dt:hover span {
+  display: inline-block;
+  background: var(--xr-background-color);
+  padding-right: 10px;
+}
+.faninsar-display .xr-attrs dd {
+  grid-column: 2;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.faninsar-display .xr-icon-database,
+.faninsar-display .xr-icon-file-text2,
+.faninsar-display .xr-no-icon {
+  display: inline-block;
+  vertical-align: middle;
+  width: 1em;
+  height: 1.5em !important;
+  stroke-width: 0;
+  stroke: currentColor;
+  fill: currentColor;
+}
+.faninsar-display .xr-var-attrs-in:checked + label > .xr-icon-file-text2,
+.faninsar-display .xr-var-data-in:checked + label > .xr-icon-database,
+.faninsar-display .xr-index-data-in:checked + label > .xr-icon-database {
+  color: var(--xr-font-color0);
+  filter: drop-shadow(1px 1px 5px var(--xr-font-color2));
+  stroke-width: 0.8px;
+}
