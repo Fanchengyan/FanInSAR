@@ -118,7 +118,7 @@ def test_scene_metadata_is_a_real_dataset_without_reads(
         ("IW2", "IW2-200"),
     ]
     np.testing.assert_array_equal(
-        view.coords["available"].values,
+        view.available().values,
         np.ones((2, 2), dtype=bool),
     )
     assert "local_tag" not in view.coords
@@ -143,6 +143,27 @@ def test_scene_metadata_is_a_real_dataset_without_reads(
     # Selecting labels must also stay metadata-only.
     narrowed = view.sel(dates=np.datetime64("2024-01-13"))
     assert narrowed.dims == {"bursts": 2, "y": 4, "x": 6}
+
+
+def test_scene_availability_follows_observation_selection(tmp_path: Path) -> None:
+    """Inventory and layer availability retain selected observation axes only."""
+    view = _stack_with_bursts(tmp_path).scenes
+    inventory = view.available()
+    assert type(inventory) is xr.DataArray
+    assert inventory.dtype == np.dtype(bool)
+    assert inventory.dims == ("dates", "bursts")
+    assert "available" not in view.coords
+    xr.testing.assert_equal(inventory, view.available("slc"))
+    selected = view.sel(dates=np.datetime64("2024-01-13")).isel(bursts=[1, 0])
+    assert selected.available("amplitude").dims == ("bursts",)
+    np.testing.assert_array_equal(selected.available("amplitude").values, [True, True])
+    scalar = view.isel(dates=0, bursts=0).available()
+    assert scalar.dims == ()
+    assert bool(scalar.item())
+    empty = view.sel(dates=slice("2030-01-01", "2030-12-31")).available()
+    assert empty.shape == (0, 2)
+    with pytest.raises(KeyError):
+        view.available("unknown_layer")
 
 
 def test_scene_native_scalar_and_list_selection(tmp_path: Path) -> None:

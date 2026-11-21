@@ -111,7 +111,7 @@ def test_stack_interferograms_is_an_indexed_dataset(tmp_path: Path) -> None:
     assert view.coords["secondary"].values[0] == np.datetime64("2024-01-13", "ns")
     assert view.coords["reference"].values == np.datetime64("2024-01-01", "ns")
     assert view.coords["pairs"].values.tolist() == ["20240101_20240113"]
-    assert bool(view.coords["available_coherence"].values[0]) is True
+    assert bool(view.available("coherence").values[0]) is True
     values = view.isel(pairs=0, y=slice(0, 2), x=slice(0, 2))
     assert values["complex"].values[1, 1] == np.complex64(np.exp(0.7j))
     assert np.isnan(values["complex"].values[0, 0].real)
@@ -177,6 +177,10 @@ def test_ifg_optional_coherence_is_never_fabricated(tmp_path: Path) -> None:
     view = stack.interferograms
     assert "coherence" not in view.data_vars
     assert "available_coherence" not in view.coords
+    np.testing.assert_array_equal(view.available("coherence").values, [False])
+    np.testing.assert_array_equal(view.available("unwrapped_phase").values, [False])
+    with pytest.raises(KeyError):
+        view.available("unknown_layer")
     assert "complex" in view.data_vars
 
 

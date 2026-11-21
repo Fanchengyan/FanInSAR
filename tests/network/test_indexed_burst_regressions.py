@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import numpy as np
+import pytest
 import xarray as xr
 
 from faninsar.io.storage.ifg_store import ifg_artifact_dir, write_ifg_artifact
@@ -56,7 +57,7 @@ def _scene_stack(tmp_path: Path) -> object:
     return stack
 
 
-def _write_burst_ifgs(stack: object) -> None:
+def _write_burst_ifgs(stack: object, *, mixed_coherence: bool = False) -> None:
     """Commit one burst IFG per physical burst and no merged IFG."""
     primary = stack._scene_provider()["20240101"].store.write_id
     secondary = stack._scene_provider()["20240113"].store.write_id
@@ -83,6 +84,11 @@ def _write_burst_ifgs(stack: object) -> None:
                 "secondary": secondary,
             },
             complex_ifg=np.full((8, 8), value + 0.0j, dtype=np.complex64),
+            coherence=(
+                np.full((8, 8), 0.5, dtype=np.float32)
+                if mixed_coherence and burst_id == FIRST_ID
+                else None
+            ),
             valid_mask=np.ones((8, 8), dtype=bool),
             representation="burst",
             burst_id=burst_id,
@@ -148,8 +154,9 @@ def test_interferograms_expose_native_burst_axis_when_only_bursts_committed(
         ("IW2", SECOND_ID),
     ]
     assert view.attrs["representation"] == "burst"
-    assert view.coords["available_complex"].dims == ("pairs", "bursts")
-    assert view.coords["available_complex"].values.all()
+    assert "available_complex" not in view.coords
+    assert view.available("complex").dims == ("pairs", "bursts")
+    assert view.available("complex").values.all()
 
     first = view.isel(pairs=0, bursts=0)["complex"].values
     second = view.isel(pairs=0, bursts=1)["complex"].values
@@ -290,3 +297,25 @@ def test_corrected_ion_variables_use_the_corrected_product_support(
     with rasterio.open(report.paths[0]) as dataset:
         np.testing.assert_allclose(dataset.read(1)[0, 0], 0.0)
         np.testing.assert_array_equal(dataset.dataset_mask()[0, 0], 0)
+
+
+def test_availability_follows_burst_and_pair_selection(tmp_path: Path) -> None:
+    """Per-layer availability reports mixed committed bursts without raster reads."""
+    stack = _scene_stack(tmp_path)
+    _write_burst_ifgs(stack, mixed_coherence=True)
+    view = stack.interferograms
+    availability = view.available("coherence")
+    assert type(availability) is xr.DataArray
+    assert availability.dtype == np.dtype(bool)
+    assert availability.dims == ("pairs", "bursts")
+    np.testing.assert_array_equal(availability.values, [[True, False]])
+    np.testing.assert_array_equal(
+        view.available("unwrapped_phase").values, [[False, False]]
+    )
+    assert not any(name.startswith("available_") for name in view.coords)
+    selected = view.isel(pairs=0, bursts=[1, 0]).available("coherence")
+    assert selected.dims == ("bursts",)
+    np.testing.assert_array_equal(selected.values, [False, True])
+    assert not bool(view.isel(pairs=0, bursts=1).available("coherence").item())
+    with pytest.raises(KeyError):
+        view.available("unknown_layer")

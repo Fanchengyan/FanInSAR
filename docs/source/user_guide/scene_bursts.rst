@@ -100,3 +100,19 @@ legend and does not color or style outlines by date. Every GeoDataFrame row is
 retained. Drawing display-deduplicates identical geometry and identical
 ``Burst`` / ``Absolute burst ID`` text; remaining identities are a right-hand
 callout column with leaders to a representative centroid.
+
+Query product availability
+--------------------------
+
+Use ``available()`` on a produced Stack to inspect observation availability
+without loading raster values::
+
+   scene_inventory = stack.scenes.available()
+   slc_available = stack.scenes.available("slc")
+   unwrapped_available = stack.interferograms.available("unwrapped_phase")
+
+The boolean DataArray follows the selected observation labels. Scene results
+use ``dates``, interferogram results use ``pairs``, and burst views also use
+``bursts`` when retained. Omit the variable on a scene view to query inventory.
+A recognized but unproduced variable returns false; an unknown variable raises
+``KeyError``.

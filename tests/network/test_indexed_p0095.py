@@ -169,7 +169,8 @@ def test_getattr_forwards_data_vars_and_coords_but_keeps_methods(
     assert isinstance(view.slc, xr.DataArray)
     assert isinstance(view.dates, xr.DataArray)
     assert isinstance(view.bursts, xr.DataArray)
-    assert isinstance(view.available, xr.DataArray)
+    assert callable(view.available)
+    assert isinstance(view.available(), xr.DataArray)
     assert isinstance(view.reference, xr.DataArray)
     assert type(view.dates) is xr.DataArray
     assert not isinstance(view.dates, Acquisition)
@@ -258,8 +259,8 @@ def test_reference_available_labels_and_hidden_source_coords(
     assert view.reference.values == np.datetime64("2024-01-01", "ns")
     assert view.coords["reference"].dims == ()
     assert "present" not in view.coords
-    assert "available" in view.coords
-    assert view.available.dims == ("dates", "bursts")
+    assert "available" not in view.coords
+    assert view.available().dims == ("dates", "bursts")
     assert "source_write_id" not in view.coords
     assert "local_tag" not in view.coords
     assert view["amplitude"].attrs["long_name"] == "SLC amplitude"

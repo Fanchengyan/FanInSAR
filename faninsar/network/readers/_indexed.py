@@ -447,12 +447,15 @@ class IndexedCollection:
         provenance_records: dict[ObservationKey, dict[str, str]] | None = None,
         pinned_acquisitions: tuple[Any, ...] | None = None,
         layout_generation: tuple[Path, str | None] | None = None,
+        availability: dict[str, dict[ObservationKey, _ObservationSource | None]]
+        | None = None,
     ) -> None:
         self._dataset = dataset
         self._family = family
         self._obs_dims = tuple(obs_dims)
         self._obs_keys = list(obs_keys)
         self._sources = sources
+        self._availability = sources if availability is None else availability
         self._specs = specs
         self._frame = frame
         self._attrs = dict(attrs)
@@ -618,6 +621,7 @@ class IndexedCollection:
             provenance_records=self._provenance_records,
             pinned_acquisitions=self._pinned_acquisitions,
             layout_generation=self._layout_generation,
+            availability=self._availability,
         )
 
     def _from_selected(
@@ -657,6 +661,7 @@ class IndexedCollection:
             },
             pinned_acquisitions=self._pinned_acquisitions,
             layout_generation=self._layout_generation,
+            availability=self._availability,
         )
 
     def _resolve_selection_keys(self, dataset: xr.Dataset) -> list[ObservationKey]:
@@ -1208,6 +1213,19 @@ def _scene_sources_for_view(
     }
 
 
+_SCENE_GEOMETRY_NAMES = (
+    "latitude",
+    "longitude",
+    "height",
+    "incidence",
+    "azimuth",
+    "geom_flags",
+    "los_east",
+    "los_north",
+    "los_up",
+)
+
+
 def _scene_geometry_sources(
     stack: Stack, provider: Any, frame: _SpatialFrame
 ) -> tuple[dict[str, _ObservationSource], dict[str, _VariableSpec]]:
@@ -1223,17 +1241,7 @@ def _scene_geometry_sources(
     product = open_product(reference.root, kind=SCENE_KIND)
     sources: dict[str, _ObservationSource] = {}
     specs: dict[str, _VariableSpec] = {}
-    for name in (
-        "latitude",
-        "longitude",
-        "height",
-        "incidence",
-        "azimuth",
-        "geom_flags",
-        "los_east",
-        "los_north",
-        "los_up",
-    ):
+    for name in _SCENE_GEOMETRY_NAMES:
         if name not in committed:
             continue
         asset_kind = AssetKind.LABEL if name == "geom_flags" else AssetKind.LOS
@@ -1341,22 +1349,20 @@ def build_scene_collection(
                     burst_keys.append(value)
         burst_keys.sort(key=lambda item: (str(item[0]), str(item[1])))
         obs_keys: list[ObservationKey] = []
-        present = np.zeros((len(ordered), len(burst_keys)), dtype=bool)
         sources: dict[str, dict[ObservationKey, _ObservationSource | None]] = {
             name: {} for name in _scene_specs()
         }
-        for date_index, (date, store) in enumerate(ordered.items()):
+        for date, store in ordered.items():
             view = provider._bound(store)
             identity = identities[date]
             unit_map: dict[tuple[str, str], list[str]] = {}
             for unit in store.units:
                 unit_map.setdefault(identity[unit.tag], []).append(unit.tag)
             product = products[(date,)]
-            for burst_index, burst_key in enumerate(burst_keys):
+            for burst_key in burst_keys:
                 tags = unit_map.get(burst_key)
                 obs_key: ObservationKey = (date, burst_key)
                 obs_keys.append(obs_key)
-                present[date_index, burst_index] = tags is not None
                 provenance_records[obs_key] = {
                     "source_write_id": product.write_id,
                     "local_tag": "" if tags is None else ",".join(tags),
@@ -1371,7 +1377,7 @@ def build_scene_collection(
                 ).items():
                     sources[name][obs_key] = source
         dims = (_DATE_AXIS, _BURST_AXIS, "y", "x")
-        coords = _scene_burst_coords(ordered, burst_keys, present, private_attrs, frame)
+        coords = _scene_burst_coords(ordered, burst_keys, private_attrs, frame)
         private_attrs.update(
             {
                 "representation": "burst",
@@ -1444,7 +1450,6 @@ def build_scene_collection(
 def _scene_burst_coords(
     ordered: Mapping[str, Any],
     burst_keys: list[tuple[str, Any]],
-    present: np.ndarray,
     attrs: dict[str, Any],
     frame: _SpatialFrame,
 ) -> dict[str, Any]:
@@ -1459,7 +1464,6 @@ def _scene_burst_coords(
         _BURST_AXIS: (_BURST_AXIS, index),
         **{name: (name, values) for name, values in frame.pixel_coords().items()},
         "reference": _datetime64(attrs["reference"]),
-        "available": ((_DATE_AXIS, _BURST_AXIS), present),
     }
 
 
@@ -1970,7 +1974,6 @@ def _ifg_source(
 def _ifg_pair_coords(
     pairs: list[tuple[str, str]],
     reference: str,
-    presence: Mapping[str, list[bool]],
     frame: _SpatialFrame,
 ) -> dict[str, Any]:
     """Return pair endpoint, Reference, and presence coordinates."""
@@ -1982,8 +1985,6 @@ def _ifg_pair_coords(
         "secondary": (_PAIR_AXIS, np.asarray([_datetime64(s) for _, s in pairs])),
         "reference": _datetime64(reference),
     }
-    for name, values in presence.items():
-        coords[f"available_{name}"] = (_PAIR_AXIS, np.asarray(values, dtype=bool))
     return coords
 
 
@@ -2145,8 +2146,6 @@ def _build_burst_interferogram_collection(
         "secondary": (_PAIR_AXIS, np.asarray(secondary)),
         "reference": _datetime64(stack.reference),
     }
-    for name, values in present.items():
-        coords[f"available_{name}"] = ((_PAIR_AXIS, _BURST_AXIS), values)
     private_attrs = {
         "mission": _ifg_mission(stack),
         "domain": first_store.domain,
@@ -2303,7 +2302,7 @@ def _build_merged_interferogram_collection(
         "timezone": "UTC",
     }
     specs = _ifg_specs(presence)
-    coords = _ifg_pair_coords(pairs, stack.reference, presence, frame)
+    coords = _ifg_pair_coords(pairs, stack.reference, frame)
     provenance_records = {
         key: {"source_write_id": product.write_id} for key, product in products.items()
     }
@@ -2457,7 +2456,6 @@ def build_interferogram_collection(
     coords = _ifg_pair_coords(
         [store.pair for store in stores],
         stack.reference,
-        presence,
         frame,
     )
     provenance_records = {
@@ -4099,6 +4097,72 @@ class _ProductDataset(FanInSARDisplayMixin, xr.Dataset):
 
     __slots__ = ("_faninsar_source", "_faninsar_supports")
 
+    def _available(self, variable: str | None) -> xr.DataArray:
+        """Return source inventory aligned with the current observation labels."""
+        source = getattr(self, "_faninsar_source", None) or _source_view(self)
+        if source is None or not _qualified_labels(self, source):
+            reject_invalid_state("availability requires a qualified physical source")
+        if source._family == "scene":
+            known = set(_scene_specs()) | set(_SCENE_GEOMETRY_NAMES)
+            name = "slc" if variable is None else variable
+        else:
+            optional = {
+                "coherence",
+                "unwrapped_phase",
+                "connected_components",
+                "complex_ion",
+                "wrapped_ion",
+                "amplitude_ion",
+                "unwrapped_ion",
+                "connected_components_ion",
+            }
+            known = set(_ifg_specs(optional)) | set(source._availability)
+            name = variable
+        if name not in known:
+            logger.error("unknown availability variable: %r", name)
+            raise KeyError(name)
+        presence = source._availability.get(name, {})
+        labels_per_axis = []
+        for position, axis in enumerate(source._obs_dims):
+            labels = source._dataset_axis_labels(source._dataset, axis)
+            if labels is None:
+                labels = list(dict.fromkeys(key[position] for key in source._obs_keys))
+            labels_per_axis.append(labels)
+        shape = tuple(len(labels) for labels in labels_per_axis)
+        values = np.zeros(shape, dtype=bool)
+        for positions in itertools.product(*(range(size) for size in shape)):
+            key = tuple(labels_per_axis[i][pos] for i, pos in enumerate(positions))
+            values[positions] = presence.get(key, presence.get(())) is not None
+        coords: dict[str, Any] = {}
+        for axis, labels in zip(source._obs_dims, labels_per_axis, strict=True):
+            if axis == _DATE_AXIS:
+                coords[axis] = (
+                    axis,
+                    np.asarray(
+                        [_datetime64(str(v)) for v in labels], dtype="datetime64[ns]"
+                    ),
+                )
+            elif axis == _BURST_AXIS:
+                coords[axis] = (
+                    axis,
+                    pd.MultiIndex.from_tuples(labels, names=("subswath", "burst_id")),
+                )
+            else:
+                coords[axis] = (axis, labels)
+        result = xr.DataArray(values, dims=source._obs_dims, coords=coords)
+        if _BURST_AXIS in result.dims and "burst_id" in self.dims:
+            result = result.sel(subswath=self.coords["subswath"].item())
+        elif _BURST_AXIS in result.dims and "subswath" in self.dims:
+            result = result.sel(burst_id=self.coords["burst_id"].item())
+        for axis in source._obs_dims:
+            if axis in result.dims and axis not in self.dims:
+                if axis == _BURST_AXIS and ({"burst_id", "subswath"} & set(self.dims)):
+                    continue
+                if result.sizes[axis] == 1:
+                    result = result.isel({axis: 0}, drop=axis not in self.coords)
+        result.name = "available" if variable is None else f"available_{variable}"
+        return result
+
     def __getattribute__(self, name: str) -> Any:
         if name in {"merge_bursts", "geocode"} and not _has_scientific_capability(
             self, name
@@ -4397,6 +4461,27 @@ class SceneDataset(_ProductDataset):
 
     __slots__ = ()
 
+    def available(self, variable: str | None = None) -> xr.DataArray:
+        """Return observation inventory or availability of a scientific variable.
+
+        Parameters
+        ----------
+        variable : str, optional
+            Scientific variable to query. If omitted, query scene inventory.
+
+        Returns
+        -------
+        xarray.DataArray
+            Boolean availability on the selected observation axes.
+
+        Raises
+        ------
+        KeyError
+            If the variable is not recognized.
+
+        """
+        return self._available(variable)
+
     if TYPE_CHECKING:
         dates: xr.DataArray
         bursts: xr.DataArray
@@ -4416,6 +4501,27 @@ class InterferogramDataset(_ProductDataset):
     """Lazy native xarray Dataset over committed interferograms."""
 
     __slots__ = ()
+
+    def available(self, variable: str) -> xr.DataArray:
+        """Return observation availability of a scientific variable.
+
+        Parameters
+        ----------
+        variable : str
+            Scientific variable to query.
+
+        Returns
+        -------
+        xarray.DataArray
+            Boolean availability on the selected observation axes.
+
+        Raises
+        ------
+        KeyError
+            If the variable is not recognized.
+
+        """
+        return self._available(variable)
 
     if TYPE_CHECKING:
         pairs: xr.DataArray
