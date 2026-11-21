@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Self
 
@@ -3105,53 +3105,21 @@ class SceneLayers:
         )
 
     def _repr_html_(self) -> str:
-        """Return an xarray-style HTML summary without reading rasters."""
-        from html import escape
+        """Return an owned metadata-only HTML summary without reading rasters."""
+        import xarray as xr
 
-        from xarray.core.options import OPTIONS
-
-        from faninsar.plotting.render import formatting_html
-
-        if OPTIONS["display_style"] == "text":
-            return f"<pre>{escape(repr(self))}</pre>"
-
-        dims = dict(self.dims)
-        dims_html = formatting_html.format_dims(
-            dims, {"unit": self.indexes.get("unit")}
+        from faninsar.plotting.render._xarray_display import (
+            display_model,
+            html_from_model,
         )
-        dims_html += "<div>Dimensions without coordinates: y, x</div>"
-        header = [
-            "<div class='xr-obj-type'>faninsar.SceneLayers</div>",
-            f"<div class='xr-array-name'>{escape(repr(self._store.date_id))}</div>",
-            dims_html,
-        ]
-        raster_entries = [
-            {
-                "name": name,
-                "shape": self._layer_shape(name),
-                "frame": (
-                    "full"
-                    if name in _SCENE_GEOMETRY_LAYER_NAMES
-                    or name in _SCENE_LOS_LAYER_NAMES
-                    else ("full" if self._full or self._merge_on_read else "bbox")
-                ),
-                "available": name in self.layers,
-            }
-            for name in self.layers
-        ]
-        sections = [
-            formatting_html.collapsible_section(
-                "Dimensions",
-                inline_details=dims_html,
-                enabled=False,
-                collapsed=True,
-            ),
-            formatting_html.coord_section(self.coords),
-            formatting_html.raster_layer_section(raster_entries),
-            formatting_html.index_section(dict(self.indexes)),
-            formatting_html.attr_section(self.attrs),
-        ]
-        return formatting_html._obj_repr(self, header, sections)
+
+        dataset = xr.Dataset(coords=self.coords, attrs=self.attrs)
+        layers = "\n".join(f"{name}: {self._layer_shape(name)}" for name in self.layers)
+        model, settings = display_model(
+            self, dataset, sections=(("Raster layers", layers),)
+        )
+        model = replace(model, node=replace(model.node, sizes=tuple(self.dims.items())))
+        return html_from_model(model, settings)
 
 
 __all__ = [

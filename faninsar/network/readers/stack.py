@@ -2308,55 +2308,27 @@ class StackSceneCollection(dict):
         return f"{header}\n{self._frame().__repr__()}"
 
     def _repr_html_(self) -> str:
-        """Return an xarray-style summary of the actual date axis."""
-        from html import escape
-        from importlib import import_module
-
-        from xarray.core.options import OPTIONS
-
-        formatting_html = import_module("faninsar.plotting.render.formatting_html")
-        if OPTIONS["display_style"] == "text":
-            return f"<pre>{escape(repr(self))}</pre>"
-        dates = self.dates
-        dims = {"date": len(dates)}
-        date_index = pd.Index(dates)
-        coords = xr.Coordinates(
-            {"date": ("date", list(dates)), "reference": self.reference}
+        """Return an owned metadata-only summary of the date axis."""
+        from faninsar.plotting.render._xarray_display import (
+            display_model,
+            html_from_model,
         )
-        header = [
-            "<div class='xr-obj-type'>faninsar.StackSceneCollection</div>",
-            f"<div class='xr-array-name'>{escape(repr(self.reference))}</div>",
-            formatting_html.format_dims(dims, {"date": date_index}),
-        ]
-        entries = []
-        for date in dates:
-            view = self[date]
-            height, width = view.sizes["y"], view.sizes["x"]
-            entries.append(
-                {
-                    "name": date,
-                    "shape": (height, width),
-                    "frame": view.attrs["frame"],
-                    "available": True,
-                }
-            )
-        sections = [
-            formatting_html.collapsible_section(
-                "Dimensions",
-                inline_details=formatting_html.format_dims(dims, {"date": date_index}),
-                enabled=False,
-                collapsed=True,
-            ),
-            formatting_html.coord_section(coords),
-            formatting_html.raster_layer_section(entries),
-            formatting_html.index_section({"date": date_index}),
-            formatting_html.attr_section(
-                {
-                    "reference": self.reference,
-                    "dates": tuple(dates),
-                    "merge_on_read": self._merge_on_read,
-                    "layers": ("slc", "amplitude", "intensity", "phase"),
-                }
-            ),
-        ]
-        return formatting_html._obj_repr(self, header, sections)
+
+        dates = self.dates
+        dataset = xr.Dataset(
+            coords={"date": ("date", list(dates)), "reference": self.reference},
+            attrs={
+                "reference": self.reference,
+                "dates": tuple(dates),
+                "merge_on_read": self._merge_on_read,
+                "layers": ("slc", "amplitude", "intensity", "phase"),
+            },
+        )
+        layers = "\n".join(
+            f"{date}: {self[date].sizes['y']} x {self[date].sizes['x']}"
+            for date in dates
+        )
+        model, settings = display_model(
+            self, dataset, sections=(("Raster layers", layers),)
+        )
+        return html_from_model(model, settings)

@@ -143,6 +143,7 @@ faninsar = [
   "**/*.pdf",
   "**/*.pyi",
   "**/*.txt",
+  "plotting/render/static/*.css",
 ]
 
 [tool.setuptools.data-files]

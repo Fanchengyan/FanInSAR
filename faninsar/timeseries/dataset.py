@@ -8,6 +8,7 @@ import numpy as np
 import xarray as xr
 
 from faninsar.logging import reject, setup_logger
+from faninsar.plotting.render._xarray_display import FanInSARDisplayMixin
 
 if TYPE_CHECKING:
     from faninsar.timeseries.results import TimeSeries
@@ -15,20 +16,10 @@ if TYPE_CHECKING:
 logger = setup_logger(__name__)
 
 
-class TimeSeriesDataset(xr.Dataset):
+class TimeSeriesDataset(FanInSARDisplayMixin, xr.Dataset):
     """Native labeled view of a cumulative time-series result."""
 
     __slots__ = ()
-
-    def __repr__(self) -> str:
-        """Return the native summary with a FanInSAR-owned title."""
-        name = type(self).__name__
-        return super().__repr__().replace(f"<xarray.{name}>", f"<faninsar.{name}>", 1)
-
-    def _repr_html_(self) -> str:
-        """Return the native HTML summary with a FanInSAR-owned title."""
-        name = type(self).__name__
-        return super()._repr_html_().replace(f"xarray.{name}", f"faninsar.{name}", 1)
 
 
 def result_to_dataset(result: TimeSeries) -> TimeSeriesDataset:

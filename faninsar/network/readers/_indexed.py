@@ -20,7 +20,6 @@ import copy
 import itertools
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
-from html import escape
 from pathlib import Path
 from typing import (
     TYPE_CHECKING,
@@ -37,6 +36,12 @@ import xarray as xr
 
 from faninsar.logging import setup_logger
 from faninsar.network.products import AssetKind
+from faninsar.plotting.render._xarray_display import (
+    FanInSARDisplayMixin,
+    display_model,
+    html_from_model,
+)
+from faninsar.plotting.render.formatting import render_text
 from faninsar.processing.errors import reject_invalid_state
 
 if TYPE_CHECKING:
@@ -863,36 +868,18 @@ class IndexedCollection:
     # ---- display --------------------------------------------------------
 
     def _repr_html_(self) -> str:
-        """Return FanInSAR collection HTML that reuses native xarray sections."""
-        from xarray.core import formatting_html as formatter
-
-        title = _collection_title(self._family)
-        if xr.get_options()["display_style"] == "text":
-            return f"<pre>{escape(repr(self))}</pre>"
-        sections = [
-            formatter.dim_section(self._dataset),
-            formatter.coord_section(self._dataset.coords),
-            formatter.datavar_section(self._dataset.data_vars),
-        ]
-        indexes = formatter._get_indexes_dict(self._dataset.xindexes)
-        if indexes:
-            sections.append(formatter.index_section(indexes))
-        if self._dataset.attrs:
-            sections.append(formatter.attr_section(self._dataset.attrs))
-        header = [
-            f"<div class='xr-obj-type'>{escape(title)}</div>",
-            "<div class='xr-obj-type'>backed by xarray.Dataset</div>",
-        ]
-        return formatter._obj_repr(self._dataset, header, sections)
+        """Return an owned sample-free collection HTML representation."""
+        model, settings = display_model(
+            self, self._dataset, suffix=" backed by xarray.Dataset"
+        )
+        return html_from_model(model, settings)
 
     def __repr__(self) -> str:
-        """Return a sample-free FanInSAR collection text representation."""
-        title = _collection_title(self._family)
-        native = repr(self._dataset)
-        prefix = f"<{title}> backed by xarray.Dataset"
-        if native.startswith("<xarray.Dataset>"):
-            return prefix + native[len("<xarray.Dataset>") :]
-        return f"{prefix}\n{native}"
+        """Return an owned sample-free collection text representation."""
+        model, settings = display_model(
+            self, self._dataset, suffix=" backed by xarray.Dataset"
+        )
+        return render_text(model, settings)
 
     @property
     def provenance(self) -> xr.Dataset:
@@ -3462,7 +3449,7 @@ def _compatible_arrays(left: xr.DataArray, right: xr.DataArray) -> bool:
     )
 
 
-class InSARDataArray(xr.DataArray):
+class InSARDataArray(FanInSARDisplayMixin, xr.DataArray):
     """A source-qualified raster carrying its effective validity support."""
 
     __slots__ = ("_faninsar_source", "_faninsar_support")
@@ -4107,42 +4094,10 @@ def _select_supports(
     }
 
 
-class _ProductDataset(xr.Dataset):
+class _ProductDataset(FanInSARDisplayMixin, xr.Dataset):
     """Native Dataset with typed variables and optional selection evidence."""
 
     __slots__ = ("_faninsar_source", "_faninsar_supports")
-
-    def _display_dataset(self) -> xr.Dataset:
-        """Return a base Dataset projection for metadata-only rendering."""
-        return xr.Dataset._construct_direct(
-            self._variables,
-            self._coord_names,
-            self._dims,
-            self._attrs,
-            self._indexes,
-            self._encoding,
-        )
-
-    def __repr__(self) -> str:
-        """Return the native xarray text display without support construction."""
-        rendered = repr(self._display_dataset())
-        label = f"<xarray.{type(self).__name__}>"
-        return rendered.replace("<xarray.Dataset>", label, 1)
-
-    def _repr_html_(self) -> str:
-        """Return native xarray HTML without constructing variable supports."""
-        if xr.get_options()["display_style"] == "text":
-            return f"<pre>{escape(repr(self))}</pre>"
-        rendered = self._display_dataset()._repr_html_()
-        name = type(self).__name__
-        rendered = rendered.replace(
-            "&lt;xarray.Dataset&gt;", f"&lt;xarray.{name}&gt;", 1
-        )
-        return rendered.replace(
-            "<div class='xr-obj-type'>xarray.Dataset</div>",
-            f"<div class='xr-obj-type'>xarray.{name}</div>",
-            1,
-        )
 
     def __getattribute__(self, name: str) -> Any:
         if name in {"merge_bursts", "geocode"} and not _has_scientific_capability(

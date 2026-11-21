@@ -4,3 +4,5 @@ recursive-include LICENSES *
 prune build
 prune dist
 prune FanInSAR.egg-info
+
+recursive-include faninsar/plotting/render/static *.css *.txt

@@ -69,6 +69,7 @@ from faninsar.network.products import (
     NetworkProductKey,
     PhaseConvention,
 )
+from faninsar.plotting.render._xarray_display import FanInSARDisplayMixin
 from faninsar.processing.coregistration.misreg_network import (
     DateMisreg,
     MisregArc,
@@ -995,7 +996,7 @@ def _commit_geocoded_product(
 
 
 @dataclass(init=False, repr=False, eq=False)
-class Stack(xr.DataTree, NetworkContract, ABC):
+class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
     """Multi-scene InSAR session with Reference-relative coregistration.
 
     Parameters
@@ -1216,41 +1217,11 @@ class Stack(xr.DataTree, NetworkContract, ABC):
             finally:
                 _displaying_stack.value = previous
 
-    def __repr__(self) -> str:
-        """Return the current text representation."""
-        with self._display_current_products():
-            return super().__repr__()
+    _faninsar_display_context = _display_current_products
 
     def __str__(self) -> str:
         """Return the current text representation."""
         return repr(self)
-
-    def _repr_html_(self) -> str:
-        """Return the current HTML representation."""
-        with self._display_current_products():
-            return super()._repr_html_()
-
-    def _repr_mimebundle_(
-        self,
-        include: Iterable[str] | None = None,
-        exclude: Iterable[str] | None = None,
-    ) -> dict[str, str]:
-        """Return supported display representations from one current view."""
-        supported = ("text/plain", "text/html")
-        requested = set(supported if include is None else include).intersection(
-            supported
-        )
-        if exclude is not None:
-            requested.difference_update(exclude)
-        if not requested:
-            return {}
-        with self._display_current_products():
-            bundle = {}
-            if "text/plain" in requested:
-                bundle["text/plain"] = repr(self)
-            if "text/html" in requested:
-                bundle["text/html"] = self._repr_html_()
-            return bundle
 
     def __iter__(self) -> Iterator[str]:
         """Iterate over the variables and child names at the root."""

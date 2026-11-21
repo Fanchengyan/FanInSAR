@@ -140,22 +140,22 @@ def test_stack_rendering_refreshes_product_nodes_once(
 
     monkeypatch.setattr(stack, "_refresh_product_nodes", refresh)
 
-    assert repr(stack).startswith("<xarray.DataTree")
+    assert repr(stack).startswith("<faninsar.S1Stack")
     assert calls == [("scenes", "interferograms")]
 
     calls.clear()
-    assert str(stack).startswith("<xarray.DataTree")
+    assert str(stack).startswith("<faninsar.S1Stack")
     assert calls == [("scenes", "interferograms")]
 
     calls.clear()
     html = stack._repr_html_()
-    assert "DataTree" in html
+    assert "faninsar.S1Stack" in html
     assert "interferograms" in html
     assert calls == [("scenes", "interferograms")]
 
     calls.clear()
     with xr.set_options(display_style="text"):
-        assert "&lt;xarray.DataTree" in stack._repr_html_()
+        assert "&lt;faninsar.S1Stack" in stack._repr_html_()
     assert calls == [("scenes", "interferograms")]
 
 
@@ -187,8 +187,8 @@ def test_stack_ipython_display_probes_and_mimebundle_refresh_once(
 
     bundle = stack._repr_mimebundle_()
     assert set(bundle) == {"text/plain", "text/html"}
-    assert bundle["text/plain"].startswith("<xarray.DataTree")
-    assert "DataTree" in bundle["text/html"]
+    assert bundle["text/plain"].startswith("<faninsar.S1Stack")
+    assert "faninsar.S1Stack" in bundle["text/html"]
     assert calls == [("scenes", "interferograms")]
 
     calls.clear()
@@ -199,7 +199,7 @@ def test_stack_ipython_display_probes_and_mimebundle_refresh_once(
     calls.clear()
     with xr.set_options(display_style="text"):
         html = stack._repr_mimebundle_(include={"text/html"})["text/html"]
-    assert "&lt;xarray.DataTree" in html
+    assert "&lt;faninsar.S1Stack" in html
     assert calls == [("scenes", "interferograms")]
 
 

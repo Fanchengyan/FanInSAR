@@ -199,7 +199,7 @@ def test_scenes_repr_and_html_name_data_variables_not_raster_layers(
     stack = _stack_with_scenes(tmp_path)
     scenes = stack.scenes
     text = repr(scenes)
-    assert "<xarray.SceneDataset>" in text
+    assert "<faninsar.SceneDataset>" in text
     assert "Data variables:" in text
     with xr.set_options(display_default_indexes=True):
         html = scenes._repr_html_()
@@ -237,7 +237,7 @@ def test_scene_metadata_display_does_not_read_or_materialize(
     text = repr(scenes)
     with xr.set_options(display_default_indexes=True):
         html = scenes._repr_html_()
-    assert "<xarray.SceneDataset>" in text
+    assert "<faninsar.SceneDataset>" in text
     assert "Data variables" in html
     assert "Indexes" in html
     assert "Attributes" in html
@@ -445,7 +445,8 @@ def test_raw_scene_reference_lists_only_committed_geometry(tmp_path: Path) -> No
     assert "latitude" not in reference.layers
     assert "los_east" not in reference.layers
     html = reference._repr_html_()
-    assert "Dimensions without coordinates: y, x" in html
+    assert ">y</span>" in html
+    assert ">x</span>" in html
 
 
 def test_raw_scene_view_selection_uses_unit_and_mission_aliases(tmp_path: Path) -> None:
