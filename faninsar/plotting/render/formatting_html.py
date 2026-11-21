@@ -470,12 +470,21 @@ def _get_indexes_dict(indexes: Indexes) -> dict[tuple[str], int]:
     }
 
 
-def _obj_repr(obj: T_Xarray, header_components: str, sections: list) -> str:
+def _obj_repr(
+    obj: object,
+    header_components: list[str],
+    sections: list[str],
+    *,
+    fallback: str | None = None,
+) -> str:
     """Return HTML repr of an faninsar object.
 
     If CSS is not injected (untrusted notebook), fallback to the plain text repr.
 
     """
+    fallback = fallback if fallback is not None else owner_title(obj)
+    if xr.get_options().get("display_style") == "text":
+        return f"<pre>{escape(fallback)}</pre>"
     header = f"<div class='xr-header'>{''.join(h for h in header_components)}</div>"
     sections = "".join(f"<li class='xr-section-item'>{s}</li>" for s in sections)
 
@@ -483,7 +492,7 @@ def _obj_repr(obj: T_Xarray, header_components: str, sections: list) -> str:
     return (
         "<div class='faninsar-display'>"
         f"<style>{css_style}</style>"
-        f"<pre class='xr-text-repr-fallback'>{escape(owner_title(obj))}</pre>"
+        f"<pre class='xr-text-repr-fallback'>{escape(fallback)}</pre>"
         "<div class='xr-wrap' style='display:none'>"
         f"{header}"
         f"<ul class='xr-sections'>{sections}</ul>"
@@ -522,7 +531,13 @@ def array_repr(arr: DataArray) -> str:
     if hasattr(arr, "stats"):
         sections.append(stats_section(arr.stats))
 
-    return _obj_repr(arr, header_components, sections)
+    dims_text = ", ".join(f"{key}: {value}" for key, value in dims.items())
+    fallback = f"<{owner_title(arr)} ({dims_text})>\n{_safe_preview(arr)}"
+    if hasattr(arr, "stats"):
+        fallback += "\nStatistic:\n" + "\n".join(
+            f"    {key}: {value}" for key, value in arr.stats.items()
+        )
+    return _obj_repr(arr, header_components, sections, fallback=fallback)
 
 
 def dataset_repr(ds: Dataset) -> str:
@@ -563,7 +578,12 @@ def pairs_repr(pairs: Pairs) -> str:
         index_section_faninsar(pairs.xindexes),
     ]
 
-    return _obj_repr(pairs, header_components, sections)
+    frame = pairs.to_dataframe()
+    fallback = (
+        f"<{owner_title(pairs)} (pairs: {len(pairs)}, dates: {len(pairs.dates)})>\n"
+        + frame.to_string(max_rows=12)
+    )
+    return _obj_repr(pairs, header_components, sections, fallback=fallback)
 
 
 def summarize_datatree_children(children: Mapping[str, DataTree]) -> str:
@@ -822,33 +842,65 @@ def _model_indexes(indexes: tuple[DisplayIndex, ...]) -> str:
     return "<ul class='xr-var-list'>" + "".join(rows) + "</ul>"
 
 
+def _expanded(option: str, count: int, threshold: int) -> bool:
+    """Resolve the public display option and native automatic threshold."""
+    value = xr.get_options().get(option, "default")
+    return value if isinstance(value, bool) else count < threshold
+
+
 def _model_node(
     node: DisplayNode,
     settings: DisplaySettings,
     *,
     tree: bool = False,
     array: bool = False,
+    root: bool = True,
 ) -> str:
     """Render dataset sections and recursively connected tree children."""
-    sections = []
+    sections: list[str] = []
+    local_coords = tuple(v for v in node.coordinates if not v.inherited)
+    inherited = tuple(v for v in node.coordinates if v.inherited)
     if tree and node.children:
-        children = "".join(
-            _wrap_datatree_repr(
-                "<div class='xr-header'><div class='xr-group-name'>"
-                + escape(child.name or child.path)
-                + "</div></div><ul class='xr-sections'>"
-                + _model_node(child, settings, tree=True)
-                + "</ul>",
-                end=i == len(node.children) - 1,
-            )
-            for i, child in enumerate(node.children)
+        count = len(node.children)
+        limit = settings.max_children
+        head = (limit + 1) // 2
+        tail = limit // 2
+        visible = set(range(min(head, count))) | set(
+            range(max(head, count - tail), count)
         )
+        children = []
+        for i, child in enumerate(node.children):
+            if i not in visible:
+                if i == head:
+                    children.append("<div>...</div>")
+                continue
+            content = (
+                "<div class='xr-header'><div class='xr-group-name'>"
+                + escape(child.path)
+                + "</div></div><ul class='xr-sections'>"
+                + _model_node(child, settings, tree=True, root=False)
+                + "</ul>"
+            )
+            children.append(_wrap_datatree_repr(content, end=i == count - 1))
+        details = (
+            "<div style='display: inline-grid; grid-template-columns: 100%; "
+            "grid-column: 1 / -1'>" + "".join(children) + "</div>"
+        )
+        expanded = _expanded("display_expand_groups", count, 1 if node.data_vars else 6)
+        inline = f"({limit}/{count})" if count > limit else ""
         sections.append(
             collapsible_section(
-                "Groups", details=children, n_items=len(node.children), collapsed=False
+                "Groups",
+                inline_details=inline,
+                details=details,
+                n_items=count,
+                collapsed=not expanded,
             )
         )
-    if not array:
+    show_dims = not array and (
+        not tree or local_coords or (root and inherited) or node.data_vars
+    )
+    if show_dims:
         sections.append(
             collapsible_section(
                 "Dimensions",
@@ -860,34 +912,44 @@ def _model_node(
                 collapsed=True,
             )
         )
-    for label, values, expanded in (
-        ("Coordinates", node.coordinates, settings.expand_coords),
-        ("Data variables", node.data_vars, settings.expand_data_vars),
-    ):
-        if values or (label == "Data variables" and not array):
-            rows = (
-                "<ul class='xr-var-list'>"
-                + "".join(map(_model_variable, values))
-                + "</ul>"
+    coord_groups = [("Coordinates", local_coords if tree else node.coordinates)]
+    if tree and root and inherited:
+        coord_groups.append(("Inherited coordinates", inherited))
+    for label, values in (*coord_groups, ("Data variables", node.data_vars)):
+        if label == "Data variables" and array:
+            continue
+        if not values and (tree or label != "Data variables"):
+            continue
+        option = (
+            "display_expand_coords"
+            if label != "Data variables"
+            else "display_expand_data_vars"
+        )
+        threshold = 25 if label != "Data variables" else 15
+        rows = (
+            "<ul class='xr-var-list'>" + "".join(map(_model_variable, values)) + "</ul>"
+        )
+        sections.append(
+            collapsible_section(
+                label,
+                details=rows,
+                n_items=len(values),
+                collapsed=not _expanded(option, len(values), threshold),
             )
-            sections.append(
-                collapsible_section(
-                    label, details=rows, n_items=len(values), collapsed=not expanded
-                )
-            )
+        )
     indexes = tuple(
         index
         for index in node.indexes
         if settings.default_indexes
         or index.type_name not in ("PandasIndex", "PandasMultiIndex")
     )
-    if indexes:
+    if indexes and not tree:
         sections.append(
             collapsible_section(
                 "Indexes",
                 details=_model_indexes(indexes),
                 n_items=len(indexes),
-                collapsed=not settings.expand_indexes,
+                collapsed=not _expanded("display_expand_indexes", len(indexes), 0),
             )
         )
     if node.attrs:
@@ -896,7 +958,7 @@ def _model_node(
                 "Attributes",
                 details=_model_attrs(node.attrs),
                 n_items=len(node.attrs),
-                collapsed=not settings.expand_attrs,
+                collapsed=not _expanded("display_expand_attrs", len(node.attrs), 10),
             )
         )
     return "".join(
