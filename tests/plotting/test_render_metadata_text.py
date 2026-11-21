@@ -172,3 +172,48 @@ def test_numpy_backed_string_and_date_values() -> None:
     )
     rendered = render_text(project_display(dates, title="Dataset"))
     assert "2020-01-01" in rendered and "2020-01-02" in rendered
+
+
+def test_string_multiindex_and_index_details_match_values() -> None:
+    import pandas as pd
+
+    index = pd.MultiIndex.from_product(
+        [["IW1_001", "IW1_002"], ["20200101_20200113", "20200113_20200125"]],
+        names=["burst", "pair"],
+    )
+    view = xr.Dataset(coords=xr.Coordinates.from_pandas_multiindex(index, "z"))
+    settings = DisplaySettings(max_preview=2)
+    model = project_display(view, title="faninsar.Dataset", settings=settings)
+    text = render_text(model)
+    assert "'IW1_001' 'IW1_001'" in text
+    assert "'20200101_20200113'" in text
+    summary = model.node.indexes[0].summary
+    assert "burst" in summary and "pair" in summary
+    assert "('IW1_001', '20200101_20200113')" in summary
+    assert "..." in summary
+    plain = xr.Dataset(coords={"pair": ["20200101_20200113", "20200113_20200125"]})
+    assert (
+        "20200101_20200113" in project_display(plain, title="x").node.indexes[0].summary
+    )
+
+
+def test_index_memmap_is_opaque(tmp_path) -> None:
+    import pandas as pd
+
+    from faninsar.plotting.render._metadata import _index_items
+
+    mapped = np.memmap(tmp_path / "index.bin", dtype="i4", mode="w+", shape=(2,))
+    mapped[:] = [1234, 2345]
+    index = pd.Index(np.asarray(mapped), copy=False)
+    assert _index_items(index, DisplaySettings()) is None
+
+
+def test_dask_does_not_invent_meta_type() -> None:
+    import dask.array as da
+
+    masked = da.from_array(np.ma.array([1, 2], mask=[False, True]), chunks=1)
+    view = xr.DataArray(masked, dims="x")
+    model = project_display(view, title="x")
+    assert model.variable is not None
+    assert "meta=np.ndarray" not in model.variable.preview
+    assert "chunktype=numpy.MaskedArray" in model.variable.details

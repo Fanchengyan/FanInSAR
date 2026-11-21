@@ -115,7 +115,14 @@ class DisplayModel:
 
 def _scalar(value: object, limit: int) -> str:
     """Format known scalar types without invoking arbitrary object reprs."""
-    if type(value) is np.datetime64:
+    if type(value) in (np.str_, np.bytes_):
+        result = repr(value.item())
+    elif type(value) is tuple:
+        items = [_scalar(item, max(1, limit // 4)) for item in value[:8]]
+        if len(value) > 8:
+            items.append("...")
+        result = "(" + ", ".join(items) + ("," if len(value) == 1 else "") + ")"
+    elif type(value) is np.datetime64:
         result = np.datetime_as_string(value, unit="auto")
     elif (
         value is None
@@ -123,7 +130,7 @@ def _scalar(value: object, limit: int) -> str:
         or (isinstance(value, np.generic) and value.dtype.kind != "O")
         or type(value) in (date, datetime, timedelta, pd.Timestamp, pd.Timedelta)
     ):
-        result = str(value)
+        result = repr(value) if type(value) in (str, bytes) else str(value)
     else:
         result = f"<{type(value).__name__}>"
     return result if len(result) <= limit else result[: max(0, limit - 3)] + "..."
@@ -147,8 +154,17 @@ def _attributes(
                 values.append("...")
             text = "[" + ", ".join(values) + "]"
         else:
-            text = _scalar(value, settings.max_string)
-        result.append((_scalar(key, settings.max_string), text[: settings.max_string]))
+            text = (
+                value[: settings.max_string]
+                if type(value) is str
+                else _scalar(value, settings.max_string)
+            )
+        label = (
+            key[: settings.max_string]
+            if type(key) is str
+            else _scalar(key, settings.max_string)
+        )
+        result.append((label, text[: settings.max_string]))
     return tuple(result)
 
 
@@ -175,15 +191,10 @@ def _preview(variable: xr.Variable, settings: DisplaySettings) -> tuple[str, str
 
             if type(storage) is da.Array:
                 chunks = tuple(max(axis, default=0) for axis in storage.chunks)
-                return f"dask.array<chunksize={chunks}, meta=np.ndarray>", repr(storage)
+                return f"dask.array<chunksize={chunks}>", repr(storage)
         return placeholder, placeholder
     count = min(storage.size, settings.max_preview)
-    values = [
-        repr(_scalar(storage.flat[i], settings.max_string))
-        if storage.dtype.kind in "US"
-        else _scalar(storage.flat[i], settings.max_string)
-        for i in range(count)
-    ]
+    values = [_scalar(storage.flat[i], settings.max_string) for i in range(count)]
     if storage.size > count:
         values.append("...")
     inline = " ".join(values)
@@ -206,6 +217,62 @@ def _preview(variable: xr.Variable, settings: DisplaySettings) -> tuple[str, str
     return inline, details
 
 
+def _index_source(index: object) -> object:
+    """Return only publicly obtainable, positively verified index storage."""
+    if type(index) is pd.RangeIndex:
+        return index
+    if type(index) not in (pd.Index, pd.DatetimeIndex, pd.TimedeltaIndex):
+        return None
+    source = index.values
+    if type(source) is pd.arrays.StringArray:
+        if (
+            int(np.__version__.split(".")[0]) < 2
+            or int(pd.__version__.split(".")[0]) != 3
+        ):
+            return None
+        # StringArray's __array__(copy=False) exposes its existing ndarray;
+        # to_numpy() is not used because it scans and may materialize values.
+        source = np.asarray(source, copy=False)
+    return source if _safe_array(source) else None
+
+
+def _index_items(index: object, settings: DisplaySettings) -> list[str] | None:
+    """Read only bounded values after proving all backing arrays safe."""
+    count = min(len(index), settings.max_preview)
+    if type(index) is pd.MultiIndex:
+        sources = [_index_source(level) for level in index.levels]
+        codes = index.codes
+        if any(source is None for source in sources) or any(
+            not _safe_array(code) for code in codes
+        ):
+            return None
+        items = []
+        for i in range(count):
+            value = tuple(
+                source[code[i]] if code[i] >= 0 else None
+                for source, code in zip(sources, codes, strict=True)
+            )
+            items.append(_scalar(value, settings.max_string))
+    else:
+        source = _index_source(index)
+        if source is None:
+            return None
+        items = [_scalar(source[i], settings.max_string) for i in range(count)]
+    if len(index) > count:
+        items.append("...")
+    return items
+
+
+def _index_summary(index: object, names: list[str], settings: DisplaySettings) -> str:
+    """Describe a known index without invoking arbitrary representations."""
+    if type(index) not in (xr.indexes.PandasIndex, xr.indexes.PandasMultiIndex):
+        return type(index).__name__
+    values = index.to_pandas_index()
+    items = _index_items(values, settings)
+    body = ", ".join(items) if items is not None else "values unavailable"
+    return f"{type(index).__name__} ({', '.join(names)}): [{body}]"
+
+
 def _variable(
     name: object,
     variable: xr.Variable,
@@ -225,56 +292,26 @@ def _variable(
             elif name in values.names:
                 level = values.names.index(name)
                 indices = values.codes[level]
-                index_level = values.levels[level]
-                source = (
-                    index_level.values
-                    if type(index_level)
-                    in (pd.Index, pd.DatetimeIndex, pd.TimedeltaIndex)
-                    else None
-                )
-                if type(index_level) is pd.RangeIndex:
-                    source = index_level
-                if (
-                    not _safe_array(source) and type(source) is not pd.RangeIndex
-                ) or not _safe_array(indices):
-                    return DisplayVariable(
-                        str(name),
-                        tuple(map(str, variable.dims)),
-                        tuple(variable.shape),
-                        str(variable.dtype),
-                        int(variable.nbytes),
-                        preview,
-                        details,
-                        _attributes(variable.attrs, settings),
-                        is_index,
-                        inherited,
-                    )
-                items = [
-                    _scalar(source[indices[i]], settings.max_string)
-                    for i in range(min(len(indices), settings.max_preview))
-                ]
-                preview = " ".join(items)
-                details = preview
-        elif type(values) is pd.RangeIndex:
-            count = min(len(values), settings.max_preview)
-            items = [str(values.start + i * values.step) for i in range(count)]
-            if len(values) > count:
-                items.append("...")
-            preview = " ".join(items)
-            details = "[" + ", ".join(items) + "]"
-        elif type(values) in (pd.Index, pd.DatetimeIndex, pd.TimedeltaIndex):
-            source = values.values
-            if _safe_array(source):
-                items = [
-                    _scalar(source[i], settings.max_string)
-                    for i in range(min(len(source), settings.max_preview))
-                ]
-                if source.dtype.kind in "OUS":
-                    items = [repr(item) for item in items]
-                if len(source) > settings.max_preview:
-                    items.append("...")
+                source = _index_source(values.levels[level])
+                if source is not None and _safe_array(indices):
+                    count = min(len(indices), settings.max_preview)
+                    items = [
+                        _scalar(
+                            source[indices[i]] if indices[i] >= 0 else None,
+                            settings.max_string,
+                        )
+                        for i in range(count)
+                    ]
+                    if len(indices) > count:
+                        items.append("...")
+                    preview = " ".join(items)
+                    details = preview
+        else:
+            items = _index_items(values, settings)
+            if items is not None:
                 preview = " ".join(items)
                 details = "[" + ", ".join(items) + "]"
+
     return DisplayVariable(
         str(name),
         tuple(map(str, variable.dims)),
@@ -324,7 +361,11 @@ def _node(
     for key, index in xindexes.items():
         groups.setdefault(id(index), (index, []))[1].append(str(key))
     indexes = tuple(
-        DisplayIndex(", ".join(names), type(index).__name__, type(index).__name__)
+        DisplayIndex(
+            ", ".join(names),
+            type(index).__name__,
+            _index_summary(index, names, settings),
+        )
         for index, names in groups.values()
     )
     return DisplayNode(
