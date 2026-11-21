@@ -210,10 +210,19 @@ def test_index_memmap_is_opaque(tmp_path) -> None:
 
 def test_dask_does_not_invent_meta_type() -> None:
     import dask.array as da
+    from dask.callbacks import Callback
 
     masked = da.from_array(np.ma.array([1, 2], mask=[False, True]), chunks=1)
     view = xr.DataArray(masked, dims="x")
-    model = project_display(view, title="x")
+    actual_data = view.data
+    assert isinstance(actual_data, da.Array)
+
+    def forbid_task(*_args: object, **_kwargs: object) -> None:
+        message = "display must not compute Dask tasks"
+        raise AssertionError(message)
+
+    with Callback(pretask=forbid_task):
+        model = project_display(view, title="x")
     assert model.variable is not None
     assert "meta=np.ndarray" not in model.variable.preview
-    assert "chunktype=numpy.MaskedArray" in model.variable.details
+    assert model.variable.details == repr(actual_data)
