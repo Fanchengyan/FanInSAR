@@ -177,3 +177,39 @@ def test_detached_geogrid_survives_inversion() -> None:
     projected = result.to_dataset()
     assert projected.x.values.tolist() == [10.5, 11.5]
     assert projected.y.values.tolist() == [9.5]
+
+
+def test_committed_stack_leaf_inversion_and_baseline(tmp_path: object) -> None:
+    """Read committed unwrap support and measured baseline through the leaf."""
+    from pathlib import Path
+
+    from faninsar.io.storage.ifg_store import (
+        InterferogramArtifactStore,
+        write_unwrapped_artifact,
+    )
+    from tests.stack.test_indexed_stack import SHAPE, _stack_with_ifg
+
+    stack = _stack_with_ifg(Path(tmp_path))
+    store = InterferogramArtifactStore.open(
+        stack.config.work_dir / "ifg" / "ml_1x1" / "20240101_20240113"
+    )
+    write_unwrapped_artifact(
+        store.root,
+        unwrapped_phase=np.full(SHAPE, 0.7, dtype=np.float32),
+        connected_components=np.ones(SHAPE, dtype=np.int32),
+        method="test",
+        method_parameters={},
+        ifg_manifest_digest=store.write_id,
+    )
+    group = stack.interferograms
+    leaf = getattr(group, "default", group)
+    # The science-layout candidate supplies this built-in reader role.
+    leaf["unwrapped_phase"].attrs["faninsar:role"] = "unwrapped_phase"
+    result = leaf.invert_timeseries()
+    values = result.phase_cumulative_rad.compute()
+    np.testing.assert_allclose(values[:, 1, 1], [0, 0.7], atol=1e-5)
+    assert np.isnan(values[:, 0, 0]).all()
+    assert result.spatial.grid_identity
+    baseline = leaf.baseline
+    assert np.isnan(baseline.values[1])
+    assert baseline.plot().pairs_collection is None

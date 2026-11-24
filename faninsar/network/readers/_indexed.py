@@ -36,7 +36,7 @@ import xarray as xr
 
 from faninsar.core.sar_tools import coerce_looks
 from faninsar.core.variable_role import VariableRole, validate_variable_role
-from faninsar.logging import setup_logger
+from faninsar.logging import reject, setup_logger
 from faninsar.network.products import AssetKind
 from faninsar.network.readers._product_indexes import (
     BoundLooks,
@@ -4666,11 +4666,21 @@ class InterferogramDataset(_ProductDataset):
     def open(cls, path: str | Path, *, reader: Any, registry: Any = None) -> Self:
         """Open a standalone interferogram leaf through an explicit reader."""
         if registry is not None and not isinstance(reader, str):
-            reject_invalid_state("registry is valid only with a reader name")
+            reject(
+                "registry is valid only with a reader string", TypeError, logger=logger
+            )
         if isinstance(reader, str):
             reader = (registry or cls.readers).resolve(reader)
         if isinstance(reader, type):
-            reader = reader()
+            try:
+                reader = reader()
+            except Exception as error:
+                reject(
+                    "could not construct reader",
+                    RuntimeError,
+                    cause=error,
+                    logger=logger,
+                )
         if not callable(getattr(reader, "read", None)):
             reject_invalid_state("reader must define a callable read method")
         result = reader.read(path)

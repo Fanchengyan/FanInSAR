@@ -1,4 +1,4 @@
-"""Public Network reader-dispatch contract tests."""
+"""Public interferogram reader-dispatch contract tests."""
 
 from __future__ import annotations
 
@@ -7,35 +7,35 @@ from types import SimpleNamespace
 
 import pytest
 
-from faninsar.network._legacy_network import _Network as Network
+from faninsar import InterferogramDataset
 from faninsar.network.registry import ReaderRegistry
 
 
 def test_direct_reader_instance_bypasses_registry(tmp_path: Path) -> None:
     """A direct reader instance is used without consulting a registry."""
-    expected = object()
+    expected = InterferogramDataset()
     calls: list[Path] = []
 
     class Reader:
-        def read(self, path: str | Path) -> object:
+        def read(self, path: str | Path) -> InterferogramDataset:
             calls.append(Path(path))
             return expected
 
     reader = Reader()
-    result = Network.open(tmp_path, reader=reader)
+    result = InterferogramDataset.open(tmp_path, reader=reader)
 
     assert result is expected
     assert calls == [tmp_path]
 
     with pytest.raises(TypeError, match="registry.*string"):
-        Network.open(tmp_path, reader=reader, registry=ReaderRegistry())
+        InterferogramDataset.open(tmp_path, reader=reader, registry=ReaderRegistry())
 
 
 def test_registered_reader_class_is_constructed_without_arguments(
     tmp_path: Path,
 ) -> None:
     """A registered name resolves to a zero-argument reader class."""
-    expected = object()
+    expected = InterferogramDataset()
     constructed = 0
 
     class Reader:
@@ -43,50 +43,42 @@ def test_registered_reader_class_is_constructed_without_arguments(
             nonlocal constructed
             constructed += 1
 
-        def read(self, path: str | Path) -> object:
+        def read(self, path: str | Path) -> InterferogramDataset:
             assert Path(path) == tmp_path
             return expected
 
     registry = ReaderRegistry()
     registry.register("fixture", Reader)
 
-    assert Network.open(tmp_path, reader="fixture", registry=registry) is expected
+    assert (
+        InterferogramDataset.open(tmp_path, reader="fixture", registry=registry)
+        is expected
+    )
     assert constructed == 1
 
 
 def test_reader_class_selector_bypasses_registry(tmp_path: Path) -> None:
     """A direct reader class is constructed without registry lookup."""
-    expected = object()
+    expected = InterferogramDataset()
 
     class Reader:
-        def read(self, path: str | Path) -> object:
+        def read(self, path: str | Path) -> InterferogramDataset:
             return expected
 
     class ExplodingRegistry:
         def resolve(self, name: str) -> object:
             raise AssertionError(f"registry was consulted for {name}")
 
-    assert Network.open(tmp_path, reader=Reader) is expected
+    assert InterferogramDataset.open(tmp_path, reader=Reader) is expected
     # The class selector remains independent from the default registry; this
     # object is only a guard against accidentally adding implicit lookup.
     assert callable(ExplodingRegistry.resolve)
 
 
-def test_canonical_mode_does_not_discover_entry_points(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Reader discovery is not attempted when the selector is omitted."""
-    from importlib import metadata
-
-    def fail_if_discovered(*args: object, **kwargs: object) -> object:
-        raise AssertionError("canonical Network mode must not discover readers")
-
-    monkeypatch.setattr(metadata, "entry_points", fail_if_discovered)
-    with pytest.raises(Exception):
-        # A missing work directory proves canonical validation was attempted;
-        # the exact Stack.open error is intentionally outside this test.
-        Network.open(tmp_path)
+def test_open_requires_explicit_reader(tmp_path: Path) -> None:
+    """Standalone open never implicitly probes external layouts."""
+    with pytest.raises(TypeError, match="reader"):
+        InterferogramDataset.open(tmp_path)
 
 
 def test_registry_isolated_and_rejects_unknown_or_non_class_readers() -> None:
