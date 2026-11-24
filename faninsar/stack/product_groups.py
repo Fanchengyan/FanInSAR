@@ -32,7 +32,7 @@ def _fail(message: str, error: type[Exception] = ValueError) -> None:
 def _store(root: Path) -> NamedProductStore:
     """Construct the local product store at the persistence boundary."""
     if root.name == "interferograms":
-        from faninsar.network.readers._product_indexes import (
+        from faninsar.interferograms.readers._product_indexes import (
             decode_product_indexes,
             encode_product_indexes,
         )
@@ -74,7 +74,7 @@ def _source_attributes(array: xr.DataArray) -> dict[str, Any]:
     spatial_origin = []
     for axis in ("y", "x"):
         if axis in array.coords and axis in array.dims and array.sizes[axis]:
-            from faninsar.network.readers._indexed import _first_index
+            from faninsar.interferograms.readers._indexed import _first_index
 
             spatial_origin.append(
                 _first_index(pixel_coords[axis], array.coords[axis].values[0])
@@ -250,7 +250,7 @@ class _ManualProductWriter:
 
 def _proven_derived_names(template: xr.Dataset) -> set[str]:
     """Identify unchanged views proven derived from a complex source asset."""
-    from faninsar.network.readers._indexed import _source_view
+    from faninsar.interferograms.readers._indexed import _source_view
 
     base = "slc" if "slc" in template else "complex" if "complex" in template else None
     if base is None or "valid_mask" not in template:
@@ -288,7 +288,7 @@ def _manual_product(
 ) -> _ManualProductWriter:
     """Prepare one manual product without inheriting source sample support."""
     from faninsar.core.variable_role import validate_variable_role
-    from faninsar.network.readers._pinned_physical import capture
+    from faninsar.interferograms.readers._pinned_physical import capture
 
     assets, physical = capture(template) if capture_source else ({}, None)
     output = xr.Dataset(template, attrs=dict(template.attrs)).copy(deep=False)
@@ -377,13 +377,13 @@ def _manual_product(
 
 def _pack_inventory(data: xr.Dataset) -> tuple[xr.Dataset, list[dict[str, Any]]]:
     """Pack selected independent grids into one atomic product version."""
-    from faninsar.network.readers._indexed import selected_look_leaves
-    from faninsar.network.readers._product_indexes import encode_product_indexes
+    from faninsar.interferograms.readers._indexed import selected_look_leaves
+    from faninsar.interferograms.readers._product_indexes import encode_product_indexes
 
     pieces = []
     specs = []
     for index, (look, leaf) in enumerate(selected_look_leaves(data).items()):
-        from faninsar.network.readers._pinned_physical import capture
+        from faninsar.interferograms.readers._pinned_physical import capture
 
         assets, physical = capture(leaf)
         persisted = _with_supports(leaf).assign(assets)
@@ -409,11 +409,11 @@ def _pack_inventory(data: xr.Dataset) -> tuple[xr.Dataset, list[dict[str, Any]]]
 def _unpack_inventory(dataset: xr.Dataset, specs: list[dict[str, Any]]) -> xr.Dataset:
     """Restore each independent grid and its support from one snapshot."""
     from faninsar.core.sar_tools import Look
-    from faninsar.network.readers._indexed import (
+    from faninsar.interferograms.readers._indexed import (
         InterferogramDataset,
         build_look_inventory,
     )
-    from faninsar.network.readers._product_indexes import decode_product_indexes
+    from faninsar.interferograms.readers._product_indexes import decode_product_indexes
 
     leaves = {}
     for spec in specs:
@@ -430,12 +430,16 @@ def _unpack_inventory(dataset: xr.Dataset, specs: list[dict[str, Any]]) -> xr.Da
         decoded = decode_product_indexes(
             subset.rename(mapping).assign_attrs(spec["attrs"])
         )
-        from faninsar.network.readers._pinned_geocode import (
+        from faninsar.interferograms.readers._pinned_geocode import (
             DEM,
             DEM_VALIDITY,
             GRID_VALIDITY,
         )
-        from faninsar.network.readers._pinned_physical import OWNER, SUPPORT, restore
+        from faninsar.interferograms.readers._pinned_physical import (
+            OWNER,
+            SUPPORT,
+            restore,
+        )
 
         visible, supports = _unpack_supports(decoded)
         visible = visible.drop_vars(
@@ -471,12 +475,12 @@ def _typed(snapshot: ProductSnapshot, family: str) -> xr.Dataset:
             leaf = leaf.sel(pairs=scalar_pair)
         leaf._faninsar_binding = (snapshot, family, dict(leaf._variables))
         return leaf
-    from faninsar.network.readers._pinned_geocode import (
+    from faninsar.interferograms.readers._pinned_geocode import (
         DEM,
         DEM_VALIDITY,
         GRID_VALIDITY,
     )
-    from faninsar.network.readers._pinned_physical import OWNER, SUPPORT, restore
+    from faninsar.interferograms.readers._pinned_physical import OWNER, SUPPORT, restore
 
     raw = snapshot.dataset
     dataset, supports = _unpack_supports(raw)
@@ -495,11 +499,11 @@ def _typed(snapshot: ProductSnapshot, family: str) -> xr.Dataset:
     }.get(family):
         _fail("Stored physical evidence has the wrong product family")
     if family == "scenes":
-        from faninsar.network.readers._indexed import SceneDataset
+        from faninsar.interferograms.readers._indexed import SceneDataset
 
         leaf = SceneDataset.from_dataset(dataset, source=source, supports=supports)
     elif family == "interferograms":
-        from faninsar.network.readers._indexed import InterferogramDataset
+        from faninsar.interferograms.readers._indexed import InterferogramDataset
 
         leaf = InterferogramDataset.from_dataset(
             dataset, source=source, supports=supports
@@ -603,7 +607,7 @@ def add_variable(
     if snapshot is None:
         if getattr(leaf, "_faninsar_look_leaves", None) is not None:
             _fail("Select one physical grid before adding a variable")
-        from faninsar.network.readers._pinned_physical import capture
+        from faninsar.interferograms.readers._pinned_physical import capture
 
         assets, physical = capture(leaf)
         combined = _with_supports(leaf).assign(assets)
@@ -802,7 +806,10 @@ class ProductGroup:
                 and template["los_displacement"].attrs.get("units") != "mm"
             ):
                 _fail("los_displacement requires explicit mm units")
-        from faninsar.network.readers._indexed import InterferogramDataset, SceneDataset
+        from faninsar.interferograms.readers._indexed import (
+            InterferogramDataset,
+            SceneDataset,
+        )
         from faninsar.timeseries.dataset import TimeSeriesDataset
 
         template = data if data is not None else like if like is not None else schema
@@ -846,7 +853,7 @@ class ProductGroup:
                     data.coords["pairs"].item()
                 )
             return _typed(store.add(name, packed, metadata=metadata), self._family)
-        from faninsar.network.readers._pinned_physical import capture
+        from faninsar.interferograms.readers._pinned_physical import capture
 
         assets, physical = capture(data)
         metadata["physical"] = physical

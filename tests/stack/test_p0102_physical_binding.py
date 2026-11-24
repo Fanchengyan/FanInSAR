@@ -8,8 +8,8 @@ import pytest
 from faninsar import VariableRole
 from faninsar.io.storage.ifg_store import write_ifg_artifact
 from faninsar.stack.product_groups import ProductGroup
-from tests.network.test_indexed_burst_regressions import FIRST_ID, _scene_stack
-from tests.network.test_stack_reader_baseline import _stack_with_scene_baselines
+from tests.interferograms.test_indexed_burst_regressions import FIRST_ID, _scene_stack
+from tests.interferograms.test_stack_reader_baseline import _stack_with_scene_baselines
 
 
 def test_burst_named_snapshot_merges_its_own_current_values(tmp_path):
@@ -106,7 +106,7 @@ def test_complete_stack_reopen_keeps_burst_and_baselines(tmp_path):
     """Real Stack.open restores named physical assets and measured baseline."""
     from faninsar.io.storage.scene_store import write_scene
     from faninsar.stack.session import Stack
-    from tests.network.test_merge_views_p0074 import (
+    from tests.interferograms.test_merge_views_p0074 import (
         _PHYSICAL_IDS,
         _physical_units,
         _publish_stack_layout,

@@ -21,7 +21,7 @@ from faninsar.io.storage.ifg_store import (
 from faninsar.io.storage.ion_store import ion_dir, write_ionosphere_artifact
 from faninsar.io.storage.product import new_write_id, open_product
 from faninsar.io.storage.scene_store import write_scene
-from faninsar.network.layers import InterferogramLayers
+from faninsar.interferograms.layers import InterferogramLayers
 from faninsar.processing.errors import InvalidProcessingStateError
 from faninsar.processing.unwrapping.common import SpatialUnwrapper, SpatialUnwrapResult
 from faninsar.stack import Stack

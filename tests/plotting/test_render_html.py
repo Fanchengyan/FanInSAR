@@ -352,7 +352,7 @@ def test_original_typed_empty_and_inherited_snapshots() -> None:
     """Check original typed, empty, tree and inherited subtree representations."""
     from pathlib import Path
 
-    from faninsar.network import InSARDataArray
+    from faninsar.interferograms import InSARDataArray
     from faninsar.plotting.render.formatting import render_text
     from faninsar.timeseries import TimeSeriesDataset
 
@@ -422,7 +422,7 @@ def test_original_indexed_and_pairs_layouts() -> None:
     from pathlib import Path
 
     from faninsar import Pairs
-    from faninsar.network.readers._indexed import IndexedCollection
+    from faninsar.interferograms.readers._indexed import IndexedCollection
 
     fixtures = Path(__file__).parent / "fixtures"
     collection = IndexedCollection(

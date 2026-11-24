@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any
 
 import xarray as xr
 
-from faninsar.network import InSARDataArray
+from faninsar.interferograms import InSARDataArray
 from faninsar.timeseries import TimeSeriesDataset
 
 if TYPE_CHECKING:
@@ -64,9 +64,9 @@ def test_real_owned_displays_do_not_use_native_renderers_or_compute(
     from dask import delayed
     from dask.callbacks import Callback
 
-    from faninsar.network.layers import ProductLayer
-    from faninsar.network.readers import _indexed
-    from tests.network.test_indexed_collections import _stack_with_bursts
+    from faninsar.interferograms.layers import ProductLayer
+    from faninsar.interferograms.readers import _indexed
+    from tests.interferograms.test_indexed_collections import _stack_with_bursts
 
     view = _stack_with_bursts(tmp_path).scenes.default
     lazy = TimeSeriesDataset(

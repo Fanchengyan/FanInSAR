@@ -22,8 +22,8 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from faninsar.data.query.points import Points
+    from faninsar.interferograms.layers import ProductLayer
     from faninsar.io.storage.ifg_store import InterferogramArtifactStore
-    from faninsar.network.layers import ProductLayer
     from faninsar.stack.session import Stack
 
 logger = setup_logger(__name__)

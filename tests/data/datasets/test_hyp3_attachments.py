@@ -12,7 +12,7 @@ from rasterio.transform import from_bounds
 
 from faninsar.data._adapters.hyp3 import HyP3S1
 from faninsar.data.datasets.gacos import GACOS
-from faninsar.data.datasets.ifg import InterferogramDataset
+from faninsar.data.datasets.ifg import IFGDataset
 from faninsar.data.query import Points
 
 if TYPE_CHECKING:
@@ -75,7 +75,7 @@ def _write_hyp3_product(
 def test_parse_pairs_accepts_hyp3_datetime_stamps() -> None:
     """HyP3 names with THHMMSS still parse to YYYYMMDD pair names."""
     name = _hyp3_product_name("20210101", "20210113")
-    pairs = InterferogramDataset.parse_pairs([Path(f"{name}_unw_phase.tif")])
+    pairs = IFGDataset.parse_pairs([Path(f"{name}_unw_phase.tif")])
     assert pairs.to_names().tolist() == ["20210101_20210113"]
 
 
@@ -146,3 +146,48 @@ def test_set_gacos_dataset_inherits_interferogram_crs_res(tmp_path: Path) -> Non
     )
     assert increments.shape == (1, 1)
     np.testing.assert_allclose(increments, [[0.0]], atol=1e-6)
+
+
+def test_frame_collection_produces_distinct_raster_source(tmp_path: Path) -> None:
+    """Frame assets remain sampleable without presenting a typed Dataset API."""
+    from faninsar import InterferogramDataset
+    from faninsar.data import datasets
+    from faninsar.interferograms.readers.interferogram import InterferogramCollection
+
+    root = tmp_path / "interferograms"
+    pair = root / "20210101_20210113"
+    crs = CRS.from_epsg(32605)
+    _write_tif(pair / "unw_phase.cog.tif", 1.5, crs=crs)
+    _write_tif(pair / "coherence.cog.tif", 0.8, crs=crs)
+    collection = InterferogramCollection(root)
+    source = collection.as_ifg_dataset()
+    assert isinstance(source, IFGDataset)
+    assert not isinstance(source, InterferogramDataset)
+    assert not hasattr(collection, "as_interferogram_dataset")
+    assert not hasattr(datasets, "InterferogramDataset")
+    sampled = source.points_query(Points([(2.0, 2.0)], crs=source.crs))
+    np.testing.assert_allclose(sampled["data"], 1.5)
+
+
+def test_mission_adapters_retain_ifg_dataset_base() -> None:
+    """Mission-specific input adapters retain the shared sampling interface."""
+    from faninsar.data._adapters.aria import ARIA
+    from faninsar.data._adapters.licsar import LiCSAR
+    from faninsar.missions.nisar.gunw import NISAR
+
+    for adapter in (HyP3S1, LiCSAR, ARIA, NISAR):
+        assert issubclass(adapter, IFGDataset)
+        assert callable(adapter.points_query)
+
+
+def test_licsar_discovers_and_samples_rasters(tmp_path: Path) -> None:
+    """LiCSAR's filename patterns and pair parsing remain usable."""
+    from faninsar.data._adapters.licsar import LiCSAR
+
+    crs = CRS.from_epsg(32605)
+    _write_tif(tmp_path / "20210101_20210113.geo.unw.tif", 1.5, crs=crs)
+    _write_tif(tmp_path / "20210101_20210113.geo.cc.tif", 80.0, crs=crs)
+    source = LiCSAR(root_dir=tmp_path, verbose=False)
+    sampled = source.points_query(Points([(2.0, 2.0)], crs=source.crs))
+    np.testing.assert_allclose(sampled["data"], 1.5)
+    assert source.pairs.to_names().tolist() == ["20210101_20210113"]

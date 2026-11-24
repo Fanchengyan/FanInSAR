@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from faninsar.network.products import Interferogram
+from faninsar.interferograms.products import Interferogram
 from faninsar.processing.errors import reject_invalid_state
 
 if TYPE_CHECKING:

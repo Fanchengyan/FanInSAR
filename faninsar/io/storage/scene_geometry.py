@@ -235,7 +235,7 @@ def los_unit_vector(store: CoregisteredSceneStore, name: str) -> np.ndarray:
     """Derive one LOS unit-vector component from stored incidence/azimuth.
 
     The convention matches
-    ``NetworkGeometry.compute_los_unit_vectors``: the LOS unit vector points
+    ``GeometryAssets.compute_los_unit_vectors``: the LOS unit vector points
     from ground to satellite, with ``incidence`` measured from the local
     ellipsoid normal and ``azimuth`` the clockwise-from-north look azimuth.
 

@@ -157,8 +157,8 @@ needed for LOS displacement, the labeled result can contain cumulative phase
 instead; do not infer a displacement unit or datum. See
 :doc:`/api/workflows` for the external-reader entry point.
 
-Migration from earlier Stack workflows
---------------------------------------
+Working with Stack products
+---------------------------
 
 - Use ``stack.scenes.default["slc"]`` when code must work both before and
   after named products are added; brackets on a group select a *named product*.
@@ -168,12 +168,12 @@ Migration from earlier Stack workflows
   inventory retains its ``looks`` and ``pairs`` coordinates while availability
   remains metadata returned by ``available(variable)``, not a data variable.
   Select one look to access its independently gridded rasters.
-- Replace the old scalar ``Looks(5, 1)`` with ``Look(5, 1)``; use
-  ``Looks([(5, 1)])`` for a collection. Persisted factors remain range-first.
-- Replace ``Network.open`` with ``InterferogramDataset.open(path, reader=...)``
-  and ``stack.network.invert`` with leaf ``invert_timeseries()``.
-- Replace ``stack.timeseries is None`` checks with explicit default/name lookup
-  and handle a missing product. An empty family is a group.
+- Use ``Look(5, 1)`` for one look and ``Looks([(5, 1)])`` for a collection.
+  Persisted factors remain range-first.
+- Open external products with ``InterferogramDataset.open(path, reader=...)``
+  and analyze a leaf with ``invert_timeseries()``.
+- Use explicit default/name lookup for time series and handle a missing product.
+  An empty family is a group.
 - Use ``.data_vars`` to inspect variables and ``.sel(dates=...)``,
   ``.sel(pairs=...)`` or ``.sel(bursts=...)`` for labeled selection.
   Select variables as ``leaf[["amplitude", "phase"]]`` before COG export.

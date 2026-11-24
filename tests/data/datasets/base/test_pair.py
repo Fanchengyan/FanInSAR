@@ -1,4 +1,4 @@
-"""Tests for pair parsing: PairDataset base and InterferogramDataset."""
+"""Tests for pair parsing: PairDataset base and IFGDataset."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from rasterio.transform import from_bounds
 
 from faninsar.core.pair import Pairs
 from faninsar.data.datasets.base import PairDataset
-from faninsar.data.datasets.ifg import InterferogramDataset
+from faninsar.data.datasets.ifg import IFGDataset
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -82,7 +82,7 @@ def test_pair_dataset_parses_pairs(pair_root: Path) -> None:
 
 
 class TestInterferogramParsePairs:
-    """Test InterferogramDataset.parse_pairs with various date formats."""
+    """Test IFGDataset.parse_pairs with various date formats."""
 
     def test_yyyymmdd(self) -> None:
         """Plain YYYYMMDD dates."""
@@ -90,7 +90,7 @@ class TestInterferogramParsePairs:
             "/data/S1A_IW_20200314_20200326_unw_phase.tif",
             "/data/S1A_IW_20200326_20200407_unw_phase.tif",
         ]
-        pairs = InterferogramDataset.parse_pairs(paths)
+        pairs = IFGDataset.parse_pairs(paths)
         assert list(pairs.to_names()) == [
             "20200314_20200326",
             "20200326_20200407",
@@ -102,7 +102,7 @@ class TestInterferogramParsePairs:
             "/data/S1A_IW_20200314T170000_20200326T170000_VVP000_unw_phase.tif",
             "/data/S1A_IW_20200326T170000_20200407T170000_VVP000_unw_phase.tif",
         ]
-        pairs = InterferogramDataset.parse_pairs(paths)
+        pairs = IFGDataset.parse_pairs(paths)
         assert list(pairs.to_names()) == [
             "20200314_20200326",
             "20200326_20200407",
@@ -113,7 +113,7 @@ class TestInterferogramParsePairs:
         paths = [
             "/data/S1A_IW_2020-03-14_2020-03-26_unw_phase.tif",
         ]
-        pairs = InterferogramDataset.parse_pairs(paths)
+        pairs = IFGDataset.parse_pairs(paths)
         assert list(pairs.to_names()) == ["20200314_20200326"]
 
     def test_iso_with_fractional_seconds(self) -> None:
@@ -121,11 +121,11 @@ class TestInterferogramParsePairs:
         paths = [
             "/data/S1A_IW_20200314T170000.000_20200326T170000.000.tif",
         ]
-        pairs = InterferogramDataset.parse_pairs(paths)
+        pairs = IFGDataset.parse_pairs(paths)
         assert list(pairs.to_names()) == ["20200314_20200326"]
 
     def test_invalid_filename_raises(self) -> None:
         """Filename without dates should raise ValueError."""
         paths = ["/data/no_dates_here.tif"]
         with pytest.raises(ValueError, match="Cannot parse pair dates"):
-            InterferogramDataset.parse_pairs(paths)
+            IFGDataset.parse_pairs(paths)

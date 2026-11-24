@@ -4,7 +4,7 @@ This module owns the low-level raster operations that several domains need:
 writing one array as a Cloud Optimized GeoTIFF, validating that a file is a
 COG, reading the grid of an existing raster, and reprojecting a source raster
 onto a destination grid. It deliberately depends on nothing in
-``faninsar.network`` or ``faninsar.stack``; ``faninsar.data`` is imported only
+``faninsar.interferograms`` or ``faninsar.stack``; ``faninsar.data`` is imported only
 lazily where a concrete :class:`~faninsar.data.datasets.geogrid.GeoGrid` has to
 be constructed.
 

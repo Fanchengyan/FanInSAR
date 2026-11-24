@@ -121,7 +121,7 @@ class ApsDataset(TimeSeriesDataset, ABC):
             Line-of-sight direction cosine used to convert zenith delay to
             LOS. ``increments / los_ratio`` is applied when provided. For
             HyP3 ``lv_theta`` (look-vector elevation from horizontal), use
-            :meth:`faninsar.data.datasets.ifg.InterferogramDataset.load_los_ratio`
+            :meth:`faninsar.data.datasets.ifg.IFGDataset.load_los_ratio`
             with the default ``angle_type="look"`` (``sin(θ)``).
         insert_ref_zero : bool, optional
             If True, prepend a zero row so the result has length ``n_date``
@@ -194,7 +194,7 @@ class ApsDataset(TimeSeriesDataset, ABC):
         los_ratio : array-like or float, optional
             Line-of-sight direction cosine used to convert zenith delay to
             LOS. For HyP3 ``lv_theta``, use
-            :meth:`~faninsar.data.datasets.ifg.InterferogramDataset.load_los_ratio`
+            :meth:`~faninsar.data.datasets.ifg.IFGDataset.load_los_ratio`
             with the default ``angle_type="look"``.
 
         Returns

@@ -124,7 +124,7 @@ FanInSAR fixes the geocoding kernel by the *physical kind* of the quantity —
 never by array dtype — through
 `faninsar.processing.geocoding.geo_resample.sample` and the on-demand entry
 point `Stack.geocode(...)`. The mapping from mission-neutral asset kinds is
-`faninsar.network.products.ASSET_KIND_GEOCODE_KERNELS`:
+`faninsar.interferograms.products.ASSET_KIND_GEOCODE_KERNELS`:
 
 | Geocode kind | Kernel | Asset kinds |
 |--------------|--------|-------------|
@@ -212,7 +212,7 @@ returns in memory unless `path=` is explicit.
 For a derived array, supply its radar mapping once:
 
 ```python
-from faninsar.network.products import AssetKind
+from faninsar.interferograms.products import AssetKind
 from faninsar.processing.geocoding import RadarDomainProduct
 
 product = RadarDomainProduct(

@@ -81,10 +81,10 @@ if TYPE_CHECKING:
     import geopandas as gpd
     import torch
 
+    from faninsar.interferograms.layers import ProductLayer
+    from faninsar.interferograms.products import AssetKind
     from faninsar.io.cog import CogExportReport
     from faninsar.io.storage.product import Product
-    from faninsar.network.layers import ProductLayer
-    from faninsar.network.products import AssetKind
     from faninsar.processing.geocoding.product import GeocodeSession
     from faninsar.processing.interferometry.phase_filter import (
         PhaseFilter,
@@ -2723,8 +2723,8 @@ class SceneLayers:
         _full_grid: bool = False,
     ) -> ProductLayer:
         """Build one lazy :class:`ProductLayer` bound to this view."""
+        from faninsar.interferograms.layers import ProductLayer
         from faninsar.io.storage.product import open_product
-        from faninsar.network.layers import ProductLayer
 
         store = _store if _store is not None else self._store
         full = self._full or _full_grid or self._merge_on_read
@@ -2732,7 +2732,7 @@ class SceneLayers:
         origin = (0, 0) if full else self.active_origin()
         layout = self._merge_layout
         if self._merge_on_read and layout is not None and self._selection is not None:
-            from faninsar.network.layers import _crop_committed_layout
+            from faninsar.interferograms.layers import _crop_committed_layout
 
             selected_origin = self.active_origin()
             selected_extent = self.active_extent()
@@ -2769,28 +2769,28 @@ class SceneLayers:
     @property
     def slc(self) -> ProductLayer:
         """Return the virtual mosaic of the selected units' SLC payloads."""
-        from faninsar.network.products import AssetKind
+        from faninsar.interferograms.products import AssetKind
 
         return self._layer("slc", AssetKind.SLC)
 
     @property
     def amplitude(self) -> ProductLayer:
         """Return ``|slc|`` — the magnitude of the complex mosaic."""
-        from faninsar.network.products import AssetKind
+        from faninsar.interferograms.products import AssetKind
 
         return self._layer("amplitude", AssetKind.AMPLITUDE)
 
     @property
     def intensity(self) -> ProductLayer:
         """Return ``|slc|²`` — the squared magnitude of the complex mosaic."""
-        from faninsar.network.products import AssetKind
+        from faninsar.interferograms.products import AssetKind
 
         return self._layer("intensity", AssetKind.AMPLITUDE)
 
     @property
     def phase(self) -> ProductLayer:
         """Return ``angle(slc)`` — the raw SLC phase in ``[-pi, pi]``."""
-        from faninsar.network.products import AssetKind
+        from faninsar.interferograms.products import AssetKind
 
         return self._layer("phase", AssetKind.WRAPPED_PHASE)
 
@@ -2804,11 +2804,11 @@ class SceneLayers:
         The first access runs the rdr2geo solve once and commits all six
         payloads; later reads open the persisted zarr directly.
         """
+        from faninsar.interferograms.products import AssetKind
         from faninsar.io.storage.scene_geometry import (
             SCENE_GEOMETRY_ASSETS,
             commit_scene_geometry,
         )
-        from faninsar.network.products import AssetKind
 
         if name not in SCENE_GEOMETRY_ASSETS:
             reject_invalid_state(f"unknown scene geometry layer {name!r}")
@@ -2831,8 +2831,8 @@ class SceneLayers:
 
     def _los_layer(self, name: str) -> ProductLayer:
         """Return one virtual LOS unit-vector layer derived at read time."""
+        from faninsar.interferograms.products import AssetKind
         from faninsar.io.storage.scene_geometry import VIRTUAL_LOS_LAYERS
-        from faninsar.network.products import AssetKind
 
         if name not in VIRTUAL_LOS_LAYERS:
             reject_invalid_state(f"unknown LOS layer {name!r}")

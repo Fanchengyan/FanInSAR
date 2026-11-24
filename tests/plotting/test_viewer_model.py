@@ -12,7 +12,7 @@ from matplotlib.collections import QuadMesh
 from matplotlib.figure import Figure
 
 from faninsar.data.query import Points
-from faninsar.network.readers._indexed import SceneDataset
+from faninsar.interferograms.readers._indexed import SceneDataset
 from faninsar.plotting.viewer.model import FrameModel
 from faninsar.timeseries.dataset import TimeSeriesDataset
 
@@ -92,7 +92,7 @@ def test_empty_reference_does_not_leave_stale_frame() -> None:
 
 def test_real_scene_selection_preserves_session_and_role(tmp_path: Path) -> None:
     """A committed scene uses its live session and supported phase role."""
-    from tests.network.test_indexed_collections import _stack_with_bursts
+    from tests.interferograms.test_indexed_collections import _stack_with_bursts
 
     stack = _stack_with_bursts(tmp_path)
     selected = stack.scenes.default.isel(bursts=0)
@@ -152,7 +152,7 @@ def test_modified_crop_does_not_reference_stale_parent() -> None:
 
 def test_reference_policy_uses_per_observation_support() -> None:
     """Common empty intersections recover when switching to per-image."""
-    from faninsar.network.readers._indexed import InterferogramDataset
+    from faninsar.interferograms.readers._indexed import InterferogramDataset
 
     pairs = ["20240101_20240113", "20240113_20240125"]
     data = np.array([[[0.0, 10.0, 20.0]], [[0.0, 10.0, 20.0]]])

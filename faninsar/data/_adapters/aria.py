@@ -6,10 +6,10 @@ from pathlib import Path
 
 from faninsar.core.pair import Pairs
 from faninsar.core.sar_missions import Sentinel1
-from faninsar.data.datasets.ifg import HierarchicalInterferogramDataset
+from faninsar.data.datasets.ifg import HierarchicalIFGDataset
 
 
-class ARIA(HierarchicalInterferogramDataset, Sentinel1):
+class ARIA(HierarchicalIFGDataset, Sentinel1):
     """ARIA dataset class for Sentinel-1 interferograms."""
 
     pattern_files = "*.nc"

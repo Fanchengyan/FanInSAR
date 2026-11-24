@@ -16,7 +16,7 @@ from faninsar.missions.s1.scene_bursts import (
     resolve_s1_scene_burst_footprints,
 )
 from faninsar.missions.s1.types import S1Product
-from faninsar.network.readers.scene_bursts import SceneBurstObservation
+from faninsar.interferograms.readers.scene_bursts import SceneBurstObservation
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence

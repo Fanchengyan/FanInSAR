@@ -39,7 +39,10 @@ class BurstDataArray(xr.DataArray):
 
 def stack_bursts(stack: Stack) -> BurstDataArray | None:
     """Read only the committed Reference inventory and qualified footprints."""
-    from faninsar.network.readers._indexed import _scene_unit_identity, _sensor_for
+    from faninsar.interferograms.readers._indexed import (
+        _scene_unit_identity,
+        _sensor_for,
+    )
 
     reference = stack.reference_scene
     if reference is None:

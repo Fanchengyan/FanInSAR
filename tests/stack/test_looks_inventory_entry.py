@@ -85,7 +85,7 @@ def test_default_and_snapshot_expose_committed_looks(
         assert "complex" in node.dataset.data_vars
         assert "looks" in node.dataset.dims
         assert "pairs" in node.dataset.coords
-    from faninsar.network.layers import ProductLayer
+    from faninsar.interferograms.layers import ProductLayer
 
     def forbidden(*_args: object, **_kwargs: object) -> object:
         message = "rendering must not read raster samples"
@@ -104,7 +104,7 @@ def test_default_and_snapshot_expose_committed_looks(
 
 def test_inventory_display_reports_each_native_dtype() -> None:
     """Show raster dtypes and summaries while keeping object references native."""
-    from faninsar.network.readers._indexed import (
+    from faninsar.interferograms.readers._indexed import (
         InterferogramDataset,
         build_look_inventory,
     )

@@ -23,7 +23,7 @@ if TYPE_CHECKING:
     from faninsar.core.acquisition import Acquisitions
     from faninsar.core.types import CrsLike
     from faninsar.io.cog import CogExportReport
-    from faninsar.network.layers import ProductLayer
+    from faninsar.interferograms.layers import ProductLayer
     from faninsar.processing.geocoding.geocoder import GeocodedRaster
     from faninsar.stack.grid import GridSpec
 
@@ -167,13 +167,13 @@ class FanInSARDatasetAccessor:
             a verified Stack selection.
 
         """
-        from faninsar.network.readers._indexed import (
+        from faninsar.interferograms.readers._indexed import (
             _ProductDataset,
             _require_source,
         )
 
         if isinstance(self._dataset, _ProductDataset):
-            from faninsar.network.readers._indexed import _has_scientific_capability
+            from faninsar.interferograms.readers._indexed import _has_scientific_capability
             from faninsar.processing.errors import reject_invalid_state
 
             if not _has_scientific_capability(self._dataset, "merge_bursts"):
@@ -186,14 +186,14 @@ class FanInSARDatasetAccessor:
     @property
     def provenance(self) -> xr.Dataset:
         """Return detached, selection-aligned committed source metadata."""
-        from faninsar.network.readers._indexed import _require_source
+        from faninsar.interferograms.readers._indexed import _require_source
 
         return _require_source(self._dataset).provenance
 
     @property
     def acquisitions(self) -> Acquisitions:
         """Return physical acquisition records for the selected scenes."""
-        from faninsar.network.readers._indexed import (
+        from faninsar.interferograms.readers._indexed import (
             IndexedSceneCollection,
             _require_source,
         )
@@ -230,7 +230,7 @@ class FanInSARDatasetAccessor:
             One outcome for each requested raster.
 
         """
-        from faninsar.network.readers._indexed import _export_native_dataset
+        from faninsar.interferograms.readers._indexed import _export_native_dataset
 
         return _export_native_dataset(
             self._dataset, path, mask=mask, overwrite=overwrite
@@ -270,14 +270,14 @@ class FanInSARDataArrayAccessor:
             The selected variable from the merged native Dataset.
 
         """
-        from faninsar.network.readers._indexed import _ProductDataArray, _source_view
+        from faninsar.interferograms.readers._indexed import _ProductDataArray, _source_view
 
         variable_name = (
             str(self.data_array.name) if self.data_array.name is not None else "values"
         )
         dataset = self.data_array.to_dataset(name=variable_name)
         if isinstance(self.data_array, _ProductDataArray):
-            from faninsar.network.readers._indexed import _has_scientific_capability
+            from faninsar.interferograms.readers._indexed import _has_scientific_capability
             from faninsar.processing.errors import reject_invalid_state
 
             if not _has_scientific_capability(self.data_array, "merge_bursts"):
@@ -289,7 +289,7 @@ class FanInSARDataArrayAccessor:
     @property
     def source_layer(self) -> ProductLayer:
         """Return the qualified committed layer for one unchanged full raster."""
-        from faninsar.network.readers._indexed import _layer_for_array
+        from faninsar.interferograms.readers._indexed import _layer_for_array
 
         return _layer_for_array(self.data_array)
 
@@ -317,7 +317,7 @@ class FanInSARDataArrayAccessor:
             Geocoded values, support, and destination grid.
 
         """
-        from faninsar.network.readers._indexed import (
+        from faninsar.interferograms.readers._indexed import (
             _has_scientific_capability,
             _ProductDataArray,
         )
@@ -354,7 +354,7 @@ class FanInSARDataArrayAccessor:
             Export outcomes and target paths.
 
         """
-        from faninsar.network.readers._indexed import (
+        from faninsar.interferograms.readers._indexed import (
             InSARDataArray,
             _export_native_array,
             _export_native_dataset,

@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from faninsar.network.provenance import (
+from faninsar.interferograms.provenance import (
     ProvenanceLedgerError,
     check_provenance_ledger,
 )

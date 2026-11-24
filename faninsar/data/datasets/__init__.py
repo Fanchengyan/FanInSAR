@@ -17,7 +17,7 @@ from .gacos import GACOS, GACOSPairs
 from .geogrid import GeoGrid
 from .geogrid import GeoGrid as GeoBox
 from .hierarchical import HierarchicalDataset
-from .ifg import CoherenceDataset, InterferogramDataset, StackInterferogramDataset
+from .ifg import CoherenceDataset, IFGDataset, StackInterferogramDataset
 from .xarray_dataset import XarrayDataset, XarrayDataSpec
 
 
@@ -51,7 +51,7 @@ __all__ = [
     "GeoGrid",
     "HierarchicalDataset",
     "HierarchicalMixin",
-    "InterferogramDataset",
+    "IFGDataset",
     "PairDataset",
     "PairParser",
     "RasterDataset",

@@ -40,6 +40,17 @@ import numpy as np
 import xarray as xr
 
 from faninsar.core.sar_tools import Look, Looks, coerce_looks, normalize_look_selection
+from faninsar.interferograms.products import (
+    ASSET_KIND_GEOCODE_KERNELS,
+    AcquisitionKey,
+    AssetKind,
+    AssetTransform,
+    InterferogramProduct,
+    InterferogramProductIndex,
+    InterferogramProductKey,
+    PhaseConvention,
+    _require_text,
+)
 from faninsar.io.storage.ifg_store import (
     BURST_REPRESENTATION,
     MERGED_REPRESENTATION,
@@ -59,17 +70,6 @@ from faninsar.io.storage.scene_store import (
     write_scene,
 )
 from faninsar.logging import reject, setup_logger
-from faninsar.network.products import (
-    ASSET_KIND_GEOCODE_KERNELS,
-    AcquisitionKey,
-    AssetKind,
-    AssetTransform,
-    NetworkProduct,
-    NetworkProductIndex,
-    NetworkProductKey,
-    PhaseConvention,
-    _require_text,
-)
 from faninsar.plotting.render._xarray_display import FanInSARDisplayMixin
 from faninsar.processing.coregistration.misreg_network import (
     DateMisreg,
@@ -119,20 +119,20 @@ if TYPE_CHECKING:
     from faninsar.core.acquisition import Acquisition
     from faninsar.core.pair import Pair, Pairs
     from faninsar.data.query import BoundingBox, Points, Polygons
-    from faninsar.io.storage.ifg_store import InterferogramArtifactStore
-    from faninsar.io.storage.product import Product
-    from faninsar.missions.protocols import BurstSelection, CoregistrationGrid
-    from faninsar.network.layers import ProductLayer
-    from faninsar.network.readers._indexed import (
+    from faninsar.interferograms.layers import ProductLayer
+    from faninsar.interferograms.readers._indexed import (
         IndexedInterferogramCollection,
         IndexedSceneCollection,
         InterferogramDataset,
         SceneDataset,
     )
-    from faninsar.network.readers.stack import (
+    from faninsar.interferograms.readers.stack import (
         StackInterferogramCollection,
         StackSceneCollection,
     )
+    from faninsar.io.storage.ifg_store import InterferogramArtifactStore
+    from faninsar.io.storage.product import Product
+    from faninsar.missions.protocols import BurstSelection, CoregistrationGrid
     from faninsar.processing.geocoding import GeocodeableProduct
     from faninsar.processing.geocoding.geo_resample import GeocodeKind
     from faninsar.processing.geocoding.geocoder import GeocodedRaster
@@ -777,7 +777,7 @@ def _geocode_resolve_kind(product: object) -> tuple[GeocodeKind, str | None]:
     if resolved_kind is None:
         message = (
             f"geocode could not infer a resampling kernel from asset_kind "
-            f"{raw!r}; use a member of faninsar.network.products.AssetKind"
+            f"{raw!r}; use a member of faninsar.interferograms.products.AssetKind"
         )
         reject(message, ValueError, logger=logger)
     return resolved_kind, asset_tag
@@ -1064,7 +1064,7 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, ABC):
         default_factory=dict, repr=False
     )
     _mission_prepared: MissionPreparedInputs | None = field(default=None, repr=False)
-    _network_snapshot: tuple[str, NetworkProductIndex] | None = field(
+    _product_snapshot: tuple[str, InterferogramProductIndex] | None = field(
         default=None, repr=False
     )
     _effective_roi_resolution: _EffectiveRoi | None = field(default=None, repr=False)
@@ -1996,12 +1996,11 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, ABC):
             )
 
     def __post_init__(self) -> None:
-        """Initialize the inherited Network analysis surface lazily.
+        """Initialize product views lazily.
 
-        A raw Stack has no on-disk Network products until interferogram
-        formation commits them.  The Dataset-backed members are therefore
-        initialized as empty views and are populated only by a future
-        generation refresh; this keeps raw SAFE discovery out of Network.
+        A raw Stack has no committed interferogram products until formation.
+        Dataset-backed members start as empty views and are populated by a
+        later product refresh.
         """
         self._geometry = None
         self._interferograms = None
@@ -2190,7 +2189,7 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, ABC):
         standard ``bursts`` MultiIndex. Select views with xarray and use
         ``stack.scenes.fis.merge_bursts()`` to merge physical bursts.
         """
-        from faninsar.network.readers._indexed import SceneDataset
+        from faninsar.interferograms.readers._indexed import SceneDataset
 
         view = self._scene_collection().as_dataset()
         if not view.data_vars or any(size == 0 for size in view.sizes.values()):
@@ -2199,7 +2198,7 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, ABC):
 
     def _scene_provider(self) -> StackSceneCollection:
         """Return the complete private scene collection provider."""
-        from faninsar.network.readers.stack import StackSceneCollection
+        from faninsar.interferograms.readers.stack import StackSceneCollection
 
         return StackSceneCollection(
             self, dict(sorted(self._scene_stores(None).items()))
@@ -2207,7 +2206,7 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, ABC):
 
     def _scene_collection(self) -> IndexedSceneCollection:
         """Return the public indexed scene Dataset over this Stack."""
-        from faninsar.network.readers._indexed import build_scene_collection
+        from faninsar.interferograms.readers._indexed import build_scene_collection
 
         return build_scene_collection(self, self._scene_provider())
 
@@ -2287,12 +2286,12 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, ABC):
         coordinates while ``reference`` stays the Stack registration identity.
         Use ``.fis`` for FanInSAR source-aware operations.
         """
-        from faninsar.network.readers._indexed import (
+        from faninsar.interferograms.readers._indexed import (
             InterferogramDataset,
             _catalog_leaf,
             build_stack_look_inventory,
         )
-        from faninsar.network.readers._product_indexes import bind_look_index
+        from faninsar.interferograms.readers._product_indexes import bind_look_index
 
         provider = self._interferogram_provider()
         available = provider.available_looks
@@ -2319,13 +2318,13 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, ABC):
 
     def _interferogram_provider(self) -> StackInterferogramCollection:
         """Return the complete private interferogram collection provider."""
-        from faninsar.network.readers.stack import StackInterferogramCollection
+        from faninsar.interferograms.readers.stack import StackInterferogramCollection
 
         return StackInterferogramCollection(self)
 
     def _interferogram_collection(self) -> IndexedInterferogramCollection:
         """Return the public indexed IFG Dataset over this Stack."""
-        from faninsar.network.readers._indexed import (
+        from faninsar.interferograms.readers._indexed import (
             build_interferogram_collection,
         )
 
@@ -2835,7 +2834,7 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, ABC):
         """Export the geographic water mask and its geometry metadata.
 
         The geo-domain ``water`` mask product fills the ``water_mask`` slot
-        of the Network geometry layout (PROPOSAL-0067 decision 7): the first
+        of the product geometry layout (PROPOSAL-0067 decision 7): the first
         water recipe in the MaskPlan is materialized on the EPSG:4326 grid
         and written COG-compatibly under ``<work_dir>/geometry/`` alongside a
         ``geometry.json`` record. ``None`` when no water recipe exists or the
@@ -2859,19 +2858,19 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, ABC):
             )
         except Exception as error:
             logger.warning(
-                "water mask for Network geometry could not be materialized: %s",
+                "water mask for product geometry could not be materialized: %s",
                 error,
             )
             return None
         try:
             target = self._mask_domain_grid("geo")
         except Exception as error:
-            logger.warning("geo grid for Network geometry is unavailable: %s", error)
+            logger.warning("geo grid for product geometry is unavailable: %s", error)
             return None
         from affine import Affine
 
+        from faninsar.interferograms.readers.metadata import build_geometry_metadata
         from faninsar.io.raster import write_cog
-        from faninsar.network.readers.metadata import build_geometry_metadata
         from faninsar.processing.geometry.grids import GeoGrid
 
         geometry_dir = self.config.work_dir / "geometry"
@@ -2919,7 +2918,7 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, ABC):
                 }
             },
         )
-        from faninsar.network.readers.metadata import save_json
+        from faninsar.interferograms.readers.metadata import save_json
 
         save_json(metadata, geometry_dir / "geometry.json")
         return geometry_dir
@@ -3096,7 +3095,7 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, ABC):
             Products carry ``name``, two-dimensional ``values``,
             ``asset_kind``, ``full_radar_shape``, ``multilook``, and ``origin``.
             An in-memory radar product must declare ``asset_kind``;
-            :attr:`~faninsar.network.products.AssetKind.LABEL` is the label
+            :attr:`~faninsar.interferograms.products.AssetKind.LABEL` is the label
             class.
         path : str or pathlib.Path, optional
             Complete output product directory containing ``item.json``,
@@ -3153,7 +3152,7 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, ABC):
         ... )
 
         """
-        from faninsar.network.layers import ProductLayer
+        from faninsar.interferograms.layers import ProductLayer
 
         layer = product if isinstance(product, ProductLayer) else None
         if layer is not None:
@@ -4215,7 +4214,7 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, ABC):
                 tuple(report.get("prerequisites", ())),
             )
         if sources:
-            stack._refresh_network()
+            stack._refresh_products()
         return stack
 
     @classmethod
@@ -6831,7 +6830,7 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, ABC):
             ``True`` writes the default merged Pair product under
             ``ifg/ml_RxA/<pair>``. ``False`` writes independent burst products
             under ``ifg/bursts/ml_RxA/<pair>/<burst_id>`` and does not create
-            the merged product. Unwrap and Network consume merged products.
+            the merged product. Unwrapping and product views consume merged products.
 
         Returns
         -------
@@ -6958,7 +6957,7 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, ABC):
                     reject_invalid_state("scene artifacts mix flattening stages")
                 _phase_screen_lineage(first, second, first.flatten_stage)
         if not merge:
-            from faninsar.network.readers._indexed import _ifg_burst_lookup
+            from faninsar.interferograms.readers._indexed import _ifg_burst_lookup
 
             identities = _ifg_burst_lookup(self)
             for polygon, scenes in scenes_by_polygon.items():
@@ -7295,14 +7294,14 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, ABC):
         self, pairs: Pairs, looks: Looks, scalar: bool, *, merge: bool
     ) -> InterferogramDataset:
         """Open exactly the products produced by this call, including overrides."""
-        from faninsar.network.readers._indexed import (
+        from faninsar.interferograms.readers._indexed import (
             InterferogramDataset,
             _build_burst_interferogram_collection,
             build_interferogram_collection,
             build_look_inventory,
         )
-        from faninsar.network.readers._product_indexes import bind_look_index
-        from faninsar.network.readers.stack import (
+        from faninsar.interferograms.readers._product_indexes import bind_look_index
+        from faninsar.interferograms.readers.stack import (
             StackInterferogramCollection,
             _Selection,
         )
@@ -7334,8 +7333,8 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, ABC):
             supports=getattr(leaf, "_faninsar_supports", {}),
         )
 
-    def _refresh_network(self) -> None:
-        """Rebuild the Network index from the committed products.
+    def _refresh_products(self) -> None:
+        """Rebuild the product index from the committed products.
 
         The index exists only when every planned Pair has a current IFG and a
         complete unwrap branch: ordinary ``unwrap/`` for all pairs, or
@@ -7346,15 +7345,15 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, ABC):
         try:
             stores = self._pair_artifact_stores(looks=self.config.multilook)
         except InvalidProcessingStateError:
-            self._clear_network()
+            self._clear_products()
             return
         if not stores:
-            self._clear_network()
+            self._clear_products()
             return
         ordinary_complete = all(store.has_unwrapped() for store in stores)
         ion_complete = all(store.has_unwrap_ion() for store in stores)
         if not ordinary_complete and not ion_complete:
-            self._clear_network()
+            self._clear_products()
             return
         if ordinary_complete:
             unwraps = [store.unwrap_product() for store in stores]
@@ -7368,14 +7367,14 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, ABC):
             logger.warning(
                 "Stack unwrap products mix methods; rerun unwrap(overwrite=True)"
             )
-            self._clear_network()
+            self._clear_products()
             return
         dimensions = self.config.extra
         frame = str(dimensions.get("frame_id", "stack"))
         swath = str(dimensions.get("swath", "merged"))
         channel = str(dimensions.get("channel", "merged"))
         polarization = str(dimensions.get("polarization", "merged"))
-        products: list[NetworkProduct] = []
+        products: list[InterferogramProduct] = []
         for store, unwrap in zip(stores, unwraps, strict=True):
             primary, secondary = _canonical_pair_strings(store.pair)
             unwrap_location = unwrap.asset_path("unwrapped_phase")
@@ -7394,8 +7393,8 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, ABC):
                 ),
             ):
                 products.append(
-                    NetworkProduct(
-                        key=NetworkProductKey(
+                    InterferogramProduct(
+                        key=InterferogramProductKey(
                             AcquisitionKey(
                                 primary, frame, swath, channel, polarization
                             ),
@@ -7415,34 +7414,36 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, ABC):
                         lineage=lineage,
                     )
                 )
-        self.refresh_generation(_network_snapshot_id(stores), tuple(products))
+        self._set_product_snapshot(_product_snapshot_id(stores), tuple(products))
 
-    def _clear_network(self) -> None:
+    def _clear_products(self) -> None:
         """Drop the product snapshot until the next complete refresh."""
-        object.__setattr__(self, "_network_snapshot", None)
+        object.__setattr__(self, "_product_snapshot", None)
 
     @property
-    def network_generation_id(self) -> str | None:
+    def product_generation_id(self) -> str | None:
         """Return the id of the product snapshot visible to analysis."""
-        snapshot = self._network_snapshot
+        snapshot = self._product_snapshot
         return snapshot[0] if snapshot is not None else None
 
     @property
-    def network_product_index(self) -> NetworkProductIndex | None:
+    def product_index(self) -> InterferogramProductIndex | None:
         """Return the immutable product index, if refreshed."""
-        snapshot = self._network_snapshot
+        snapshot = self._product_snapshot
         return snapshot[1] if snapshot is not None else None
 
     @property
     def analysis_ready(self) -> bool:
         """Whether every planned Pair has a current IFG and complete unwrap branch."""
-        return self._network_snapshot is not None
+        return self._product_snapshot is not None
 
-    def refresh_generation(
+    def _set_product_snapshot(
         self,
         generation_id: str,
         products: (
-            NetworkProductIndex | tuple[NetworkProduct, ...] | list[NetworkProduct]
+            InterferogramProductIndex
+            | tuple[InterferogramProduct, ...]
+            | list[InterferogramProduct]
         ),
     ) -> Self:
         """Validate and atomically replace the product snapshot.
@@ -7451,7 +7452,7 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, ABC):
         ----------
         generation_id : str
             Identity derived from product write IDs.
-        products : NetworkProductIndex or sequence of NetworkProduct
+        products : InterferogramProductIndex or sequence of InterferogramProduct
             A nonempty homogeneous set of products.
 
         Returns
@@ -7463,17 +7464,17 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, ABC):
         _require_text(generation_id, "generation_id")
         index = (
             products
-            if isinstance(products, NetworkProductIndex)
-            else NetworkProductIndex(tuple(products))
+            if isinstance(products, InterferogramProductIndex)
+            else InterferogramProductIndex(tuple(products))
         )
         if not index.products:
             reject(
-                "Network snapshot requires at least one product",
+                "Product snapshot requires at least one product",
                 ValueError,
                 logger=logger,
             )
         index.homogeneous()
-        object.__setattr__(self, "_network_snapshot", (generation_id, index))
+        object.__setattr__(self, "_product_snapshot", (generation_id, index))
         return self
 
     @_reclaim_after_stage
@@ -7517,7 +7518,7 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, ABC):
         -------
         Stack
             This Stack after every Pair's unwrap product is committed and its
-            Network index rebuilt from them.
+            product index rebuilt from them.
 
         Raises
         ------
@@ -7537,7 +7538,7 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, ABC):
         Notes
         -----
         Pairs are committed one at a time, so an interrupted call resumes from
-        the first Pair without a current product. The Network index exists
+        the first Pair without a current product. The product index exists
         only when every planned Pair has one; a partial set never becomes
         visible to analysis. Normal Dataset reads do not recompute payload
         hashes. With an active PROPOSAL-0039 mask, the inverted mask is the
@@ -7844,10 +7845,28 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, ABC):
         finally:
             # A failed call may have committed some Pairs; the index is
             # rebuilt only from a complete set.
-            self._clear_network()
-        self._refresh_network()
+            self._clear_products()
+        self._refresh_products()
         self._persist_nlooks_divisor()
         return self
+
+    def _validate_product_snapshot(
+        self, stores: Sequence[InterferogramArtifactStore], looks: Look
+    ) -> None:
+        """Reject changed products for the configured snapshot before inversion."""
+        snapshot = self._product_snapshot
+        if snapshot is None or looks != coerce_looks(self.config.multilook):
+            return
+        try:
+            if _product_snapshot_id(stores) != snapshot[0]:
+                reject_invalid_state(
+                    "Stack IFG or unwrap products changed after the product index "
+                    "was built; reopen the Stack"
+                )
+        except Exception:
+            for store in stores:
+                store.close()
+            raise
 
     @_reclaim_after_stage
     def invert_timeseries(
@@ -7960,6 +7979,7 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, ABC):
             return result
         looks = coerce_looks(multilook or self.config.multilook)
         stores = self._pair_artifact_stores(looks=looks)
+        self._validate_product_snapshot(stores, looks)
         if pairs is not None:
             selected = set(_iter_pair_dates(pairs))
             stores = [store for store in stores if store.pair in selected]
@@ -8107,62 +8127,6 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, ABC):
             policy=policy,
             grid=grid,
         )
-
-    def analyze_time_series(
-        self,
-        *,
-        solver: str = "sbas",
-        model: Any | None = None,
-        **kwargs: Any,
-    ) -> TimeSeries:
-        """Analyze the Stack's Network products after unwrapping.
-
-        Parameters
-        ----------
-        solver : str, default="sbas"
-            Currently the shared Stack inversion is the SBAS solver.
-        model : object, optional
-            Reserved for a future NSBAS model adapter.
-        **kwargs : Any
-            Options forwarded to :meth:`invert_timeseries`.
-
-        Returns
-        -------
-        TimeSeries
-            Inverted per-date time series.
-
-        Raises
-        ------
-        ValueError
-            If analysis is requested before every planned Pair is unwrapped
-            or an unsupported solver is selected.
-
-        """
-        del model
-        if solver.lower() != "sbas":
-            message = f"unsupported Stack time-series solver {solver!r}"
-            reject(message, ValueError, logger=logger)
-        snapshot = self._network_snapshot
-        if snapshot is None:
-            message = (
-                "Stack Network analysis is unavailable before every planned Pair "
-                "has a current interferogram and unwrap product"
-            )
-            reject(message, ValueError, logger=logger)
-        generation_id, _products = snapshot
-        stores = self._pair_artifact_stores(
-            looks=kwargs.get("multilook") or self.config.multilook
-        )
-        try:
-            if _network_snapshot_id(stores) != generation_id:
-                reject_invalid_state(
-                    "Stack IFG or unwrap products changed after the Network index "
-                    "was built; reopen the Stack"
-                )
-            return self.invert_timeseries(**kwargs)
-        finally:
-            for store in stores:
-                store.close()
 
     def estimate_ionosphere(self, **kwargs: Any) -> list[Any]:
         """Estimate per-pair ionospheric screens (PROPOSAL-0036).
@@ -8431,7 +8395,7 @@ def _pair_phase_sources(
     return sources
 
 
-def _network_snapshot_id(stores: Sequence[InterferogramArtifactStore]) -> str:
+def _product_snapshot_id(stores: Sequence[InterferogramArtifactStore]) -> str:
     """Return the identity of one IFG-plus-unwrap product snapshot."""
     components = [*(f"ifg:{store.write_id}" for store in stores)]
     for store in stores:
@@ -8635,7 +8599,7 @@ def _recover_document(
     )
     stack._restore_local_inputs()
     stack._prepared = True
-    stack._refresh_network()
+    stack._refresh_products()
     return _RecoveredOpen(stack, report)
 
 

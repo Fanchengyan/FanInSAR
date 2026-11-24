@@ -16,7 +16,7 @@ def inversion_lineage(
     """Validate source orientation and return selected input version evidence."""
     declared = array.attrs.get("faninsar:phase_convention")
     if source is not None:
-        from faninsar.network.readers._indexed import _qualified_labels
+        from faninsar.interferograms.readers._indexed import _qualified_labels
 
         if source._family != "interferogram" or not _qualified_labels(array, source):
             reject(
@@ -119,7 +119,7 @@ def unwrap_input_lineage(array: Any, labels: list[str]) -> dict[str, Any]:
     source = getattr(array, "_faninsar_source", None)
     if source is None:
         return {}
-    from faninsar.network.readers._indexed import _qualified_labels
+    from faninsar.interferograms.readers._indexed import _qualified_labels
 
     if source._family != "interferogram" or not _qualified_labels(array, source):
         reject(

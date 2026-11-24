@@ -324,8 +324,7 @@ legacy time-series solver's Gram-eigenvalue cutoff, pivot screen, containers,
 and condition proxies remain a distinct contract implemented in a private
 compatibility leaf, not an alias of this public SVD solver. A numerical ``rcond``
 cannot be copied blindly between eigenvalue and singular-value thresholds.
-No new ``Network.invert`` selector is added. Reusing shared-design/mask groups
-can accelerate public least squares, but does not guarantee faster execution
+Reusing shared-design/mask groups can accelerate public least squares, but does not guarantee faster execution
 for arbitrary distinct masks or numerical equivalence to the legacy Gram path.
 
 .. code-block:: python

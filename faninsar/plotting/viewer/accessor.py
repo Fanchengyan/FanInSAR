@@ -77,7 +77,7 @@ class DatasetViewerMixin:
         result._faninsar_session = getattr(self, "_faninsar_session", None)
         source = getattr(self, "_faninsar_source", None)
         if source is not None:
-            from faninsar.network.readers._indexed import _plain_dataset
+            from faninsar.interferograms.readers._indexed import _plain_dataset
 
             result._faninsar_source = source._view(_plain_dataset(result))
         supports = getattr(self, "_faninsar_supports", None)

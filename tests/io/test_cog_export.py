@@ -357,7 +357,7 @@ def test_export_identity_machinery_is_gone() -> None:
 
 def _collection(tmp_path: Path, href: object) -> object:
     """Build a one-pair frame collection whose item records ``href``."""
-    from faninsar.network.readers.interferogram import InterferogramCollection
+    from faninsar.interferograms.readers.interferogram import InterferogramCollection
 
     root = tmp_path / "frame" / "interferograms"
     pair = root / "20240101_20240113"
@@ -391,7 +391,7 @@ def test_collection_path_rejects_an_unsafe_recorded_href(
 
 def test_collection_path_rejects_a_symlinked_pair_directory(tmp_path: Path) -> None:
     """A pair directory that is a symlink is refused before any read."""
-    from faninsar.network.readers.interferogram import InterferogramCollection
+    from faninsar.interferograms.readers.interferogram import InterferogramCollection
     from faninsar.processing.errors import InvalidProcessingStateError
 
     root = tmp_path / "frame" / "interferograms"
@@ -417,14 +417,11 @@ def test_collection_path_honours_a_recorded_href(tmp_path: Path) -> None:
 
 
 def test_stable_import_surface() -> None:
-    """The raster primitives are reachable from ``faninsar.io`` and the shim."""
+    """The raster primitives are reachable from ``faninsar.io``."""
     from faninsar.io import read_geogrid, validate_cog, write_cog
     from faninsar.io.raster import RasterGridSpec
-    from faninsar.network.readers import raster_io
 
-    assert raster_io.write_cog is write_cog
-    assert raster_io.validate_cog is validate_cog
-    assert raster_io.read_geogrid is read_geogrid
+    assert all(callable(func) for func in (write_cog, validate_cog, read_geogrid))
     assert RasterGridSpec is not None
 
 

@@ -47,7 +47,7 @@ from rasterio.vrt import WarpedVRT
 
 from faninsar.core import Baselines, Pairs
 from faninsar.data.datasets import CoherenceDataset, PairDataset
-from faninsar.data.datasets.ifg import HierarchicalInterferogramDataset
+from faninsar.data.datasets.ifg import HierarchicalIFGDataset
 from faninsar.logging import reject, setup_logger
 
 if TYPE_CHECKING:
@@ -455,7 +455,7 @@ class NisarCoherenceDataset(NisarH5Mixin, CoherenceDataset):
     layer_coh = "coherenceMagnitude"
 
 
-class NISAR(NisarH5Mixin, HierarchicalInterferogramDataset):
+class NISAR(NisarH5Mixin, HierarchicalIFGDataset):
     """A dataset manages the data of NISAR L2 GUNW products.
 
     The dataset reads the unwrapped interferogram
@@ -601,7 +601,7 @@ class NISAR(NisarH5Mixin, HierarchicalInterferogramDataset):
         paths_coh = [self.subdataset_path(f, self.layer_coh) for f in h5_files]
 
         # ``_coh_dataset_cls`` resolves to ``NisarCoherenceDataset`` here, so
-        # the plain ``InterferogramDataset`` init already builds the coherence
+        # the plain ``IFGDataset`` init already builds the coherence
         # dataset with the NISAR-aware HDF5 reader.
         super().__init__(
             root_dir=root_dir,

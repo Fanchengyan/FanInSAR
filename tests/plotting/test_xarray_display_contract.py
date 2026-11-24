@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 import pytest
 import xarray as xr
 
-from faninsar.network import (
+from faninsar.interferograms import (
     BurstGeoDataArray,
     BurstRadarDataArray,
     GeoDataArray,
@@ -15,7 +15,7 @@ from faninsar.network import (
     RadarDataArray,
 )
 from faninsar.timeseries import TimeSeriesDataset
-from tests.network.test_indexed_collections import _stack_with_bursts
+from tests.interferograms.test_indexed_collections import _stack_with_bursts
 from tests.stack.test_indexed_stack import _stack_with_ifg
 
 if TYPE_CHECKING:

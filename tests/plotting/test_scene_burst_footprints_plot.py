@@ -13,7 +13,7 @@ import pandas as pd
 import pytest
 from shapely.geometry import Polygon
 
-from faninsar.network.readers.scene_bursts import (
+from faninsar.interferograms.readers.scene_bursts import (
     SceneBurstCollection,
     SceneBurstObservation,
 )
@@ -195,7 +195,7 @@ def test_plot_does_not_open_annotation_or_prepare_inputs(
 ) -> None:
     """Collection.plot uses resolved footprints and does not parse annotation."""
     from faninsar.missions.s1 import annotation
-    from tests.network.test_scene_collection import _stack_with_scenes
+    from tests.interferograms.test_scene_collection import _stack_with_scenes
 
     calls = {"n": 0}
     original = annotation.parse_annotation_xml

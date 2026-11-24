@@ -21,7 +21,7 @@ from faninsar.core import Look
 from faninsar.io.storage.ifg_store import write_ifg_artifact
 from faninsar.missions.nisar import NISARStack
 from faninsar.missions.s1 import S1Stack
-from faninsar.network.layers import ProductLayer
+from faninsar.interferograms.layers import ProductLayer
 from faninsar.processing.errors import InvalidProcessingStateError
 from faninsar.stack import Stack, StackConfig
 from faninsar.stack.catalog import SceneCatalog
@@ -34,7 +34,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
     from pathlib import Path
 
-    from faninsar.network.readers._indexed import IndexedSceneCollection
+    from faninsar.interferograms.readers._indexed import IndexedSceneCollection
 
 DATES = ("20240101", "20240113")
 PAIR = "_".join(DATES)

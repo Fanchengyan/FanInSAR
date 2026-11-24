@@ -221,7 +221,9 @@ def invert_leaf(
     if source is not None and source._frame.grid_identity:
         frame = source._frame
         if frame.domain == "geo":
-            from faninsar.network.readers._indexed import _geographic_array_metadata
+            from faninsar.interferograms.readers._indexed import (
+                _geographic_array_metadata,
+            )
 
             geo = _geographic_array_metadata(original, source)
             if geo is not None:

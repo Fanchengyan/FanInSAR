@@ -109,8 +109,8 @@ def test_stack_unwrap_is_spatial_only_and_commits_one_product_per_pair(
     assert _unwrap_item(stack).is_file()
     assert not (stack.config.work_dir / "UNWRAP_CURRENT").exists()
     assert stack.analysis_ready
-    assert stack.network_product_index is not None
-    assert len(stack.network_product_index.products) == 2
+    assert stack.product_index is not None
+    assert len(stack.product_index.products) == 2
 
 
 def test_stack_unwrap_defaults_to_snaphu_without_running_external_backend(
@@ -186,7 +186,7 @@ def test_stack_unwrap_connects_directly_to_time_series_analysis(tmp_path: Path) 
 
     stack.unwrap(_IdentityUnwrapper())
 
-    result = stack.analyze_time_series()
+    result = stack.invert_timeseries()
 
     assert result.pair_ids == ("20240101_20240113",)
     assert result.phase_cumulative_rad.shape == (2, 2, 3)
@@ -262,13 +262,13 @@ def test_stack_unwrap_resumes_committed_pairs(tmp_path: Path) -> None:
     stack = _stack_with_ifg(tmp_path)
     first = _CountingUnwrapper()
     stack.unwrap(first)
-    write_id = stack.network_product_index.products[1].content_digest
+    write_id = stack.product_index.products[1].content_digest
 
     again = _CountingUnwrapper()
     stack.unwrap(again)
 
     assert again.calls == 0
-    assert stack.network_product_index.products[1].content_digest == write_id
+    assert stack.product_index.products[1].content_digest == write_id
 
 
 def test_stack_unwrap_rejects_other_method_without_overwrite(tmp_path: Path) -> None:
@@ -302,7 +302,7 @@ def test_replaced_ifg_blocks_analysis_until_unwrap_reruns(tmp_path: Path) -> Non
         replace_existing=True,
     )
 
-    stack._refresh_network()
+    stack._refresh_products()
     assert not stack.analysis_ready
     assert not (root / "unwrap" / "item.json").is_file()
     stack.unwrap(_IdentityUnwrapper())

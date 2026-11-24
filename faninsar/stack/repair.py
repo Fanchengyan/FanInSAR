@@ -465,7 +465,7 @@ def repair(
     stack._capture_dem_source()
     stack._ensure_raster_dem()
     stack._prepared = True
-    stack._refresh_network()
+    stack._refresh_products()
     stack.repair_report = report
     return stack
 

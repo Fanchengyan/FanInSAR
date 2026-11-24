@@ -27,7 +27,7 @@ from faninsar.io.storage.scene_store import (
 )
 from faninsar.processing.mosaicking import MergeSeam
 from faninsar.missions.s1 import S1Stack
-from faninsar.network.products import AssetKind
+from faninsar.interferograms.products import AssetKind
 from faninsar.processing.interferometry.pair import (
     form_interferogram,
     goldstein_filter,
@@ -741,7 +741,7 @@ def test_stack_unwrap_loads_persisted_pair_artifacts(
 
     stack.unwrap(SpatialIRLS())
     assert stack.analysis_ready
-    index = stack.network_product_index
+    index = stack.product_index
     assert index is not None
     product_kinds = tuple(product.key.product_kind for product in index.products)
     assert product_kinds.count(AssetKind.COMPLEX_INTERFEROGRAM) == len(phases)
@@ -771,7 +771,7 @@ def test_stack_unwrap_publishes_durable_network_generation(tmp_path: Path) -> No
         _write_pair_artifact(stack, pair_id, phase)
     stack.unwrap(SpatialIRLS())
     assert stack.analysis_ready
-    assert stack.network_product_index is not None
+    assert stack.product_index is not None
 
 
 def test_live_stack_network_view_exposes_committed_ifg_pairs(
@@ -789,10 +789,10 @@ def test_live_stack_network_view_exposes_committed_ifg_pairs(
 
     stack.unwrap(SpatialIRLS())
 
-    assert stack.network_product_index is not None
+    assert stack.product_index is not None
     ifg_products = [
         product
-        for product in stack.network_product_index.products
+        for product in stack.product_index.products
         if product.key.product_kind is AssetKind.COMPLEX_INTERFEROGRAM
     ]
     assert ifg_products
@@ -811,10 +811,10 @@ def test_live_stack_network_view_exposes_committed_ifg_pairs(
             store.close()
 
 
-def test_network_analysis_binds_timeseries_product_to_unwrap_write_ids(
+def test_sbas_inversion_binds_timeseries_product_to_unwrap_write_ids(
     tmp_path: Path,
 ) -> None:
-    """Network analysis commits a time-series product bound to unwrap products."""
+    """SBAS inversion binds its time-series product to unwrap products."""
     from faninsar import Pairs
 
     stack = _stack_with_three_date_network(tmp_path)
@@ -827,7 +827,7 @@ def test_network_analysis_binds_timeseries_product_to_unwrap_write_ids(
         _write_pair_artifact(stack, pair_id, phase)
     stack.unwrap(SpatialIRLS())
 
-    result = stack.analyze_time_series()
+    result = stack.invert_timeseries()
 
     from faninsar.io.storage.product import open_product
 
@@ -841,13 +841,44 @@ def test_network_analysis_binds_timeseries_product_to_unwrap_write_ids(
         for pair_id in phases
     }
     subset = Pairs.from_names(["20240101_20240113", "20240113_20240125"])
-    subset_result = stack.analyze_time_series(pairs=subset)
+    subset_result = stack.invert_timeseries(pairs=subset)
     assert subset_result.pair_ids == tuple(subset.to_names().tolist())
-    nsbas_result = stack.analyze_time_series(solver="sbas", overwrite=True)
+    overwrite_result = stack.invert_timeseries(overwrite=True)
     from faninsar.timeseries import TimeSeries
 
-    assert isinstance(nsbas_result, TimeSeries)
+    assert isinstance(overwrite_result, TimeSeries)
+    assert set(overwrite_result.pair_ids) == set(phases)
     assert isinstance(result, TimeSeries)
+
+
+def test_inversion_rejects_stale_unwrap_snapshot(tmp_path: Path) -> None:
+    """A replacement unwrap cannot be silently inverted from a stale snapshot."""
+    from faninsar.processing.errors import InvalidProcessingStateError
+
+    stack = _stack_with_three_date_network(tmp_path)
+    phase = np.full((3, 4), 0.2, dtype=np.float32)
+    for pair_id in (
+        "20240101_20240113",
+        "20240113_20240125",
+        "20240101_20240125",
+    ):
+        _write_pair_artifact(stack, pair_id, phase)
+    stack.unwrap(SpatialIRLS())
+    store = InterferogramArtifactStore.open(
+        stack.config.work_dir / "ifg/ml_1x1/20240101_20240113"
+    )
+    write_unwrapped_artifact(
+        store.root,
+        unwrapped_phase=phase,
+        connected_components=np.ones((3, 4), dtype=np.int32),
+        method="SpatialIRLS",
+        method_parameters={},
+        ifg_manifest_digest=store.write_id,
+        replace_existing=True,
+    )
+    with pytest.raises(InvalidProcessingStateError, match="changed"):
+        stack.invert_timeseries()
+    assert not (stack.config.work_dir / "timeseries/item.json").exists()
 
 
 def test_replacing_an_ifg_blocks_analysis_until_unwrap_reruns(tmp_path: Path) -> None:
@@ -880,17 +911,19 @@ def test_replacing_an_ifg_blocks_analysis_until_unwrap_reruns(tmp_path: Path) ->
         replace_existing=True,
     )
 
-    stack._refresh_network()
+    stack._refresh_products()
     assert not stack.analysis_ready
-    with pytest.raises(ValueError, match="unavailable"):
-        stack.analyze_time_series()
+    from faninsar.processing.errors import InvalidProcessingStateError
+
+    with pytest.raises(InvalidProcessingStateError, match="no unwrap product"):
+        stack.invert_timeseries()
 
 
 def test_live_stack_network_declares_only_present_optional_assets(
     tmp_path: Path,
 ) -> None:
     """The live Stack view does not advertise absent coherence or unwrap data."""
-    from faninsar.network.readers.stack import StackInterferogramCollection
+    from faninsar.interferograms.readers.stack import StackInterferogramCollection
 
     stack = _stack_with_three_date_network(tmp_path)
     phase = np.full((3, 4), 0.2, dtype=np.float32)
@@ -923,7 +956,7 @@ def test_live_stack_network_per_ifg_unwrap_surface_is_consistent(
     tmp_path: Path,
 ) -> None:
     """Per-pair unwrap products agree across read, path, exists, and item."""
-    from faninsar.network.readers.stack import StackInterferogramCollection
+    from faninsar.interferograms.readers.stack import StackInterferogramCollection
 
     stack = _stack_with_three_date_network(tmp_path)
     phase = np.full((3, 4), 0.2, dtype=np.float32)
@@ -961,7 +994,7 @@ def test_live_stack_network_per_ifg_unwrap_surface_is_consistent(
 
 def test_live_stack_network_per_pair_reads_ignore_other_pairs(tmp_path: Path) -> None:
     """A per-Pair query is not contaminated by other Pairs' missing assets."""
-    from faninsar.network.readers.stack import StackInterferogramCollection
+    from faninsar.interferograms.readers.stack import StackInterferogramCollection
 
     stack = _stack_with_three_date_network(tmp_path)
     phase = np.full((3, 4), 0.2, dtype=np.float32)
@@ -1022,7 +1055,7 @@ def test_refresh_rejects_mixed_unwrap_methods(tmp_path: Path) -> None:
         replace_existing=True,
     )
 
-    stack._refresh_network()
+    stack._refresh_products()
     assert not stack.analysis_ready
 
 
@@ -1048,10 +1081,12 @@ def test_partial_unwrap_set_never_becomes_analysis_ready(tmp_path: Path) -> None
         ifg_manifest_digest=first_store.write_id,
     )
 
-    stack._refresh_network()
+    stack._refresh_products()
     assert not stack.analysis_ready
-    with pytest.raises(ValueError, match="unavailable"):
-        stack.analyze_time_series()
+    from faninsar.processing.errors import InvalidProcessingStateError
+
+    with pytest.raises(InvalidProcessingStateError, match="no unwrap product"):
+        stack.invert_timeseries()
 
 
 def test_invert_timeseries_rejects_pair_without_current_unwrap(

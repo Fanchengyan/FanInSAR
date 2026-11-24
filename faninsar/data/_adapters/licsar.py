@@ -9,10 +9,10 @@ import pandas as pd
 
 from faninsar.core.pair import Pairs
 from faninsar.core.sar_missions import Sentinel1
-from faninsar.data.datasets.ifg import InterferogramDataset
+from faninsar.data.datasets.ifg import IFGDataset
 
 
-class LiCSAR(InterferogramDataset, Sentinel1):
+class LiCSAR(IFGDataset, Sentinel1):
     """A dataset manages the data of LiCSAR product.
 
     `LiCSAR <https://www.mdpi.com/2072-4292/12/15/2430>`_ is an open-source

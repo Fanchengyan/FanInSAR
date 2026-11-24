@@ -6,11 +6,11 @@ import numpy as np
 
 from faninsar.core import Baselines, Pairs
 from faninsar.core.sar_missions import Sentinel1
-from faninsar.data.datasets.ifg import InterferogramDataset
+from faninsar.data.datasets.ifg import IFGDataset
 from faninsar.io.file_tools import load_meta
 
 
-class HyP3S1(InterferogramDataset, Sentinel1):
+class HyP3S1(IFGDataset, Sentinel1):
     """HyP3 Sentinel-1 InSAR product dataset.
 
     Supports both full-frame and burst products from the

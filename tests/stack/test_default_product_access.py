@@ -11,7 +11,7 @@ import pytest
 import xarray as xr
 
 from faninsar import VariableRole
-from faninsar.network.readers._indexed import InterferogramDataset, SceneDataset
+from faninsar.interferograms.readers._indexed import InterferogramDataset, SceneDataset
 from faninsar.stack.product_groups import ProductGroup
 from faninsar.stack.session import Stack
 from faninsar.timeseries.dataset import TimeSeriesDataset

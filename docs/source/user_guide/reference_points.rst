@@ -42,4 +42,4 @@ Inherit on a standalone layer is a no-op. Explicit geographic points work on a
 standalone geographic layer. Radar layers need geometry context.
 
 See :meth:`faninsar.stack.session.Stack.set_ref_points` and
-:meth:`faninsar.network.layers.ProductLayer.plot`.
+:meth:`faninsar.interferograms.layers.ProductLayer.plot`.

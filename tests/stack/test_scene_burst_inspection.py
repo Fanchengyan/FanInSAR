@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from tests.network.test_scene_collection import _stack_with_scenes
+from tests.interferograms.test_scene_collection import _stack_with_scenes
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -198,7 +198,7 @@ def test_generic_reader_does_not_import_missions_s1() -> None:
     """Network readers stay mission-neutral; S1 is reached through the Sensor hook."""
     import inspect
 
-    from faninsar.network.readers import scene_bursts, stack
+    from faninsar.interferograms.readers import scene_bursts, stack
 
     assert "faninsar.missions.s1" not in inspect.getsource(scene_bursts)
     assert "faninsar.missions.s1" not in inspect.getsource(stack)
@@ -207,7 +207,7 @@ def test_generic_reader_does_not_import_missions_s1() -> None:
 def test_unsupported_mission_burst_inspection_is_descriptive() -> None:
     """Missions without the optional hook fail closed with a burst-inspection error."""
     import faninsar.missions.nisar.adapter  # register nisar
-    from faninsar.network.readers.scene_bursts import SceneBurstCollection
+    from faninsar.interferograms.readers.scene_bursts import SceneBurstCollection
 
     stack = type("NisarStack", (), {"_sensor_registry_key": "nisar"})()
     collection = SceneBurstCollection(stack, ())
@@ -230,7 +230,7 @@ def test_existing_scenes_sel_burst_integer_still_filters_dates(tmp_path: Path) -
     """The private scene collection burst filter uses absolute IDs, not local tags."""
     import inspect
 
-    from faninsar.network.readers.stack import StackSceneCollection
+    from faninsar.interferograms.readers.stack import StackSceneCollection
 
     stack = _stack_with_scenes(tmp_path)
     assert "burst" in inspect.signature(StackSceneCollection.sel).parameters

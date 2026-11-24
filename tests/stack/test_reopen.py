@@ -143,13 +143,13 @@ def test_reopen_after_stages_reuses_committed_work(tmp_path: Path) -> None:
     stack.coregister_scenes()
     stack.form_interferograms()
     stack.unwrap(SpatialIRLS())
-    write_ids = {product.canonical for product in stack.network_product_index.products}
+    write_ids = {product.canonical for product in stack.product_index.products}
 
     reopened = Stack.open(stack.config.work_dir)
 
     assert reopened.analysis_ready
     assert {
-        product.canonical for product in reopened.network_product_index.products
+        product.canonical for product in reopened.product_index.products
     } == write_ids
     # Nothing recomputes: forming again and unwrapping again reuse products.
     reopened.form_interferograms()

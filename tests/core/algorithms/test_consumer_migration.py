@@ -31,7 +31,7 @@ UPPER_LAYERS = {
     "missions",
     "timeseries",
     "stack",
-    "network",
+    "interferograms",
     "io",
     "remote",
     "data",

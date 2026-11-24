@@ -39,7 +39,7 @@ class StackInterferogramDataset:
     """Internal array view of one committed Stack IFG product.
 
     This narrow Stack seam is intentionally separate from the path-discovery
-    :class:`InterferogramDataset`.  All five named Stack layers are obtained
+    :class:`faninsar.IFGDataset`.  All five named Stack layers are obtained
     through the artifact store read seam: the persisted ``complex_ifg`` is
     loaded once, ``wrapped_phase`` and ``amplitude`` are derived from it as
     ``angle`` and ``abs``, and payload digests are not recomputed during a
@@ -228,8 +228,8 @@ class CoherenceDataset(PairDataset):
         return self.scale_range(coh_mean)
 
 
-class InterferogramDataset(PairDataset):
-    """A base class for interferogram datasets.
+class IFGDataset(PairDataset):
+    """Discover and sample paired unwrapped-phase and coherence rasters.
 
     .. Note::
         1. Only the pairs that **both unwrapped interferograms and coherence files
@@ -281,7 +281,7 @@ class InterferogramDataset(PairDataset):
         chunks: dict[str, int] | int | Literal["auto"] | None = None,
         reindex: bool = False,
     ) -> None:
-        """Initialize a new InterferogramDataset instance.
+        """Initialize a new IFGDataset instance.
 
         Parameters
         ----------
@@ -473,7 +473,7 @@ class InterferogramDataset(PairDataset):
 
     @classmethod
     def parse_pairs(cls, paths: Iterable[str | PathLike]) -> Pairs:
-        """Parse interferometric pair dates from filenames.
+        """Parse interferometric pair dates from filenames or pair directories.
 
         Automatically detects the following date pair formats:
 
@@ -486,17 +486,21 @@ class InterferogramDataset(PairDataset):
         - ``YYYYMMDDTHHMMSS.sss``:
           e.g. ``S1A_IW_20200314T170000.000_20200326T170000.000.tif``
 
-        Extracted dates are normalized to ``YYYYMMDD_YYYYMMDD`` pair names.
+        If the filename has no date pair, an immediate parent directory named
+        ``YYYYMMDD_YYYYMMDD`` is also accepted. Extracted dates are normalized
+        to ``YYYYMMDD_YYYYMMDD`` pair names.
         """
         _date_pair_re = re.compile(
             r"(\d{4})-?(\d{2})-?(\d{2})(?:T\d[\d.:]*)?"
             r"[-_ ]"
             r"(\d{4})-?(\d{2})-?(\d{2})(?:T\d[\d.:]*)?"
         )
-        names = [Path(f).name for f in paths]
         pair_names = []
-        for name in names:
+        for path in map(Path, paths):
+            name = path.name
             match = _date_pair_re.search(name)
+            if match is None:
+                match = _date_pair_re.fullmatch(path.parent.name)
             if match:
                 d1 = f"{match.group(1)}{match.group(2)}{match.group(3)}"
                 d2 = f"{match.group(4)}{match.group(5)}{match.group(6)}"
@@ -504,7 +508,7 @@ class InterferogramDataset(PairDataset):
             else:
                 msg = (
                     f"Cannot parse pair dates from filename: {name}. "
-                    "Expected a filename containing two dates in "
+                    "Expected a filename or pair directory containing two dates in "
                     "YYYYMMDD, YYYYMMDDTHHMMSS, YYYY-MM-DD, or "
                     "YYYYMMDDTHHMMSS.sss format."
                 )
@@ -973,7 +977,7 @@ class InterferogramDataset(PairDataset):
                 dst.write(dest_arr, 1)
 
 
-class HierarchicalInterferogramDataset(InterferogramDataset):
+class HierarchicalIFGDataset(IFGDataset):
     """A base class for hierarchical interferogram datasets.
 
     Hierarchical dataset is a dataset that contains multiple sub-datasets,
@@ -1018,7 +1022,7 @@ class HierarchicalInterferogramDataset(InterferogramDataset):
         chunks: dict[str, int] | int | Literal["auto"] | None = None,
         reindex: bool = False,
     ) -> None:
-        """Initialize a new InterferogramDataset instance.
+        """Initialize a new IFGDataset instance.
 
         Parameters
         ----------

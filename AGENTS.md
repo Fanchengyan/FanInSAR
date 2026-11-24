@@ -23,8 +23,8 @@ sidecar remain the sources of truth for configuration and design details.
   Proposal that governs the touched seam.
 - **DEM selection, providers, fetching, materialization, or stack DEM wiring:**
   read P0030 and P0041.
-- **Package layout, domain ownership, migration, Stack, Network, or storage
-  boundaries:** read P0043 and P0050.
+- **Package layout, domain ownership, migration, Stack, interferograms, or storage
+  boundaries:** read P0043, P0050, and P0102.
 - **Remote catalogs, authentication, transfer, or automatic input preparation:**
   read P0044, P0045, P0047, and P0049.
 - **Scientific result objects, inversion, persistence, or export semantics:**
@@ -44,8 +44,8 @@ that owns its behavior.
   and samplers.
 - `faninsar/stack/` — source-to-generation orchestration, Stack lifecycle,
   search, preparation, grids, and run configuration.
-- `faninsar/network/` — persisted scientific products, Network views, readers,
-  and product provenance.
+- `faninsar/interferograms/` — persisted scientific products, interferogram
+  views, readers, and product provenance.
 - `faninsar/processing/` — scientific stages such as geometry, registration,
   interferometry, masking, mosaicking, unwrapping, and runtime execution.
 - `faninsar/io/` — storage protocols, readers/writers, validation, and export.
@@ -57,7 +57,7 @@ that owns its behavior.
 - `faninsar/cli/` — command-line entry points and warm-up commands.
 
 Keep scientific selection and interpretation in its domain; keep shared
-transport in `remote`, persistence in `io`/`network`, and orchestration in
+transport in `remote`, persistence in `io`/`interferograms`, and orchestration in
 `stack`.
 
 ## Python standards

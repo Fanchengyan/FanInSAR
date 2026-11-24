@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import importlib.util
+
 import faninsar as fis
 
 REQUIRED_NAMES = {
@@ -11,6 +13,7 @@ REQUIRED_NAMES = {
     "Frequency",
     "Look",
     "Looks",
+    "IFGDataset",
     "InterferogramDataset",
     "SceneDataset",
     "VariableRole",
@@ -18,7 +21,7 @@ REQUIRED_NAMES = {
     "Pairs",
     "Wavelength",
     "data",
-    "network",
+    "interferograms",
     "remote",
     "stack",
 }
@@ -69,3 +72,16 @@ def test_mission_neutral_stack_has_no_source_constructor() -> None:
     from faninsar.stack import Stack
 
     assert not hasattr(Stack, "from_safes")
+
+
+def test_retired_network_package_is_absent() -> None:
+    """The interferogram domain has no legacy package alias."""
+    assert importlib.util.find_spec("faninsar.network") is None
+
+
+def test_ifg_dataset_is_the_raster_input_class() -> None:
+    """The root and data namespaces expose the same raster input class."""
+    from faninsar.data.datasets import IFGDataset
+
+    assert fis.IFGDataset is IFGDataset
+    assert IFGDataset is not fis.InterferogramDataset

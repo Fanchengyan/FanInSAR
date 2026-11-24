@@ -296,7 +296,7 @@ def test_attribute_metadata_is_complete_with_text_row_limits() -> None:
 
 def test_bound_pair_preview_is_bounded_without_pandas_projection(monkeypatch) -> None:
     """Pair labels remain visible without projecting or formatting the full graph."""
-    from faninsar.network.readers._product_indexes import BoundPairs
+    from faninsar.interferograms.readers._product_indexes import BoundPairs
     from faninsar.plotting.render._metadata import (
         DisplaySettings,
         _index_summary,

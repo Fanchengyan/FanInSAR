@@ -122,7 +122,7 @@ def test_named_bursts_merge_then_geocode_with_current_support(stack):
     from faninsar.io.storage.scene_store import write_scene
     from faninsar.processing.geometry.record import radar_geometry_record
     from faninsar.processing.mosaicking import LayoutSourceWindow, build_merge_layout
-    from tests.network.test_merge_views_p0074 import _PHYSICAL_IDS, _merge_scope
+    from tests.interferograms.test_merge_views_p0074 import _PHYSICAL_IDS, _merge_scope
     from tests.stack.test_geocode import RADAR_SHAPE, _toy_grid_and_orbit
 
     stack._sensor_registry_key = "sentinel1"
@@ -228,7 +228,7 @@ def test_cross_stack_fork_preserves_pinned_geometry_and_plan(stack, tmp_path):
 
 def test_manual_radar_scene_geocode_reopens_with_written_support(stack):
     """Manual samples and support compose with frozen source geometry."""
-    from faninsar.network.readers._indexed import SceneDataset
+    from faninsar.interferograms.readers._indexed import SceneDataset
     from tests.stack.test_p0102_manual_binding import _fill
 
     _write_ifg(stack)

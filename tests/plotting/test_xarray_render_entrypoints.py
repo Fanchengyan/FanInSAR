@@ -10,10 +10,10 @@ import xarray as xr
 
 from faninsar import Pairs
 from faninsar.core.dates import DaySpan
-from faninsar.network import InSARDataArray
+from faninsar.interferograms import InSARDataArray
 from faninsar.plotting.render import formatting_html
 from faninsar.timeseries import TimeSeriesDataset
-from tests.network.test_indexed_collections import _stack_with_bursts
+from tests.interferograms.test_indexed_collections import _stack_with_bursts
 
 if TYPE_CHECKING:
     from pathlib import Path

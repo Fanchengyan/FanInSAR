@@ -190,7 +190,7 @@ def test_ifg_window_read_is_bounded(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A tiny pair window reads only that spatial window."""
-    from faninsar.network.layers import ProductLayer
+    from faninsar.interferograms.layers import ProductLayer
 
     stack = _stack_with_ifg(tmp_path)
     view = stack.interferograms.default

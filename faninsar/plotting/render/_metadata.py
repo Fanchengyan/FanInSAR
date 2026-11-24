@@ -274,7 +274,7 @@ def _index_items(index: object, settings: DisplaySettings) -> list[str] | None:
 
 def _bound_pair_items(index: object, settings: DisplaySettings) -> list[str] | None:
     """Read a bounded preview from the immutable, owned pair-name buffer."""
-    from faninsar.network.readers._product_indexes import BoundPairs
+    from faninsar.interferograms.readers._product_indexes import BoundPairs
 
     if type(index) is not BoundPairs:
         return None

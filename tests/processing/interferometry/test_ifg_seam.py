@@ -7,7 +7,7 @@ import pytest
 
 from faninsar import Pairs
 from faninsar.core.physical import PhysicalType
-from faninsar.network.products import Interferogram
+from faninsar.interferograms.products import Interferogram
 from faninsar.processing.interferometry.contracts import InterferogramStack
 from faninsar.processing.errors import InvalidProcessingStateError
 

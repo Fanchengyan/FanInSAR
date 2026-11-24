@@ -48,7 +48,7 @@ class GeocodeableProduct(Protocol):
     ``crs`` marks a product that is already geocoded. It passes through only
     when no output or resampling change is requested. ``asset_kind`` holds
     the mission-neutral vocabulary (a
-    :class:`~faninsar.network.products.AssetKind` or its
+    :class:`~faninsar.interferograms.products.AssetKind` or its
     string value) that determines the resampling kernel. It is required for
     radar-domain products and may be ``None`` only for an already
     georeferenced product, which is never resampled.
@@ -96,7 +96,7 @@ class GeocodeSession(Protocol):
 
     ``Stack`` satisfies this protocol structurally. Committed layer handles
     keep an opaque reference to the session that produced them, so
-    ``faninsar.network`` can offer ``layer.geocode()`` without importing the
+    ``faninsar.interferograms`` can offer ``layer.geocode()`` without importing the
     ``faninsar.stack`` domain.
 
     """
@@ -132,7 +132,7 @@ class RadarDomainProduct:
     asset_kind : object
         Asset vocabulary tag (``AssetKind`` or string value) that determines
         the resampling kernel. Required for radar-domain products; use
-        :attr:`~faninsar.network.products.AssetKind.LABEL` for label masks.
+        :attr:`~faninsar.interferograms.products.AssetKind.LABEL` for label masks.
         May be ``None`` only when ``crs`` is set, because an already
         georeferenced product passes through without resampling.
     multilook : Look or tuple of int, optional

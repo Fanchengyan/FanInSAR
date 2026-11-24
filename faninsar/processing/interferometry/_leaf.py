@@ -96,14 +96,14 @@ def _pairs(value: Any, dates: np.ndarray) -> list[str]:
 
 def _pinned_amplitude(array: xr.DataArray) -> xr.DataArray | None:
     """Find a sibling only in the selected array's immutable source graph."""
-    from faninsar.network.readers._indexed import (
+    from faninsar.interferograms.readers._indexed import (
         InSARDataArray,
         _array_support,
         _coordinate_selections,
         _indexed_arrays,
         _qualified_labels,
     )
-    from faninsar.network.readers._pinned_physical import PinnedCollection
+    from faninsar.interferograms.readers._pinned_physical import PinnedCollection
 
     source = getattr(array, "_faninsar_source", None)
     if source is None:
@@ -145,7 +145,7 @@ def form_leaf(
     amplitude: xr.DataArray | None = None,
 ) -> Any:
     """Form supported, lazily multilooked interferograms from selected scenes."""
-    from faninsar.network.readers._indexed import InterferogramDataset
+    from faninsar.interferograms.readers._indexed import InterferogramDataset
 
     role = array.attrs.get("faninsar:role")
     if role not in (VariableRole.COMPLEX, VariableRole.PHASE):
@@ -193,7 +193,7 @@ def form_leaf(
                 logger=logger,
             )
         if phase_source is not None:
-            from faninsar.network.readers._indexed import _compatible_arrays
+            from faninsar.interferograms.readers._indexed import _compatible_arrays
 
             if not _compatible_arrays(array, amplitude):
                 reject(
@@ -232,8 +232,8 @@ def form_leaf(
             and np.datetime64(Pair.from_name(name).secondary, "ns") in available_dates
         ]
     if pairs is None and stack is None and source is not None:
-        from faninsar.network.readers._indexed import _qualified_labels
-        from faninsar.network.readers._pinned_physical import PinnedCollection
+        from faninsar.interferograms.readers._indexed import _qualified_labels
+        from faninsar.interferograms.readers._pinned_physical import PinnedCollection
 
         if isinstance(source, PinnedCollection) and _qualified_labels(array, source):
             pinned_pairs = getattr(source, "_pinned_pairs", None)
@@ -417,14 +417,14 @@ def form_leaf(
         leaves[look] = leaf
     if scalar:
         return leaves[looks[0]]
-    from faninsar.network.readers._indexed import build_look_inventory
+    from faninsar.interferograms.readers._indexed import build_look_inventory
 
     return build_look_inventory(leaves)
 
 
 def unwrap_leaf(dataset: xr.Dataset, *, method: str = "snaphu", **kwargs: Any) -> Any:
     """Unwrap each selected pair using the existing whole-raster backend."""
-    from faninsar.network.readers._indexed import InterferogramDataset
+    from faninsar.interferograms.readers._indexed import InterferogramDataset
     from faninsar.processing.unwrapping.api import unwrap
 
     array = dataset["complex"] if method == "snaphu" else dataset["wrapped_phase"]

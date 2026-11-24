@@ -22,8 +22,8 @@ if TYPE_CHECKING:
 
     from shapely.geometry import Polygon
 
+    from faninsar.interferograms.readers.scene_bursts import SceneBurstObservation
     from faninsar.missions.s1.types import S1Burst, S1Product, S1Swath
-    from faninsar.network.readers.scene_bursts import SceneBurstObservation
     from faninsar.processing.geometry.transforms import RadarGeometryModel
     from faninsar.stack.session import Stack
 

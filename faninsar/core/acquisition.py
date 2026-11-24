@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 
     import numpy as np
 
-    from faninsar.network.products import AcquisitionKey
+    from faninsar.interferograms.products import AcquisitionKey
 
 logger = setup_logger(__name__)
 
@@ -31,7 +31,7 @@ class AcquisitionRecord:
 
     def __post_init__(self) -> None:
         """Validate the physical identity and normalize time to UTC."""
-        from faninsar.network.products import AcquisitionKey
+        from faninsar.interferograms.products import AcquisitionKey
 
         if not isinstance(self.key, AcquisitionKey):
             message = "key must be an AcquisitionKey"
@@ -100,7 +100,7 @@ class Acquisition(pd.DatetimeIndex):
 
     def __new__(cls, *args, **kwargs) -> Self:
         """Create a new instance of Acquisition."""
-        from faninsar.network.products import AcquisitionKey
+        from faninsar.interferograms.products import AcquisitionKey
 
         if len(args) == 2 and isinstance(args[0], AcquisitionKey):
             record = super(Acquisition, cls).__new__(cls, [args[1]])

@@ -7,7 +7,7 @@ import pytest
 import xarray as xr
 
 from faninsar.stack.product_groups import ProductGroup
-from tests.network.test_indexed_burst_regressions import _scene_stack
+from tests.interferograms.test_indexed_burst_regressions import _scene_stack
 
 
 def _fill(writer, key, values):

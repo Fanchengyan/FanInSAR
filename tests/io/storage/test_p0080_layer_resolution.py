@@ -15,7 +15,7 @@ from faninsar.io.storage.ifg_store import (
     write_unwrapped_artifact,
 )
 from faninsar.io.storage.ion_store import ion_dir, write_ionosphere_artifact
-from faninsar.network.layers import InterferogramLayers
+from faninsar.interferograms.layers import InterferogramLayers
 from faninsar.io.storage.product import open_product
 from faninsar.processing.errors import InvalidProcessingStateError
 

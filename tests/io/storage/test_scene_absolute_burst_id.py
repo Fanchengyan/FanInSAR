@@ -73,7 +73,7 @@ def test_absent_absolute_burst_id_stays_none_on_reopen(tmp_path: Path) -> None:
 
 def test_internal_burst_id_is_not_treated_as_official_id(tmp_path: Path) -> None:
     """faninsar:burst_id is not an official absolute burst ID."""
-    from tests.network.test_scene_collection import _stack_with_scenes
+    from tests.interferograms.test_scene_collection import _stack_with_scenes
 
     stack = _stack_with_scenes(tmp_path)
     from faninsar.io.storage.scene_store import write_scene as write

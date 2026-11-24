@@ -700,7 +700,7 @@ def look_angles_deg(
         look azimuth is the clockwise-from-north azimuth of the
         satellite-to-ground look direction projected onto the local
         tangent plane.  The conventions match
-        ``NetworkGeometry.compute_los_unit_vectors``:
+        ``GeometryAssets.compute_los_unit_vectors``:
         ``los_east = -sin(inc) * sin(azim)``,
         ``los_north = -sin(inc) * cos(azim)``, ``los_up = cos(inc)`` with
         the LOS unit vector pointing from ground to satellite.

@@ -20,8 +20,9 @@ __version__ = "0.1.dev0"
 
 # Import grouped facades only after core values exist. Dataset modules use
 # these values in their type-level imports during package initialization.
-from faninsar import data, network, remote, stack  # isort: skip
-from faninsar.network import InterferogramDataset, SceneDataset
+from faninsar import data, interferograms, remote, stack  # isort: skip
+from faninsar.data.datasets import IFGDataset
+from faninsar.interferograms import InterferogramDataset, SceneDataset
 
 # Hard cap: the root surface is deliberately limited to the stable scientific
 # values and grouped workflow facades below.
@@ -30,6 +31,7 @@ __all__ = [
     "Acquisitions",
     "Baselines",
     "Frequency",
+    "IFGDataset",
     "InterferogramDataset",
     "Look",
     "Looks",
@@ -39,7 +41,7 @@ __all__ = [
     "VariableRole",
     "Wavelength",
     "data",
-    "network",
+    "interferograms",
     "remote",
     "stack",
 ]

@@ -37,12 +37,11 @@ Other layouts require a reader implementing ``read(path)`` that returns an
 ``InterferogramDataset``. Readers can be registered on
 ``InterferogramDataset.readers`` or supplied through an isolated registry.
 
-The former ``Network.open`` and ``stack.network.invert`` entry points are
-retired. Open a Stack with its mission class to access its stored products, or
-use an explicit external reader. Select pairs on the leaf before analysis.
+Open a Stack with its mission class to access its stored products, or use an
+explicit external reader. Select pairs on the leaf before analysis.
 
 ``faninsar.stack.Stack`` is the developer extension contract; it is not a root
-constructor. ``Interferogram`` is available from ``faninsar.network`` and
+constructor. ``Interferogram`` is available from ``faninsar.interferograms`` and
 ``TimeSeries`` from ``faninsar.timeseries``.
 
 Reference points
@@ -76,5 +75,5 @@ API
    faninsar.InterferogramDataset
    faninsar.missions.S1Stack
    faninsar.missions.NISARStack
-   faninsar.network.Interferogram
+   faninsar.interferograms.Interferogram
    faninsar.timeseries.TimeSeries

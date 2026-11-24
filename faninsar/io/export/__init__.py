@@ -1,4 +1,4 @@
-"""Export formats for Network and Dataset values."""
+"""Export formats for scientific Dataset values."""
 
 from __future__ import annotations
 

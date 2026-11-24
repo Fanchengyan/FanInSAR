@@ -21,7 +21,7 @@ import pytest
 from faninsar.core.orbit import OrbitMetadata, OrbitStateVector
 from faninsar.core.pair import Pairs
 from faninsar.io.storage.scene_store import write_scene
-from faninsar.network.products import AssetKind
+from faninsar.interferograms.products import AssetKind
 from faninsar.processing.errors import InvalidProcessingStateError
 from faninsar.processing.geocoding import RadarDomainProduct
 from faninsar.processing.geocoding.geo_lut import Geo2RdrLUT
@@ -200,7 +200,7 @@ def test_selected_scene_expression_merge_geocode_and_cog(
 
     from faninsar.io.storage.merge_layout import publish_merge_layout
     from faninsar.processing.mosaicking import LayoutSourceWindow, build_merge_layout
-    from tests.network.test_merge_views_p0074 import _PHYSICAL_IDS, _merge_scope
+    from tests.interferograms.test_merge_views_p0074 import _PHYSICAL_IDS, _merge_scope
 
     stack._sensor_registry_key = "sentinel1"
     units = [
@@ -1432,7 +1432,7 @@ def test_bound_layer_geocode_reuses_the_stack_child(stack: Stack) -> None:
     import dataclasses
 
     from faninsar.io.storage.product import open_product
-    from faninsar.network.layers import ProductLayer
+    from faninsar.interferograms.layers import ProductLayer
 
     store = _write_ifg(stack)
     ifg = stack._interferogram_provider()["20240101_20240113"]
@@ -1481,7 +1481,7 @@ def test_unbound_layer_handle_fails_closed(stack: Stack) -> None:
     """A hand-built handle has no session and must not guess one."""
     from faninsar.io.storage.ifg_store import IFG_KIND
     from faninsar.io.storage.product import open_product
-    from faninsar.network.layers import InterferogramLayers
+    from faninsar.interferograms.layers import InterferogramLayers
 
     store = _write_ifg(stack)
     handle = InterferogramLayers(
@@ -1730,7 +1730,7 @@ def test_scene_export_entry_points_agree(stack: Stack, tmp_path: Path) -> None:
         SceneLayers,
         write_scene,
     )
-    from faninsar.network.layers import ProductLayer
+    from faninsar.interferograms.layers import ProductLayer
     from faninsar.processing.geometry.record import radar_geometry_record
 
     _write_ifg(stack)

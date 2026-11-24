@@ -28,10 +28,10 @@ from faninsar.missions.s1.track_map import (
     resolve_track_acquisition,
     select_dates,
 )
-from faninsar.network.readers.stack import StackInterferogramCollection
+from faninsar.interferograms.readers.stack import StackInterferogramCollection
 from faninsar.stack import StackConfig
 from faninsar.stack.catalog import SceneCatalog
-from tests.network.test_stack_reader_isolation import _write_pair_product
+from tests.interferograms.test_stack_reader_isolation import _write_pair_product
 
 if TYPE_CHECKING:
     from faninsar.stack.session import Stack

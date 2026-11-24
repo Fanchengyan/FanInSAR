@@ -11,14 +11,14 @@ import pandas as pd
 import pytest
 
 from faninsar.core import Pair
-from faninsar.network.products import (
+from faninsar.interferograms.products import (
     AcquisitionKey,
     AssetKind,
     AssetTransform,
     AssetTransformOperation,
-    NetworkProduct,
-    NetworkProductIndex,
-    NetworkProductKey,
+    InterferogramProduct,
+    InterferogramProductIndex,
+    InterferogramProductKey,
     PhaseConvention,
 )
 from faninsar.processing.errors import InvalidProcessingStateError
@@ -35,13 +35,13 @@ def _product(
     *,
     phase_convention: PhaseConvention = PhaseConvention.PRIMARY_MINUS_SECONDARY,
     swath: str = "IW1",
-) -> NetworkProduct:
+) -> InterferogramProduct:
     """Build a representative immutable product record."""
     primary = _key("20200101", swath=swath)
     secondary = _key("20200113", swath=swath)
     kind = AssetKind.COMPLEX_INTERFEROGRAM
-    return NetworkProduct(
-        key=NetworkProductKey(primary, secondary, kind),
+    return InterferogramProduct(
+        key=InterferogramProductKey(primary, secondary, kind),
         asset_location="generation-1/ifg/20200101_20200113.zarr",
         geometry_identity="geo-grid-a",
         source_software="isce3",
@@ -126,8 +126,8 @@ def test_phase_transforms_apply_expected_math() -> None:
 def test_transform_and_product_convention_must_agree() -> None:
     """A stale transform declaration is rejected before indexing."""
     with pytest.raises(ValueError, match="phase convention"):
-        NetworkProduct(
-            key=NetworkProductKey(
+        InterferogramProduct(
+            key=InterferogramProductKey(
                 _key("20200101"), _key("20200113"), AssetKind.COMPLEX
             ),
             asset_location="ifg.zarr",
@@ -145,10 +145,10 @@ def test_product_index_rejects_duplicates_and_mixed_cohorts() -> None:
     """A Network index cannot silently mix or overwrite products."""
     product = _product()
     with pytest.raises(ValueError, match="unique"):
-        NetworkProductIndex((product, product))
+        InterferogramProductIndex((product, product))
 
     mixed = _product(swath="IW2")
-    index = NetworkProductIndex((product, mixed))
+    index = InterferogramProductIndex((product, mixed))
     with pytest.raises(ValueError, match="homogeneous"):
         index.homogeneous()
 
@@ -176,56 +176,20 @@ def test_unknown_phase_convention_and_transform_operation_fail_closed() -> None:
 def test_invalid_refresh_does_not_replace_previous_generation() -> None:
     """Generation replacement is atomic with respect to cohort validation."""
     network = object.__new__(LocalStack)
-    network.refresh_generation("generation-a", (_product(),))
+    network._set_product_snapshot("generation-a", (_product(),))
     with pytest.raises(ValueError, match="homogeneous"):
-        network.refresh_generation("generation-b", (_product(), _product(swath="IW2")))
-    assert network.network_generation_id == "generation-a"
+        network._set_product_snapshot(
+            "generation-b", (_product(), _product(swath="IW2"))
+        )
+    assert network.product_generation_id == "generation-a"
     assert network.analysis_ready
-
-
-def test_stack_analysis_validates_snapshot_before_solver(monkeypatch) -> None:
-    """Stack admits the product snapshot, solves, then releases the stores."""
-    from faninsar.stack.session import _network_snapshot_id
-
-    stack = object.__new__(LocalStack)
-    stack.config = SimpleNamespace(multilook=(1, 1))
-    events: list[str] = []
-
-    class Store:
-        """Minimal product double recording the analysis lifecycle."""
-
-        write_id = "ifg-write-id"
-
-        def has_unwrapped(self) -> bool:
-            return True
-
-        def has_unwrap_ion(self) -> bool:
-            return False
-
-        def unwrap_product(self) -> SimpleNamespace:
-            return SimpleNamespace(write_id="unwrap-write-id")
-
-        def close(self) -> None:
-            events.append("close")
-
-    store = Store()
-    stack.refresh_generation(_network_snapshot_id([store]), (_product(),))
-    monkeypatch.setattr(stack, "_pair_artifact_stores", lambda **_: [store])
-
-    def solve(**kwargs: object) -> str:
-        events.append("solver")
-        return "inversion-result"
-
-    monkeypatch.setattr(stack, "invert_timeseries", solve)
-    assert stack.analyze_time_series() == "inversion-result"
-    assert events == ["solver", "close"]
 
 
 def test_stack_analysis_rejects_replaced_products_and_releases_stores(
     monkeypatch,
 ) -> None:
     """Replaced IFG or unwrap products abort analysis without solving."""
-    from faninsar.stack.session import _network_snapshot_id
+    from faninsar.stack.session import _product_snapshot_id
 
     stack = object.__new__(LocalStack)
     stack.config = SimpleNamespace(multilook=(1, 1))
@@ -249,16 +213,12 @@ def test_stack_analysis_rejects_replaced_products_and_releases_stores(
             events.append("close")
 
     store = Store()
-    stack.refresh_generation(_network_snapshot_id([store]), (_product(),))
+    stack._set_product_snapshot(_product_snapshot_id([store]), (_product(),))
     store.write_id = "recomputed-ifg-id"
-    monkeypatch.setattr(stack, "_pair_artifact_stores", lambda **_: [store])
-    monkeypatch.setattr(
-        stack,
-        "invert_timeseries",
-        lambda **_: pytest.fail("solver must not run after snapshot rejection"),
-    )
+    from faninsar.core import Look
+
     with pytest.raises(InvalidProcessingStateError, match="changed"):
-        stack.analyze_time_series()
+        stack._validate_product_snapshot([store], Look(1, 1))
     assert events == ["close"]
 
 
@@ -266,7 +226,20 @@ def test_stack_analysis_readiness_follows_unwrap_commit() -> None:
     """IFG formation alone cannot publish the Network analysis index."""
     form_source = inspect.getsource(Stack.form_interferograms)
     unwrap_source = inspect.getsource(Stack.unwrap)
-    assert "_refresh_network" not in form_source
+    assert "_refresh_products" not in form_source
     assert unwrap_source.index("write_unwrapped_artifact") < unwrap_source.index(
-        "self._refresh_network()"
+        "self._refresh_products()"
     )
+
+
+def test_product_types_have_no_legacy_network_aliases() -> None:
+    """Immutable pair product contracts use interferogram vocabulary."""
+    import faninsar.interferograms as public
+
+    for name in (
+        "NetworkProduct",
+        "NetworkProductKey",
+        "NetworkProductIndex",
+        "NetworkProductRecord",
+    ):
+        assert not hasattr(public, name)
