@@ -12,7 +12,9 @@ Terminology
         A pair is a combination of two SAR acquisitions in acquisition order.
 
         .. note::
-            In FanInSAR, pairs will be ordered automatically.
+            Pair endpoints are chronological. Collection construction sorts by
+            default; ``sort=False`` and ``Pairs.from_names`` preserve input
+            row order. Explicit selections preserve requested row order.
 
     Loop/Loops
         A loop contains a list of edge pairs and one diagonal pair. See paper [1]_ for more details.

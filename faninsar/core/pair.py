@@ -168,7 +168,9 @@ class Pairs:
     .. note::
         - Each pair will be sorted in the acquisition order. The primary date
           will be always earlier than the secondary date.
-        - The pairs will be sorted by the primary date.
+        - Construction sorts rows lexicographically by default. Pass
+          ``sort=False`` to retain their order and multiplicity. ``from_names``
+          preserves the input sequence.
 
 
 
@@ -260,10 +262,10 @@ class Pairs:
         values = np.array(pairs, dtype="M8[D]")
 
         self._values = self._format_pair_values(values)
+        if sort and len(self._values):
+            order = np.lexsort((self._values[:, 1], self._values[:, 0]))
+            self._values = self._values[order]
         self._parse_pair_meta()
-
-        if sort:
-            self.sort(inplace=True)
 
     def _format_pair_values(
         self,
@@ -356,11 +358,7 @@ class Pairs:
                 stop,
                 (int, np.integer, type(None)),
             ):
-                if start is None:
-                    start = 0
-                if stop is None:
-                    stop = self._length
-                return Pairs(self._values[start:stop:step].tolist())
+                return Pairs(self._values[start:stop:step].tolist(), sort=False)
             if isinstance(
                 start,
                 (datetime, np.datetime64, pd.Timestamp, str, type(None)),
@@ -398,7 +396,7 @@ class Pairs:
                     if start <= pair[0] <= stop and start <= pair[1] <= stop:
                         pairs.append(pair)
                 if len(pairs) > 0:
-                    return Pairs(pairs)
+                    return Pairs(pairs, sort=False)
                 return None
             msg = f"Unsupported slice index {index} for Pairs."
             logger.warning(msg)
@@ -419,11 +417,11 @@ class Pairs:
                     raise ValueError(msg) from e
             pairs = [pair for pair in self._values if index in pair]
             if len(pairs) > 0:
-                return Pairs(pairs)
+                return Pairs(pairs, sort=False)
             return None
         if isinstance(index, Iterable):
             index = np.array(index)
-            return Pairs(self._values[index].tolist())
+            return Pairs(self._values[index].tolist(), sort=False)
         msg = (
             "Index should be int, slice, datetime, str, or bool or int array"
             f" indexing, but got {type(index)}."
@@ -575,6 +573,22 @@ class Pairs:
         """The shape of the pairs array."""
         return self._values.shape
 
+    @property
+    def is_sorted(self) -> bool:
+        """Whether rows are in nondecreasing primary, secondary order."""
+        values = self._values
+        if len(values) < 2:
+            return True
+        return bool(
+            np.all(
+                (values[:-1, 0] < values[1:, 0])
+                | (
+                    (values[:-1, 0] == values[1:, 0])
+                    & (values[:-1, 1] <= values[1:, 1])
+                )
+            )
+        )
+
     @classmethod
     def from_names(
         cls,
@@ -689,7 +703,7 @@ class Pairs:
 
     def copy(self) -> Pairs:
         """Return a copy of the pairs."""
-        return Pairs(self._values.tolist())
+        return Pairs(self._values.tolist(), sort=False)
 
     @overload
     def sort(
@@ -714,6 +728,9 @@ class Pairs:
         inplace: bool = True,
     ) -> tuple[Pairs, NDArray[np.int64]] | None:
         """Sort the pairs.
+
+        This legacy operation removes duplicates. To preserve observation
+        multiplicity, construct or select rows without calling this method.
 
         Parameters
         ----------

@@ -41,7 +41,6 @@ from faninsar.network.products import AssetKind
 from faninsar.network.readers._product_indexes import (
     BoundLooks,
     BoundPairs,
-    canonical_pair_positions,
     decode_product_indexes,
 )
 from faninsar.network.registry import ReaderRegistry
@@ -3742,7 +3741,6 @@ class InSARDataArray(FanInSARDisplayMixin, xr.DataArray):
             combined.update(
                 {k: v for k, v in kwargs.items() if k not in {"drop", "missing_dims"}}
             )
-            combined = canonical_pair_positions(self, combined)
             indexers = combined
             kwargs = {k: v for k, v in kwargs.items() if k in {"drop", "missing_dims"}}
         method = getattr(super(), operation)
@@ -4548,7 +4546,7 @@ class _ProductDataset(FanInSARDisplayMixin, xr.Dataset):
         _reject_retired_aliases(indexers_kwargs)
         combined = dict(indexers or {})
         combined.update(indexers_kwargs)
-        indexers = canonical_pair_positions(self, combined)
+        indexers = combined
         indexers_kwargs = {}
         source = getattr(self, "_faninsar_source", None)
         if source is None:
@@ -4922,8 +4920,6 @@ class InterferogramDataset(_ProductDataset):
             }
         )
         raw = _plain_dataset(self)
-        if operation == "isel":
-            combined = canonical_pair_positions(self, combined)
         selected = getattr(raw, operation)(combined, **options)
         look_coord = selected.coords.get("looks")
         if look_coord is None:

@@ -86,12 +86,27 @@ class BoundPairs(Pairs, xr.Index):
     def sel(
         self, labels: Any, method: Any = None, tolerance: Any = None
     ) -> IndexSelResult:
-        """Resolve literal or domain pair labels to canonical ordered positions."""
+        """Resolve literal or domain pair labels in requested order."""
         if method is not None or tolerance is not None:
             message = "pair selection supports exact labels only"
             logger.error(message)
             raise ValueError(message)
         selector = labels["pairs"]
+        if isinstance(selector, slice):
+            if self._scalar:
+                raise KeyError(selector)
+            start = (
+                normalize_pair_selection(selector.start)[0].names[0]
+                if selector.start is not None
+                else None
+            )
+            stop = (
+                normalize_pair_selection(selector.stop)[0].names[0]
+                if selector.stop is not None
+                else None
+            )
+            positions = self.to_pandas_index().slice_indexer(start, stop, selector.step)
+            return IndexSelResult({"pairs": positions})
         requested, scalar = normalize_pair_selection(selector)
         names = requested.names.tolist()
         if self._scalar:
@@ -104,7 +119,6 @@ class BoundPairs(Pairs, xr.Index):
             if not matches:
                 raise KeyError(name)
             positions.extend(matches)
-        positions.sort(key=lambda i: (self.names[i], i))
         if scalar and len(positions) == 1:
             return IndexSelResult({"pairs": positions[0]})
         return IndexSelResult({"pairs": np.asarray(positions, dtype=np.intp)})
@@ -301,25 +315,6 @@ def decode_product_indexes(dataset: xr.Dataset) -> xr.Dataset:
     if "pairs" in dataset.xindexes:
         dataset = dataset.drop_indexes("pairs")
     return dataset.set_xindex("pairs", BoundPairs)
-
-
-def canonical_pair_positions(
-    obj: xr.Dataset | xr.DataArray, indexers: dict[Any, Any]
-) -> dict[Any, Any]:
-    """Order vector pair positions by acquisition time, retaining repetitions."""
-    if "pairs" not in indexers or "pairs" not in obj.dims:
-        return indexers
-    selector = indexers["pairs"]
-    if np.isscalar(selector):
-        return indexers
-    positions = np.arange(obj.sizes["pairs"])[selector]
-    if np.ndim(positions) != 1:
-        return indexers
-    labels = np.asarray(obj.coords["pairs"].values)[positions]
-    order = np.argsort(labels, kind="stable")
-    result = dict(indexers)
-    result["pairs"] = np.asarray(positions)[order]
-    return result
 
 
 def bind_look_index(

@@ -29,24 +29,45 @@ def product() -> InterferogramDataset:
 
 
 def test_pair_selection_orders_complete_rows_and_preserves_identity() -> None:
-    """Typed and positional selectors keep all rows in temporal order."""
+    """Typed and positional selectors keep all rows in requested order."""
     ds = product()
     for result in (ds.sel(pairs=[C, A, A]), ds.isel(pairs=[2, 0, 0])):
-        assert result.pairs.names.tolist() == [A, A, C]
-        assert result.v.values.tolist() == [1, 1, 3]
+        assert result.pairs.names.tolist() == [C, A, A]
+        assert result.v.values.tolist() == [3, 1, 1]
         assert result.v.valid_mask.values.tolist() == [True, True, True]
         assert result.pairs is result.xindexes["pairs"]
         assert result.coords["pairs"].xindexes["pairs"] is result.pairs
         assert result["pairs"].xindexes["pairs"] is result.pairs
         assert result.v.pairs is result.v.xindexes["pairs"]
     assert ds.sel(pairs=Pair.from_name(B)).v.item() == 2
-    assert ds.sel(pairs=Pairs.from_names([C, A])).v.values.tolist() == [1, 3]
-    assert ds.isel(pairs=[-1, 0]).v.values.tolist() == [1, 3]
+    assert ds.sel(pairs=Pairs.from_names([C, A])).v.values.tolist() == [3, 1]
+    assert ds.isel(pairs=[-1, 0]).v.values.tolist() == [3, 1]
+    assert ds.isel(pairs=slice(None, None, -1)).v.values.tolist() == [3, 2, 1]
+    assert ds.sel(pairs=slice(C, A, -1)).v.values.tolist() == [3, 2, 1]
     assert ds.sel(pairs=[]).sizes["pairs"] == 0
     with pytest.raises(ValueError, match=".+"):
         ds.sel(pairs="20200113_20200101")
     with pytest.raises(KeyError):
         ds.sel(pairs="20210101_20210113")
+
+
+def test_pair_sortedness_is_derived_and_selection_preserves_rows() -> None:
+    """Sortedness reflects current values, including duplicates and mutations."""
+    assert Pairs.from_names([]).is_sorted
+    assert Pairs.from_names([A]).is_sorted
+    assert Pairs.from_names([A, A, C]).is_sorted
+    canonical = Pairs(Pairs.from_names([C, A, A]).values)
+    assert canonical.names.tolist() == [A, A, C]
+    assert canonical.is_sorted
+    graph = Pairs.from_names([C, A, C])
+    assert not graph.is_sorted
+    assert graph.copy().names.tolist() == [C, A, C]
+    assert graph[::-1].names.tolist() == [C, A, C]
+    assert graph[[1, 0, 1]].names.tolist() == [A, C, A]
+    graph.values[:] = Pairs.from_names([A, A, C]).values
+    assert graph.is_sorted
+    with pytest.raises(AttributeError):
+        graph.is_sorted = False
 
 
 def test_array_pair_index_identity_and_coordinate_fallback() -> None:
@@ -62,11 +83,12 @@ def test_array_pair_index_identity_and_coordinate_fallback() -> None:
     for view in views:
         assert view.pairs is view.xindexes["pairs"]
         assert view.coords["pairs"].xindexes["pairs"] is view.pairs
-        assert view.pairs.to_pandas_index().tolist() == np.atleast_1d(
-            view.coords["pairs"].values
-        ).tolist()
+        assert (
+            view.pairs.to_pandas_index().tolist()
+            == np.atleast_1d(view.coords["pairs"].values).tolist()
+        )
     assert views[0].pairs.sbas_matrix().shape == (3, 3)
-    np.testing.assert_equal(views[-1].values, [1, 1, 3])
+    np.testing.assert_equal(views[-1].values, [3, 1, 1])
     np.testing.assert_equal(views[-1].valid_mask.values, [True, True, True])
     ordinary = xr.DataArray([1, 2], dims="pairs", coords={"pairs": ["x", "y"]})
     typed = InSARDataArray.from_array(ordinary)
@@ -106,7 +128,7 @@ def test_scalar_copy_alignment_and_codec(tmp_path: Path) -> None:
     np.testing.assert_equal(right.v.values, [np.nan, 2, 3])
     combined = xr.concat([ds.isel(pairs=[0, 1]), ds.isel(pairs=[2])], dim="pairs")
     assert combined.pairs.names.tolist() == [A, B, C]
-    for value in (ds, scalar, ds.isel(pairs=[])):
+    for value in (ds, scalar, ds.isel(pairs=[]), ds.isel(pairs=[2, 0, 2])):
         path = tmp_path / "index.nc"
         encode_product_indexes(value).to_netcdf(path, engine="scipy")
         with xr.open_dataset(path, engine="scipy") as stored:
@@ -124,9 +146,7 @@ def test_array_alignment_and_concat_keep_index_and_fail_closed_support() -> None
     left, right = xr.align(
         array.isel(pairs=[0, 1]), array.isel(pairs=[1, 2]), join="outer"
     )
-    combined = xr.concat(
-        [array.isel(pairs=[2]), array.isel(pairs=[0, 1])], dim="pairs"
-    )
+    combined = xr.concat([array.isel(pairs=[2]), array.isel(pairs=[0, 1])], dim="pairs")
     for result, values in (
         (left, [1, 2, np.nan]),
         (right, [np.nan, 2, 3]),

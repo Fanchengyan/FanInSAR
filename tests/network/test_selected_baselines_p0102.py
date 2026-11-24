@@ -26,3 +26,15 @@ def test_bound_baselines_select_acquisitions() -> None:
     assert len(bound.dates) == 2
     assert bound.to_pair_wise(selected).iloc[0] == 5
     assert len(bound.plot().pairs_collection.get_segments()) == 1
+
+
+def test_selected_baselines_follow_requested_pair_rows() -> None:
+    """Reordered and repeated reads preserve baseline signs and multiplicity."""
+    graph = Pairs.from_names(
+        ["20200101_20200102", "20200102_20200103", "20200101_20200103"]
+    )
+    selected = graph[[2, 0, 2]]
+    baselines = Baselines(graph.dates, np.array([0, 3, 8])).bind(selected)
+    np.testing.assert_array_equal(
+        baselines.to_pair_wise(selected).to_numpy(), [8, 3, 8]
+    )

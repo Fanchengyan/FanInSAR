@@ -64,6 +64,43 @@ def test_open_and_invert_standalone_without_stack() -> None:
     np.testing.assert_allclose(corrected[:, 0, 0], [0, 2, 6], atol=1e-5)
 
 
+def test_reordered_graph_keeps_solver_rows_and_sign() -> None:
+    """A reordered observation graph produces the same signed inversion."""
+    leaf = make_leaf()
+    reordered = leaf.isel(pairs=[2, 0, 1])
+    assert reordered.pairs.names.tolist() == [
+        "20200101_20200103",
+        "20200101_20200102",
+        "20200102_20200103",
+    ]
+    np.testing.assert_allclose(reordered.unwrapped_phase.values[:, 0, 0], [3, 1, 2])
+    np.testing.assert_array_equal(
+        reordered.pairs.sbas_matrix(), leaf.pairs.sbas_matrix()[[2, 0, 1]]
+    )
+    values = reordered.invert_timeseries(wavelength_m=0.056)
+    np.testing.assert_allclose(
+        values.phase_cumulative_rad.compute()[:, 0, 0], [0, 1, 3], atol=1e-5
+    )
+    np.testing.assert_allclose(
+        values.displacement_cumulative_m.compute()[:, 0, 0],
+        -0.056 / (4 * np.pi) * np.array([0, 1, 3]),
+        atol=1e-6,
+    )
+    with pytest.raises(ValueError, match="unique"):
+        leaf.isel(pairs=[2, 0, 2]).invert_timeseries()
+
+    from faninsar.timeseries import LinearModel
+
+    reordered_nsbas = reordered.invert_timeseries(model=LinearModel)
+    original_nsbas = leaf.invert_timeseries(model=LinearModel)
+    np.testing.assert_allclose(
+        reordered_nsbas.phase_cumulative_rad.compute(),
+        original_nsbas.phase_cumulative_rad.compute(),
+        atol=1e-5,
+        equal_nan=True,
+    )
+
+
 def test_inversion_rejects_unqualified_phase() -> None:
     """Missing physical role cannot be inferred from a variable name."""
     leaf = make_leaf()

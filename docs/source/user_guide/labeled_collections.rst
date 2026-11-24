@@ -56,13 +56,17 @@ Pairs and look values
 
 The selected ``.pairs`` is the bound ``Pairs`` xarray index, while
 ``.coords["pairs"]`` is the coordinate DataArray and ``.indexes["pairs"]``
-is its pandas projection. Both label and positional pair selection preserve
-the original authoritative temporal order. For example, with three rows,
-``ifgs.isel(pairs=[2, 0])`` returns rows 0 and 2 in that order, along with
-their associated samples. Pair gather can repeat a row; graph-forming
-operations require unique edges. Look list selection preserves requested look
-order. Construct one look with ``Look(5, 1)`` and a collection with
-``Looks([(5, 1)])``.
+is its pandas projection. Label and positional pair selection preserve the
+requested order and multiplicity: ``ifgs.isel(pairs=[2, 0])`` returns rows 2
+and 0 with their associated samples. Observation reads can repeat rows;
+formation, plans and inversion require unique edges. A Pair always has the
+earlier date as primary. ``Pairs(values)`` sorts by default while retaining duplicates;
+``Pairs(values, sort=False)`` and ``Pairs.from_names(names)`` preserve row
+order and duplicates. The legacy ``pairs.sort()`` removes duplicates.
+``pairs.is_sorted`` describes the actual lexicographic
+primary/secondary order, including after selection or reopening. Look list
+selection preserves requested look order. Construct one look with
+``Look(5, 1)`` and a collection with ``Looks([(5, 1)])``.
 
 Publish and update named products
 ---------------------------------
