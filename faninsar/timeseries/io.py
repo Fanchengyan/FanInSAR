@@ -8,7 +8,11 @@ unwrap (or ionosphere-corrected unwrap) product it consumed, keyed by Pair.
 
 from __future__ import annotations
 
+import asyncio
 import json
+import math
+import os
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -20,7 +24,6 @@ from faninsar.timeseries.results import SpatialMetadata, TimeSeries
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
-    from pathlib import Path
 
 logger = setup_logger(__name__)
 
@@ -381,15 +384,301 @@ def read_timeseries(path: str | Path, *, trusted_legacy_m: bool = False) -> Time
         If the product is missing or its arrays are incomplete.
 
     """
+    return _read_timeseries(path, trusted_legacy_m=trusted_legacy_m, lazy=False)
+
+
+def read_timeseries_lazy(
+    path: str | Path, *, trusted_legacy_m: bool = False
+) -> TimeSeries:
+    """Open a committed time series without eagerly loading raster values.
+
+    Parameters
+    ----------
+    path : str or pathlib.Path
+        Committed local product directory.
+    trusted_legacy_m : bool, optional
+        Trust unitless historical canonical metre-valued displacement fields.
+
+    Returns
+    -------
+    TimeSeries
+        Result whose raster fields are lazily read Dask arrays.
+
+    Notes
+    -----
+    Older products can contain one chunk for the entire cube; selecting a
+    frame then decodes that complete chunk on first access. Encoded chunks may
+    use up to the larger of 16 MiB or twice the declared decoded chunk size
+    plus 1 MiB. Large chunks may require substantial memory. Opening inventories
+    physical chunks without reading pixel payloads, at a cost proportional to
+    their number. Chunks absent at open retain the Zarr fill value if still
+    absent; chunks removed, changed, or newly created after open fail closed.
+    Chunk and product, group, and array metadata identities are checked using
+    filesystem metadata, not content hashes. A replaced product invalidates the
+    handle on its next read.
+
+    """
+    return _read_timeseries(path, trusted_legacy_m=trusted_legacy_m, lazy=True)
+
+
+class _CommittedArray:
+    """Read one pinned product array with per-read containment and identity."""
+
+    def __init__(
+        self,
+        product: Any,
+        name: str,
+        array: Any,
+        metadata_identities: dict[str, tuple[int, ...] | None],
+        item_identity: tuple[int, ...] | None,
+    ) -> None:
+        self.path = product.path
+        self.write_id = product.write_id
+        self.name = name
+        self.item_identity = item_identity
+        self.shape = array.shape
+        self.dtype = np.dtype(array.dtype)
+        self.ndim = len(self.shape)
+        self.metadata_identities = {
+            key: identity
+            for key, identity in metadata_identities.items()
+            if "/" not in key or key.startswith(f"{name}/")
+        }
+        self.legacy_whole_chunk = self.ndim >= 2 and array.chunks == array.shape
+        self.chunk_identities = _pin_chunk_identities(
+            product.asset_path("timeseries"), name
+        )
+        self.encoded_limit = max(
+            16 * 1024 * 1024,
+            math.prod(array.chunks) * self.dtype.itemsize * 2 + 1024 * 1024,
+        )
+
+    def __getitem__(self, key: Any) -> np.ndarray:
+        """Read the selected window while checking the committed identity."""
+        import zarr
+
+        if _metadata_identity(self.path, "item.json") != self.item_identity:
+            reject_invalid_state("time-series product metadata changed after opening")
+        product = open_product(self.path, kind=TIMESERIES_KIND)
+        if product.write_id != self.write_id:
+            reject_invalid_state("time-series product write_id changed before read")
+        asset = product.asset_path("timeseries")
+        _verify_metadata_identities(asset, self.metadata_identities)
+        store = _pinned_contained_store(
+            asset, self.name, self.chunk_identities, self.encoded_limit
+        )
+        group = zarr.open_group(store, mode="r")
+        values = np.asarray(group[self.name][key])
+        _verify_metadata_identities(asset, self.metadata_identities)
+        if _metadata_identity(self.path, "item.json") != self.item_identity:
+            reject_invalid_state("time-series product metadata changed during read")
+        if open_product(self.path, kind=TIMESERIES_KIND).write_id != self.write_id:
+            reject_invalid_state("time-series product write_id changed during read")
+        return values
+
+
+def _file_identity(info: Any) -> tuple[int, int, int, int, int]:
+    """Return inexpensive change indicators, not a content hash."""
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _metadata_identity(root: Path, key: str) -> tuple[int, ...] | None:
+    """Read one metadata identity via the contained no-follow opener."""
+    from faninsar.io.storage._contained_zarr import _open_contained
+
+    try:
+        descriptor = _open_contained(root, key)
+    except FileNotFoundError:
+        return None
+    try:
+        return _file_identity(os.fstat(descriptor))
+    finally:
+        os.close(descriptor)
+
+
+def _pin_metadata_identities(root: Path) -> dict[str, tuple[int, ...] | None]:
+    """Pin v2 and v3 root and array metadata, including absent alternatives."""
+    from faninsar.io.storage._contained_zarr import METADATA_KEYS
+
+    keys = [*METADATA_KEYS]
+    keys.extend(f"{name}/{key}" for name in _ARRAY_FIELDS for key in METADATA_KEYS)
+    return {key: _metadata_identity(root, key) for key in keys}
+
+
+def _verify_metadata_identities(
+    root: Path, identities: dict[str, tuple[int, ...] | None]
+) -> None:
+    """Reject changed or newly introduced decode metadata."""
+    if any(_metadata_identity(root, key) != value for key, value in identities.items()):
+        reject_invalid_state("time-series metadata changed after opening")
+
+
+def _pin_chunk_identities(root: Path, name: str) -> dict[str, tuple[int, ...]]:
+    """Inventory existing chunk identities once, without reading their payloads."""
+    from faninsar.io.storage._contained_zarr import METADATA_KEYS, _open_contained
+
+    result: dict[str, tuple[int, ...]] = {}
+    directory = root / name
+    if directory.is_symlink() or not directory.is_dir():
+        reject_invalid_state("time-series chunk directory changed while opening")
+
+    def reject_walk_error(error: OSError) -> None:
+        reject_invalid_state(f"cannot inventory time-series chunks: {error}")
+
+    for current, directories, files in os.walk(
+        directory, followlinks=False, onerror=reject_walk_error
+    ):
+        for entry in directories:
+            if (Path(current) / entry).is_symlink():
+                reject_invalid_state("unsafe symlink in time-series chunk directory")
+        for entry in files:
+            if entry in METADATA_KEYS:
+                continue
+            key = (Path(current) / entry).relative_to(root).as_posix()
+            try:
+                descriptor = _open_contained(root, key)
+            except FileNotFoundError:
+                reject_invalid_state("time-series chunk changed while opening")
+            try:
+                result[key] = _file_identity(os.fstat(descriptor))
+            finally:
+                os.close(descriptor)
+    return result
+
+
+def _pinned_contained_store(
+    path: Path, array_name: str, identities: dict[str, tuple[int, ...]], limit: int
+) -> Any:
+    """Read pinned keys through no-follow descriptors with a bounded buffer."""
+    from zarr.abc.store import OffsetByteRequest, RangeByteRequest, SuffixByteRequest
+    from zarr.core.buffer import default_buffer_prototype
+
+    from faninsar.io.storage._contained_zarr import (
+        METADATA_KEYS,
+        ContainedLocalStore,
+        _open_contained,
+    )
+
+    def read_chunk(root: Path, key: str, prototype: Any, byte_range: Any) -> Any:
+        expected = identities.get(key)
+        try:
+            descriptor = _open_contained(root, key)
+        except FileNotFoundError:
+            if expected is not None:
+                reject_invalid_state("time-series chunk missing after opening")
+            return None
+        with os.fdopen(descriptor, "rb") as source:
+            before = _file_identity(os.fstat(source.fileno()))
+            if expected is None or before != expected:
+                reject_invalid_state("time-series chunk changed after opening")
+            size = before[2]
+            if size > limit:
+                reject_invalid_state(
+                    "time-series encoded chunk exceeds safe size limit"
+                )
+            length = size
+            if isinstance(byte_range, RangeByteRequest):
+                length = byte_range.end - byte_range.start
+                if byte_range.start < 0 or length < 0:
+                    reject_invalid_state("invalid time-series Zarr byte range")
+                source.seek(byte_range.start)
+                length = min(length, size)
+            elif isinstance(byte_range, OffsetByteRequest):
+                source.seek(byte_range.offset)
+            elif isinstance(byte_range, SuffixByteRequest):
+                source.seek(max(0, size - byte_range.suffix))
+            elif byte_range is not None:
+                reject_invalid_state("unsupported time-series Zarr byte range")
+            data = source.read(length)
+            if _file_identity(os.fstat(source.fileno())) != expected:
+                reject_invalid_state("time-series chunk changed during read")
+        try:
+            after_fd = _open_contained(root, key)
+        except FileNotFoundError:
+            reject_invalid_state("time-series chunk missing after read")
+        try:
+            if _file_identity(os.fstat(after_fd)) != expected:
+                reject_invalid_state("time-series chunk changed during read")
+        finally:
+            os.close(after_fd)
+        return prototype.buffer.from_bytes(data)
+
+    class PinnedStore(ContainedLocalStore):
+        """Confine and pin each chunk while preserving sparse fill semantics."""
+
+        async def get(
+            self, key: str, prototype: Any = None, byte_range: Any = None
+        ) -> Any:
+            """Check chunk identities around each bounded read."""
+            if (
+                not key.startswith(f"{array_name}/")
+                or key.rsplit("/", 1)[-1] in METADATA_KEYS
+            ):
+                return await super().get(key, prototype, byte_range)
+            if prototype is None:
+                prototype = default_buffer_prototype()
+            return await asyncio.to_thread(
+                read_chunk, self.root, key, prototype, byte_range
+            )
+
+    return PinnedStore(path)
+
+
+def _read_timeseries(
+    path: str | Path, *, trusted_legacy_m: bool, lazy: bool
+) -> TimeSeries:
+    """Open canonical metadata and load arrays eagerly or through guarded reads."""
     import zarr
 
+    from faninsar.io.storage._contained_zarr import ContainedLocalStore
+
+    item_identity = _metadata_identity(Path(path), "item.json") if lazy else None
     product = open_product(path, kind=TIMESERIES_KIND)
-    group = zarr.open_group(str(product.asset_path("timeseries")), mode="r")
+    asset = product.asset_path("timeseries")
+    metadata_identities = _pin_metadata_identities(asset) if lazy else {}
+    store = ContainedLocalStore(asset) if lazy else str(asset)
+    group = zarr.open_group(store, mode="r")
     attrs = dict(group.attrs)
     values: dict[str, np.ndarray] = {}
     for name, field in _ARRAY_FIELDS.items():
         if name in group:
-            values[field] = np.asarray(group[name][...])
+            if lazy:
+                import dask.array as da
+
+                array = group[name]
+                legacy_whole_chunk = array.ndim >= 2 and array.chunks == array.shape
+                if legacy_whole_chunk:
+                    chunks = array.chunks
+                    logger.warning(
+                        "Legacy time-series array %s uses one whole-array chunk; "
+                        "selected reads decode the whole array "
+                        "and may use large memory",
+                        name,
+                    )
+                elif array.ndim == 3:
+                    chunks = (
+                        1,
+                        *(min(512, max(1, size)) for size in array.shape[1:]),
+                    )
+                elif array.ndim == 2 and name != "valid_pixel_mask":
+                    chunks = (1, min(512 * 512, max(1, array.shape[1])))
+                else:
+                    chunks = tuple(max(1, min(512, size)) for size in array.shape)
+                values[field] = da.from_array(
+                    _CommittedArray(
+                        product, name, array, metadata_identities, item_identity
+                    ),
+                    chunks=chunks,
+                    meta=np.empty((0,) * array.ndim, dtype=array.dtype),
+                    fancy=False,
+                    name=False,
+                )
+            else:
+                values[field] = np.asarray(group[name][...])
+    if lazy:
+        _verify_metadata_identities(asset, metadata_identities)
+        if _metadata_identity(product.path, "item.json") != item_identity:
+            reject_invalid_state("time-series product metadata changed while opening")
     missing = [
         field
         for field in (
@@ -443,6 +732,7 @@ __all__ = [
     "TIMESERIES_KIND",
     "invert_unwrapped_pairs",
     "read_timeseries",
+    "read_timeseries_lazy",
     "timeseries_properties",
     "write_timeseries_product",
 ]

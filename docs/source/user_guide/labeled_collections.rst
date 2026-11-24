@@ -1,18 +1,19 @@
 Working with labeled products
 =============================
 
-A prepared Stack exposes three stable product groups: ``stack.scenes``,
-``stack.interferograms``, and ``stack.timeseries``. A group contains named
-products, each with its own grid and labeled Dataset. It is not itself a
-Dataset. This guide assumes a Stack with produced default scenes and
-interferograms; see :doc:`quick_start` for preparation.
+Each of ``stack.scenes``, ``stack.interferograms``, and ``stack.timeseries``
+returns its typed default Dataset when that is the family's only product.
+When named products exist, or the family is empty, it returns a product group.
+Each named product has its own grid and labeled Dataset. This guide assumes a
+Stack with produced default scenes and interferograms; see :doc:`quick_start`
+for preparation.
 
 Choose a product and select data
 --------------------------------
 
 .. code-block:: python
 
-   scenes = stack.scenes.default
+   scenes = stack.scenes  # when only the default scene product exists
    ifgs = stack.interferograms.default
    result = stack.timeseries.default  # after a time series has been published
    alternative = stack.interferograms["corrected"]  # an existing named product
@@ -26,7 +27,11 @@ Choose a product and select data
 A scalar selection drops the corresponding dimension; a list retains it,
 including a list of length one. An empty list selects an empty inventory.
 ``group.sel(...)`` and ``group.isel(...)`` are shortcuts to the default leaf;
-all other Dataset operations start from a leaf. A missing default or name
+all other Dataset operations start from a leaf. A default leaf also returns
+itself through ``.default``, so that spelling works in both cases. A data
+variable named ``default`` is accessible with ``leaf["default"]``. Reacquire
+the family property after publishing a named product to access the group; a
+previously obtained leaf remains a snapshot. A missing default or name
 raises an error. Named products can also use dot access when their names are
 valid and do not collide with group methods.
 
@@ -144,8 +149,8 @@ instead; do not infer a displacement unit or datum. See
 Migration from earlier Stack workflows
 --------------------------------------
 
-- Replace ``stack.scenes["slc"]`` with ``stack.scenes.default["slc"]``;
-  brackets on the group now select a *named product*.
+- Use ``stack.scenes.default["slc"]`` when code must work both before and
+  after named products are added; brackets on a group select a *named product*.
 - Use ``stack.scenes.default.available()`` and
   ``stack.interferograms.default.available("unwrapped_phase")`` for
   observation availability; ``valid_mask`` describes pixel support.
@@ -154,7 +159,7 @@ Migration from earlier Stack workflows
 - Replace ``Network.open`` with ``InterferogramDataset.open(path, reader=...)``
   and ``stack.network.invert`` with leaf ``invert_timeseries()``.
 - Replace ``stack.timeseries is None`` checks with explicit default/name lookup
-  and handle a missing product. ``stack.timeseries`` is always a group.
+  and handle a missing product. An empty family is a group.
 - Use ``.data_vars`` to inspect variables and ``.sel(dates=...)``,
   ``.sel(pairs=...)`` or ``.sel(bursts=...)`` for labeled selection.
   Select variables as ``leaf[["amplitude", "phase"]]`` before COG export.

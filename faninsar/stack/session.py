@@ -147,6 +147,7 @@ if TYPE_CHECKING:
     from faninsar.stack.catalog import SceneCatalog
     from faninsar.stack.masks import StackMasks
     from faninsar.stack.misreg import MisregRecord
+    from faninsar.stack.product_groups import ProductGroup
     from faninsar.stack.provider import StackSceneProvider
     from faninsar.stack.selection import AcquisitionFacts
     from faninsar.timeseries.dataset import TimeSeriesDataset
@@ -2014,37 +2015,41 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
         return groups[family]
 
     @property
-    def scenes(self) -> Any:
-        """Return the named scene product group."""
-        return self._product_group("scenes")
+    def scenes(self) -> SceneDataset | ProductGroup:
+        """Return the default scene leaf or the named product group."""
+        return self._product_group("scenes")._public_view()
 
     @property
-    def interferograms(self) -> Any:
-        """Return the named interferogram product group."""
-        return self._product_group("interferograms")
+    def interferograms(self) -> InterferogramDataset | ProductGroup:
+        """Return the default interferogram leaf or the named product group."""
+        return self._product_group("interferograms")._public_view()
 
     @property
-    def timeseries(self) -> Any:
-        """Return the named time-series product group."""
-        return self._product_group("timeseries")
+    def timeseries(self) -> TimeSeriesDataset | ProductGroup:
+        """Return the default time-series leaf or the named product group."""
+        return self._product_group("timeseries")._public_view()
 
     def add_scenes(
         self, name: str, data: Any = None, *, like: Any = None, schema: Any = None
     ) -> Any:
         """Publish a named scene product."""
-        return self.scenes.add(name, data, like=like, schema=schema)
+        return self._product_group("scenes").add(name, data, like=like, schema=schema)
 
     def add_interferograms(
         self, name: str, data: Any = None, *, like: Any = None, schema: Any = None
     ) -> Any:
         """Publish a named interferogram product."""
-        return self.interferograms.add(name, data, like=like, schema=schema)
+        return self._product_group("interferograms").add(
+            name, data, like=like, schema=schema
+        )
 
     def add_timeseries(
         self, name: str, data: Any = None, *, like: Any = None, schema: Any = None
     ) -> Any:
         """Publish a named time-series product."""
-        return self.timeseries.add(name, data, like=like, schema=schema)
+        return self._product_group("timeseries").add(
+            name, data, like=like, schema=schema
+        )
 
     def _default_timeseries(self) -> TimeSeriesDataset | None:
         """Return the current committed time-series view without inversion.
@@ -2055,10 +2060,10 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
             Visible current product, or None when absent or stale.
 
         """
-        result = self._current_timeseries_result()
+        result = self._current_timeseries_result(lazy=True)
         return result.to_dataset() if result is not None else None
 
-    def _current_timeseries_result(self) -> TimeSeries | None:
+    def _current_timeseries_result(self, *, lazy: bool = False) -> TimeSeries | None:
         """Read the current scientific result, hiding stale products."""
         from faninsar.io.storage.ifg_store import InterferogramArtifactStore
         from faninsar.timeseries.io import read_timeseries
@@ -2067,7 +2072,12 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
         if not (target / "item.json").is_file():
             return None
         product = open_product(target, kind="timeseries")
-        result = read_timeseries(target, trusted_legacy_m=True)
+        if lazy:
+            from faninsar.timeseries.io import read_timeseries_lazy
+
+            result = read_timeseries_lazy(target, trusted_legacy_m=True)
+        else:
+            result = read_timeseries(target, trusted_legacy_m=True)
         if (
             not product.inputs
             or len(result.pair_ids) != len(set(result.pair_ids))

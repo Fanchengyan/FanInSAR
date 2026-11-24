@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Self
 
 import numpy as np
 import xarray as xr
@@ -20,6 +20,16 @@ class TimeSeriesDataset(FanInSARDisplayMixin, xr.Dataset):
     """Native labeled view of a cumulative time-series result."""
 
     __slots__ = ("_faninsar_binding",)
+
+    @property
+    def default(self) -> Self:
+        """Return a complete bound default leaf for group compatibility."""
+        from faninsar.stack.product_groups import _is_bound_default
+
+        if _is_bound_default(self):
+            return self
+        name = "default"
+        raise AttributeError(name)
 
     def add_variable(
         self,

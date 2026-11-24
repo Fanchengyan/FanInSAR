@@ -13,11 +13,12 @@ from tests.stack.test_indexed_stack import _stack_with_ifg
 def test_scene_group_snapshots_reopen_and_reject_partial_writes(tmp_path):
     """Published versions are pinned and selected leaves cannot publish updates."""
     stack = _stack_with_ifg(tmp_path)
-    group = stack.scenes
-    assert group is stack.scenes
+    group = stack._product_group("scenes")
+    assert stack.scenes.default is not None
     assert list(group) == []
     source = group.default
     first = stack.add_scenes("corrected", source)
+    assert group is stack.scenes
     assert group.corrected.identical(first)
     values = xr.zeros_like(first.slc)
     updated = first.add_variable("corrected_phase", values)
@@ -112,7 +113,7 @@ def test_default_variable_bootstraps_one_immutable_version(tmp_path):
     assert corrected.form_interferograms(phase="corrected").complex.size
     with pytest.raises(RuntimeError, match="conflict"):
         original.add_variable("stale", original.phase, role=VariableRole.PHASE)
-    reopened = ProductGroup(stack.scenes._root, "scenes", lambda: None)
+    reopened = ProductGroup(stack._product_group("scenes")._root, "scenes", lambda: None)
     assert "corrected" in reopened.default
     assert reopened.default.form_interferograms(phase="corrected").complex.size
 

@@ -512,6 +512,19 @@ def _typed(snapshot: ProductSnapshot, family: str) -> xr.Dataset:
     return leaf
 
 
+def _is_bound_default(leaf: xr.Dataset) -> bool:
+    """Return whether a leaf is the complete bound default snapshot."""
+    binding = getattr(leaf, "_faninsar_binding", None)
+    if binding is None:
+        return False
+    snapshot, _, variables = binding[:3]
+    return (
+        (snapshot is None or snapshot.name == "default")
+        and len(leaf._variables) == len(variables)
+        and all(leaf._variables.get(name) is value for name, value in variables.items())
+    )
+
+
 def add_variable(
     leaf: xr.Dataset,
     name: str,
@@ -703,11 +716,18 @@ class ProductGroup:
     @property
     def default(self) -> xr.Dataset:
         """Return the current built-in default product when available."""
-        if "default" in self._names():
+        result = self._default_leaf()
+        if result is None:
+            _fail(f"No default {self._family} product", KeyError)
+        return result
+
+    def _default_leaf(self, names: list[str] | None = None) -> xr.Dataset | None:
+        """Open and bind the default leaf, or return None if unavailable."""
+        if "default" in (self._names() if names is None else names):
             return _typed(_store(self._root).open("default"), self._family)
         result = self._default()
         if result is None:
-            _fail(f"No default {self._family} product", KeyError)
+            return None
         result._faninsar_binding = (
             None,
             self._family,
@@ -715,6 +735,14 @@ class ProductGroup:
             self._root,
         )
         return result
+
+    def _public_view(self) -> xr.Dataset | ProductGroup:
+        """Return the default leaf only when there are no named products."""
+        names = self._names()
+        if any(name != "default" for name in names):
+            return self
+        leaf = self._default_leaf(names)
+        return leaf if leaf is not None else self
 
     def sel(self, *args: Any, **kwargs: Any) -> xr.Dataset:
         """Select labels from the default leaf."""
