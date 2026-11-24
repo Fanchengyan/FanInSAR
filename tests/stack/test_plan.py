@@ -135,3 +135,59 @@ def test_coregistration_defaults_and_override_do_not_change_plan(
     with pytest.raises(ValueError, match="unique and available"):
         stack.coregister_scenes(dates=["20241231"])
     assert stack.dates == ("20240101", "20240113")
+
+
+def test_burst_formation_rejects_missing_identity_before_publication(
+    tmp_path: Path,
+) -> None:
+    """Missing physical identity fails before any IFG product is written."""
+    from faninsar.processing.errors import InvalidProcessingStateError
+
+    stack = _stack(tmp_path)
+    stack.prepare_data()
+    with pytest.raises(InvalidProcessingStateError, match="physical burst identity"):
+        stack.form_interferograms(multilook=(1, 1), merge=False, phase_filter=None)
+    assert not (stack.config.work_dir / "ifg" / "bursts").exists()
+
+
+def test_burst_formation_returns_physical_products(tmp_path: Path) -> None:
+    """Burst results retain the identities committed by both input scenes."""
+    import numpy as np
+
+    from faninsar.io.storage.scene_store import write_scene
+
+    stack = _stack(tmp_path)
+    stack.prepare_data()
+    stack._sensor_registry_key = "sentinel1"
+    payload = np.ones((2, 2), dtype=np.complex64)
+    units = [
+        {
+            "tag": "f0_IW1_b0",
+            "burst_id": "IW1-anx1000000",
+            "payload": payload,
+            "row_origin": 0,
+            "col_origin": 0,
+        }
+    ]
+    ref = write_scene(
+        stack.config.work_dir / "coreg" / "20240101",
+        date_id="20240101",
+        reference_id="20240101",
+        domain="radar",
+        units=units,
+        grid_shape=(2, 2),
+        overwrite=True,
+    )
+    write_scene(
+        stack.config.work_dir / "coreg" / "20240113",
+        date_id="20240113",
+        reference_id="20240101",
+        domain="radar",
+        units=units,
+        grid_shape=(2, 2),
+        inputs={"reference": ref.write_id},
+        overwrite=True,
+    )
+    result = stack.form_interferograms(multilook=(1, 1), merge=False, phase_filter=None)
+    assert result.pairs.names.tolist() == ["20240101_20240113"]
+    assert result.coords["burst_id"].values.tolist() == ["IW1-anx1000000"]

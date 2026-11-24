@@ -73,8 +73,12 @@ def _two_date_stack(tmp_path: Path) -> Stack:
 
 def test_coregister_and_formation_merge_defaults() -> None:
     """Coregistration keeps bursts; IFG formation merges by default."""
-    assert inspect.signature(Stack.coregister_scenes).parameters["merge"].default is False
-    assert inspect.signature(Stack.form_interferograms).parameters["merge"].default is True
+    assert (
+        inspect.signature(Stack.coregister_scenes).parameters["merge"].default is False
+    )
+    assert (
+        inspect.signature(Stack.form_interferograms).parameters["merge"].default is True
+    )
 
 
 def test_scene_discovery_skips_merged_container(tmp_path: Path) -> None:
@@ -107,17 +111,50 @@ def test_form_interferograms_merge_false_writes_burst_products(
 ) -> None:
     """Independent burst IFGs persist beside the default merged product path."""
     stack = _two_date_stack(tmp_path)
+    stack._sensor_registry_key = "sentinel1"
+    units = [
+        {
+            "tag": f"IW1_b{i}",
+            "burst_id": f"IW1-anx{1000000 + i}",
+            "payload": np.ones((2, 3), dtype=np.complex64) * value,
+            "row_origin": 0,
+            "col_origin": 0,
+        }
+        for i in range(2)
+        for value in [1]
+    ]
+    ref = write_scene(
+        stack.config.work_dir / "coreg" / "20160101",
+        date_id="20160101",
+        reference_id="20160101",
+        domain="radar",
+        grid_shape=(2, 3),
+        units=units,
+        overwrite=True,
+    )
+    for unit in units:
+        unit["payload"] = np.full((2, 3), 1 + 2j, dtype=np.complex64)
+    write_scene(
+        stack.config.work_dir / "coreg" / "20160113",
+        date_id="20160113",
+        reference_id="20160101",
+        domain="radar",
+        grid_shape=(2, 3),
+        units=units,
+        inputs={"reference": ref.write_id},
+        overwrite=True,
+    )
     stack.form_interferograms(multilook=(1, 1), merge=False, phase_filter=None)
     burst_root = ifg_artifact_dir(
         stack.config.work_dir,
         (1, 1),
         ("20160101", "20160113"),
         representation="burst",
-        burst_id="IW1_b0",
+        burst_id="IW1-anx1000000",
     )
     store = InterferogramArtifactStore.open(burst_root)
     assert store.representation == "burst"
-    assert store.burst_id == "IW1_b0"
+    assert store.burst_id == "IW1-anx1000000"
     np.testing.assert_array_equal(
         store.read().complex, np.full((2, 3), 1.0 - 2.0j, dtype=np.complex64)
     )
@@ -231,5 +268,7 @@ def test_form_interferograms_rejects_overlap_without_committed_layout(
             reference_payload=payload,
             tag=("IW1_b0", "IW1_b1"),
         )
-    with pytest.raises(InvalidProcessingStateError, match="committed physical merge_layout"):
+    with pytest.raises(
+        InvalidProcessingStateError, match="committed physical merge_layout"
+    ):
         stack.form_interferograms(multilook=(1, 1), phase_filter=None)

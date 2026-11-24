@@ -6174,6 +6174,7 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
         ``merge=True`` publishes a distinct ``coreg/merged/<date>`` product
         through ``merge_bursts`` without overwriting the burst inputs.
         """
+        self._ensure_prepared()
         target_dates = (
             list(dates)
             if dates is not None
@@ -6194,7 +6195,6 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
             )
         if merge:
             self._require_scene_merge_kernel()
-        self._ensure_prepared()
         self._ensure_precise_orbits()
         self._ensure_raster_dem()
         self._ensure_misreg_solution()
@@ -6895,6 +6895,31 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
         scenes_by_polygon = {
             polygon: self._scene_stores(polygon) for polygon in polygons
         }
+        if not merge:
+            from faninsar.network.readers._indexed import _ifg_burst_lookup
+
+            identities = _ifg_burst_lookup(self)
+            for polygon, scenes in scenes_by_polygon.items():
+                for primary, secondary in edges:
+                    if primary not in scenes or secondary not in scenes:
+                        if polygon is not None:
+                            continue
+                        reject_invalid_state(
+                            "burst formation requires both scene products"
+                        )
+                    first_units = scenes[primary].unit_map()
+                    second_units = scenes[secondary].unit_map()
+                    for tag in set(first_units) & set(second_units):
+                        identity = first_units[tag].burst_id
+                        if (
+                            not identity
+                            or identity not in identities
+                            or second_units[tag].burst_id != identity
+                        ):
+                            reject_invalid_state(
+                                "burst formation requires matching persisted physical "
+                                "burst identity in both scenes and the Reference"
+                            )
         layout_ids: dict[int | None, str] = {}
         layouts: dict[int | None, MergeLayoutWindow] = {}
         if merge:
@@ -7210,6 +7235,7 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
         """Open exactly the products produced by this call, including overrides."""
         from faninsar.network.readers._indexed import (
             InterferogramDataset,
+            _build_burst_interferogram_collection,
             build_interferogram_collection,
             build_look_inventory,
         )
@@ -7229,7 +7255,14 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
                     representation="merged" if merge else "burst",
                 ),
             )
-            leaves[look] = build_interferogram_collection(self, provider).as_dataset()
+            collection = (
+                build_interferogram_collection(self, provider)
+                if merge
+                else _build_burst_interferogram_collection(
+                    self, provider, pairs.to_names().tolist()
+                )
+            )
+            leaves[look] = collection.as_dataset()
         if not scalar:
             return build_look_inventory(leaves)
         leaf = leaves[looks[0]]
