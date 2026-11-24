@@ -1,0 +1,412 @@
+"""Scientific operations on selected scene and interferogram leaves."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import numpy as np
+import pandas as pd
+import xarray as xr
+
+from faninsar.core.pair import Pair, Pairs
+from faninsar.core.sar_tools import Look, Looks, coerce_looks
+from faninsar.core.variable_role import VariableRole, validate_variable_role
+from faninsar.logging import reject, setup_logger
+
+logger = setup_logger(__name__)
+
+
+def _plain(array: xr.DataArray) -> xr.DataArray:
+    result = xr.DataArray(
+        array.variable,
+        array._coords,
+        name=array.name,
+        indexes=array._indexes,
+        fastpath=True,
+    )
+    if "pairs" in result.xindexes:
+        result = result.drop_indexes("pairs")
+        if "pairs" in result.dims:
+            result = result.set_xindex("pairs")
+    return result
+
+
+def _supported(array: xr.DataArray, role: VariableRole) -> xr.DataArray:
+    if array.attrs.get("faninsar:role") != role:
+        reject(f"operation requires {role} role", ValueError, logger=logger)
+    validate_variable_role(array, role)
+    support = getattr(array, "_faninsar_support", None)
+    if support is None or support.dtype.kind != "b" or support.dims != array.dims:
+        reject(
+            "operation requires aligned boolean physical support",
+            ValueError,
+            logger=logger,
+        )
+    try:
+        _, support = xr.align(_plain(array), _plain(support), join="exact")
+    except ValueError as error:
+        reject(
+            "support does not match selected coordinates",
+            ValueError,
+            cause=error,
+            logger=logger,
+        )
+    return support
+
+
+def _look_inputs(value: Any) -> tuple[list[Look], bool]:
+    scalar = isinstance(value, Look) or (
+        isinstance(value, (tuple, list))
+        and len(value) == 2
+        and all(isinstance(x, int) and not isinstance(x, bool) for x in value)
+    )
+    looks = [coerce_looks(value)] if scalar else list(Looks(value))
+    if not looks or len(set(looks)) != len(looks):
+        reject("formation requires nonempty unique looks", ValueError, logger=logger)
+    return looks, scalar
+
+
+def _pairs(value: Any, dates: np.ndarray) -> list[str]:
+    if value is None:
+        if len(dates) != 2:
+            reject(
+                "detached formation with more than two dates requires pairs",
+                ValueError,
+                logger=logger,
+            )
+        labels = [Pair((dates[0], dates[1])).name]
+    else:
+        items = (
+            [value]
+            if isinstance(value, (str, Pair))
+            else (value.names if isinstance(value, Pairs) else list(value))
+        )
+        labels = []
+        for item in items:
+            pair = item if isinstance(item, Pair) else Pair.from_name(item)
+            if isinstance(item, str) and pair.name != item:
+                reject("pair labels must be chronological", ValueError, logger=logger)
+            if pair.primary == pair.secondary:
+                reject("formation requires non-self pairs", ValueError, logger=logger)
+            labels.append(pair.name)
+    if not labels or len(set(labels)) != len(labels):
+        reject("formation requires nonempty unique pairs", ValueError, logger=logger)
+    return sorted(labels)
+
+
+def _pinned_amplitude(array: xr.DataArray) -> xr.DataArray | None:
+    """Find a sibling only in the selected array's immutable source graph."""
+    from faninsar.network.readers._indexed import (
+        InSARDataArray,
+        _array_support,
+        _coordinate_selections,
+        _indexed_arrays,
+    )
+
+    source = getattr(array, "_faninsar_source", None)
+    if source is None:
+        return None
+    for adapter in _indexed_arrays(array.data):
+        owner = adapter._collection._owner
+        if owner is None or "amplitude" not in owner._dataset:
+            continue
+        for selected in _coordinate_selections(owner._dataset, array.to_dataset()):
+            candidate = selected["amplitude"]
+            if candidate.dims != array.dims or candidate.shape != array.shape:
+                continue
+            support = _array_support(source, "amplitude", candidate)
+            if support is not None:
+                return InSARDataArray.from_array(
+                    candidate, source=source, support=support
+                )
+    return None
+
+
+def form_leaf(
+    array: xr.DataArray,
+    *,
+    pairs: Any = None,
+    multilook: Any = (1, 1),
+    amplitude: xr.DataArray | None = None,
+) -> Any:
+    """Form supported, lazily multilooked interferograms from selected scenes."""
+    from faninsar.network.readers._indexed import InterferogramDataset
+
+    role = array.attrs.get("faninsar:role")
+    if role not in (VariableRole.COMPLEX, VariableRole.PHASE):
+        reject("formation requires a complex or phase role", ValueError, logger=logger)
+    support = _supported(array, VariableRole(role))
+    raw = _plain(array)
+    if role == VariableRole.PHASE:
+        if amplitude is None:
+            amplitude = _pinned_amplitude(array)
+        if amplitude is None:
+            reject(
+                "phase formation requires matching amplitude", ValueError, logger=logger
+            )
+        amp_support = _supported(amplitude, VariableRole.AMPLITUDE)
+        amp = _plain(amplitude)
+        if raw.dims != amp.dims:
+            reject(
+                "phase and amplitude dimensions must match", ValueError, logger=logger
+            )
+        for key in (
+            "domain",
+            "grid_identity",
+            "faninsar:source",
+            "faninsar:lineage",
+            "polarization",
+            "channel",
+        ):
+            if raw.attrs.get(key) != amp.attrs.get(key):
+                reject(
+                    f"phase and amplitude {key} must match", ValueError, logger=logger
+                )
+        phase_source = getattr(array, "_faninsar_source", None)
+        amp_source = getattr(amplitude, "_faninsar_source", None)
+        if (phase_source is None) != (amp_source is None):
+            reject(
+                "phase and amplitude source lineage must match",
+                ValueError,
+                logger=logger,
+            )
+        if phase_source is not None:
+            from faninsar.network.readers._indexed import _compatible_arrays
+
+            if not _compatible_arrays(array, amplitude):
+                reject(
+                    "phase and amplitude source lineage must match",
+                    ValueError,
+                    logger=logger,
+                )
+        try:
+            raw, amp, support, amp_support = xr.align(
+                raw, amp, support, amp_support, join="exact"
+            )
+        except ValueError as error:
+            reject(
+                "phase and amplitude coordinates must match",
+                ValueError,
+                cause=error,
+                logger=logger,
+            )
+        support = support & amp_support & np.isfinite(amp) & (amp >= 0)
+        raw = amp * np.exp(1j * raw)
+    if "dates" not in raw.dims or not {"y", "x"}.issubset(raw.dims):
+        reject("formation requires dates and y,x dimensions", ValueError, logger=logger)
+    dates = np.asarray(raw.coords["dates"].values).astype("datetime64[ns]")
+    if len(np.unique(dates)) != len(dates):
+        reject("scene dates must be unique", ValueError, logger=logger)
+    source = getattr(array, "_faninsar_source", None)
+    provider = getattr(source, "_provider", None)
+    stack = getattr(source, "_stack", None) or getattr(provider, "_stack", None)
+    if pairs is None and stack is not None:
+        available_dates = set(dates)
+        plan = stack.pairs
+        pairs = [
+            name
+            for name in plan.names
+            if np.datetime64(Pair.from_name(name).primary, "ns") in available_dates
+            and np.datetime64(Pair.from_name(name).secondary, "ns") in available_dates
+        ]
+    labels = _pairs(pairs, np.sort(dates))
+    looks, scalar = _look_inputs(multilook)
+    leaves = {}
+    for look in looks:
+        origin = (0, 0)
+        if source is not None:
+            frame_coords = source._frame.pixel_coords()
+            positions = []
+            for axis in ("y", "x"):
+                index = pd.Index(frame_coords[axis]).get_indexer(
+                    raw.coords[axis].values
+                )
+                if len(index) == 0 or np.any(index < 0) or np.any(np.diff(index) != 1):
+                    reject(
+                        "formation requires a contiguous physical grid",
+                        ValueError,
+                        logger=logger,
+                    )
+                positions.append(int(index[0]))
+            origin = tuple(positions)
+        if origin is not None and (origin[0] % look.azimuth or origin[1] % look.range):
+            reject(
+                "selected crop is not aligned to the requested look grid",
+                ValueError,
+                logger=logger,
+            )
+        if raw.sizes["y"] < look.azimuth or raw.sizes["x"] < look.range:
+            reject("look factors exceed selected grid", ValueError, logger=logger)
+        rows = []
+        for label in labels:
+            pair = Pair.from_name(label)
+            try:
+                primary = raw.sel(dates=np.datetime64(pair.primary))
+                secondary = raw.sel(dates=np.datetime64(pair.secondary))
+                valid = support.sel(dates=np.datetime64(pair.primary)) & support.sel(
+                    dates=np.datetime64(pair.secondary)
+                )
+            except KeyError as error:
+                reject(
+                    f"pair {label} requires unavailable dates",
+                    ValueError,
+                    cause=error,
+                    logger=logger,
+                )
+            valid = (
+                valid
+                & np.isfinite(primary)
+                & np.isfinite(secondary)
+                & (abs(primary) > 0)
+                & (abs(secondary) > 0)
+            )
+            cross = (primary * np.conj(secondary)).where(valid)
+            powers1 = (abs(primary) ** 2).where(valid)
+            powers2 = (abs(secondary) ** 2).where(valid)
+            kwargs = {"y": look.azimuth, "x": look.range}
+            cross = cross.coarsen(kwargs, boundary="trim").mean(skipna=True)
+            p1 = powers1.coarsen(kwargs, boundary="trim").mean(skipna=True)
+            p2 = powers2.coarsen(kwargs, boundary="trim").mean(skipna=True)
+            count = valid.coarsen(kwargs, boundary="trim").sum()
+            ok = (count > 0) & np.isfinite(cross) & (p1 > 0) & (p2 > 0)
+            coh = (abs(cross) / np.sqrt(p1 * p2)).clip(0, 1).where(ok & (count >= 2))
+            row = xr.Dataset(
+                {"complex": cross.where(ok), "coherence": coh, "valid_mask": ok}
+            )
+            rows.append(row.expand_dims(pairs=[label]))
+        result = xr.concat(rows, dim="pairs")
+        result["wrapped_phase"] = xr.apply_ufunc(
+            np.angle, result["complex"], dask="allowed"
+        )
+        result["amplitude"] = abs(result["complex"])
+        common = {
+            k: v for k, v in array.attrs.items() if k not in ("faninsar:role", "units")
+        }
+        common["faninsar:phase_convention"] = "primary_minus_secondary"
+        if source is not None:
+            import hashlib
+
+            frame = source._frame
+            common["domain"] = frame.domain
+            common["faninsar:source_grid_identity"] = frame.grid_identity
+            if frame.grid_identity:
+                grid_definition = (
+                    frame.grid_identity,
+                    origin,
+                    tuple(result.sizes[d] for d in ("y", "x")),
+                    tuple(look),
+                )
+                common["grid_identity"] = hashlib.sha256(
+                    repr(grid_definition).encode()
+                ).hexdigest()
+            if frame.domain == "geo" and frame.crs and frame.transform:
+                from affine import Affine
+
+                transform = (
+                    Affine(*frame.transform[:6])
+                    * Affine.translation(origin[1], origin[0])
+                    * Affine.scale(look.range, look.azimuth)
+                )
+                common["crs"] = frame.crs
+                common["transform"] = tuple(transform)[:6]
+        for name, role_name in (
+            ("complex", "complex"),
+            ("wrapped_phase", "phase"),
+            ("amplitude", "amplitude"),
+            ("coherence", "coherence"),
+            ("valid_mask", "mask"),
+        ):
+            result[name].attrs = {**common, "faninsar:role": role_name}
+        result["wrapped_phase"].attrs["units"] = "rad"
+        result["coherence"].attrs["units"] = "1"
+        mask = result["valid_mask"]
+        leaf = InterferogramDataset.from_dataset(
+            result, supports=dict.fromkeys(result.data_vars, mask)
+        )
+        indexed_mask = leaf["valid_mask"]
+        leaf._faninsar_supports = dict.fromkeys(result.data_vars, indexed_mask)
+        leaves[look] = leaf
+    if scalar:
+        return leaves[looks[0]]
+    from faninsar.network.readers._indexed import build_look_inventory
+
+    return build_look_inventory(leaves)
+
+
+def unwrap_leaf(dataset: xr.Dataset, *, method: str = "snaphu", **kwargs: Any) -> Any:
+    """Unwrap each selected pair using the existing whole-raster backend."""
+    from faninsar.network.readers._indexed import InterferogramDataset
+    from faninsar.processing.unwrapping.api import unwrap
+
+    array = dataset["complex"] if method == "snaphu" else dataset["wrapped_phase"]
+    expected = VariableRole.COMPLEX if method == "snaphu" else VariableRole.PHASE
+    support = _supported(array, expected)
+    raw = _plain(array)
+    if "pairs" not in raw.dims and "pairs" in raw.coords:
+        raw = raw.expand_dims("pairs")
+        support = support.expand_dims("pairs")
+    if set(raw.dims) != {"pairs", "y", "x"}:
+        reject(
+            "unwrap requires a pair dimension and one y,x grid",
+            ValueError,
+            logger=logger,
+        )
+    coherence = dataset.get("coherence")
+    if coherence is None or method == "irls":
+        if coherence is None and method == "snaphu":
+            reject("snaphu requires coherence", ValueError, logger=logger)
+        coh = xr.ones_like(raw.real)
+    else:
+        coh_support = _supported(coherence, VariableRole.COHERENCE)
+        if "pairs" not in coherence.dims and "pairs" in coherence.coords:
+            coherence = _plain(coherence).expand_dims("pairs")
+            coh_support = coh_support.expand_dims("pairs")
+        try:
+            raw, support, coh, coh_support = xr.align(
+                raw, support, _plain(coherence), coh_support, join="exact"
+            )
+        except ValueError as error:
+            reject("coherence grid must match", ValueError, cause=error, logger=logger)
+        support = support & coh_support & np.isfinite(coh)
+        coh = coh.where(support)
+
+    def run(
+        phase: np.ndarray, weights: np.ndarray, mask: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray]:
+        data = np.where(mask, phase, np.nan)
+        result = unwrap(data, np.array(weights, copy=True), method=method, **kwargs)
+        unwrapped = result.phase.detach().cpu().numpy().astype(np.float32)
+        components = result.component_labels.detach().cpu().numpy().astype(np.int32)
+        if method == "irls":
+            components = np.where(components >= 0, components + 1, 0)
+        good = mask & np.isfinite(unwrapped) & (components > 0)
+        return np.where(good, unwrapped, np.nan), np.where(good, components, 0)
+
+    phase, components = xr.apply_ufunc(
+        run,
+        raw,
+        coh,
+        support,
+        input_core_dims=[["y", "x"]] * 3,
+        output_core_dims=[["y", "x"]] * 2,
+        vectorize=True,
+        dask="parallelized",
+        output_dtypes=[np.float32, np.int32],
+        dask_gufunc_kwargs={"allow_rechunk": True},
+    )
+    phase.attrs = {**raw.attrs, "faninsar:role": "unwrapped_phase", "units": "rad"}
+    components.attrs = {"faninsar:role": "labels"}
+    effective = support & np.isfinite(phase) & (components > 0)
+    plain = xr.Dataset(
+        {
+            "unwrapped_phase": phase,
+            "connected_components": components,
+            "valid_mask": effective,
+        }
+    )
+    leaf = InterferogramDataset.from_dataset(
+        plain, supports=dict.fromkeys(plain.data_vars, effective)
+    )
+    indexed_mask = leaf["valid_mask"]
+    leaf._faninsar_supports = dict.fromkeys(plain.data_vars, indexed_mask)
+    return leaf

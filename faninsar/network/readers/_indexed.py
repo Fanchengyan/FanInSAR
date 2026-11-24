@@ -3565,6 +3565,12 @@ class InSARDataArray(FanInSARDisplayMixin, xr.DataArray):
 
         def __truediv__(self, other: Any) -> xr.DataArray | xr.Dataset: ...  # ty: ignore[incompatible-method-override]
 
+    def form_interferograms(self, **kwargs: Any) -> Any:
+        """Form interferograms from this selected qualified scene variable."""
+        from faninsar.processing.interferometry._leaf import form_leaf
+
+        return form_leaf(self, **kwargs)
+
     def invert_timeseries(self, **kwargs: Any) -> Any:
         """Invert this qualified unwrapped-phase variable without mutating it."""
         from faninsar.timeseries._leaf_inversion import invert_leaf
@@ -4424,6 +4430,37 @@ class _ProductDataset(FanInSARDisplayMixin, xr.Dataset):
             support = getattr(self, "_faninsar_supports", {}).get(key)
             if support is None and source is not None:
                 support = _array_support(source, key, result)
+            if (
+                support is not None
+                and support.dims == result.dims
+                and support.shape == result.shape
+            ):
+                # Rebind matching labels to the product's actual indexes. Masks
+                # may arrive with pandas indexes while the product has domain indexes.
+                matching = all(
+                    (dim not in result.coords and dim not in support.coords)
+                    or (
+                        dim in result.coords
+                        and dim in support.coords
+                        and result.coords[dim].variable.equals(
+                            support.coords[dim].variable
+                        )
+                    )
+                    for dim in result.dims
+                )
+                matching = matching and all(
+                    name in result.coords
+                    and coordinate.variable.equals(result.coords[name].variable)
+                    for name, coordinate in support.coords.items()
+                )
+                if matching:
+                    support = xr.DataArray(
+                        support.variable,
+                        result._coords,
+                        name=support.name,
+                        indexes=result._indexes,
+                        fastpath=True,
+                    )
             return _ProductDataArray.from_array(result, source=source, support=support)
         if isinstance(result, _ProductDataset):
             result._faninsar_supports = {
@@ -4647,6 +4684,21 @@ class SceneDataset(_ProductDataset):
         phase: InSARDataArray
         valid_mask: InSARDataArray
 
+    def form_interferograms(
+        self,
+        *,
+        phase: str = "slc",
+        amplitude: xr.DataArray | None = None,
+        **kwargs: Any,
+    ) -> Any:
+        """Form interferograms from a selected scene variable and support."""
+        from faninsar.processing.interferometry._leaf import form_leaf
+
+        array = self[phase]
+        if array.attrs.get("faninsar:role") == VariableRole.PHASE and amplitude is None:
+            amplitude = self["amplitude"]
+        return form_leaf(array, amplitude=amplitude, **kwargs)
+
     @property
     def acquisitions(self) -> Acquisitions:
         """Return the selected physical inputs using :attr:`fis`."""
@@ -4689,6 +4741,12 @@ class InterferogramDataset(_ProductDataset):
         return result
 
     readers = ReaderRegistry()
+
+    def unwrap(self, **kwargs: Any) -> Any:
+        """Unwrap selected interferograms using a supported spatial backend."""
+        from faninsar.processing.interferometry._leaf import unwrap_leaf
+
+        return unwrap_leaf(self, **kwargs)
 
     def invert_timeseries(self, **kwargs: Any) -> Any:
         """Invert the default unwrapped phase on this selected leaf."""
