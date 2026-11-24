@@ -1278,6 +1278,12 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
             except (FileNotFoundError, NotADirectoryError):
                 pass
             records.extend(sorted(merged_records))
+        named = self.config.work_dir / "named_products" / name / "heads"
+        if named.is_dir():
+            for path in sorted(named.iterdir()):
+                if path.is_file() and not path.name.startswith("."):
+                    stat = path.stat()
+                    records.append((path, stat.st_ino, stat.st_mtime_ns, stat.st_size))
         return (*topology, tuple(records))
 
     def _refresh_product_nodes(
@@ -1299,11 +1305,7 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
                     if (
                         self._product_node_stamps.get(name) == stamp
                         and name in children
-                        and (
-                            allow_unavailable
-                            or children[name].attrs.get("representation")
-                            != "unavailable"
-                        )
+                        and (allow_unavailable or "default" in children[name].children)
                     ):
                         continue
                     try:
@@ -1327,10 +1329,25 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
                             }
                         )
                     stamps[name] = stamp
-                    children[name] = xr.DataTree(dataset)
-                if stamps:
-                    self.children = children
-                    self._product_node_stamps.update(stamps)
+                    group_children = {}
+                    if dataset.data_vars and all(dataset.sizes.values()):
+                        group_children["default"] = xr.DataTree(dataset)
+                    group = self._product_group(name)
+                    for product_name in group:
+                        group_children[product_name] = xr.DataTree(group[product_name])
+                    children[name] = xr.DataTree(children=group_children)
+                timeseries_children = {}
+                current_timeseries = self._default_timeseries()
+                if current_timeseries is not None:
+                    timeseries_children["default"] = xr.DataTree(current_timeseries)
+                timeseries_group = self._product_group("timeseries")
+                for product_name in timeseries_group:
+                    timeseries_children[product_name] = xr.DataTree(
+                        timeseries_group[product_name]
+                    )
+                children["timeseries"] = xr.DataTree(children=timeseries_children)
+                self.children = children
+                self._product_node_stamps.update(stamps)
                 return super().children
             finally:
                 self._refreshing_product_nodes = False
@@ -1883,8 +1900,52 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
         self._product_index = None
         self._capture_dem_source()
 
+    def _product_group(self, family: str) -> Any:
+        """Return a stable facade for a product family."""
+        from faninsar.stack.product_groups import ProductGroup
+
+        groups = self.__dict__.setdefault("_named_product_groups", {})
+        if family not in groups:
+            default = getattr(self, f"_default_{family}")
+            groups[family] = ProductGroup(
+                self.config.work_dir / "named_products" / family, family, default
+            )
+        return groups[family]
+
     @property
-    def timeseries(self) -> TimeSeriesDataset | None:
+    def scenes(self) -> Any:
+        """Return the named scene product group."""
+        return self._product_group("scenes")
+
+    @property
+    def interferograms(self) -> Any:
+        """Return the named interferogram product group."""
+        return self._product_group("interferograms")
+
+    @property
+    def timeseries(self) -> Any:
+        """Return the named time-series product group."""
+        return self._product_group("timeseries")
+
+    def add_scenes(
+        self, name: str, data: Any = None, *, like: Any = None, schema: Any = None
+    ) -> Any:
+        """Publish a named scene product."""
+        return self.scenes.add(name, data, like=like, schema=schema)
+
+    def add_interferograms(
+        self, name: str, data: Any = None, *, like: Any = None, schema: Any = None
+    ) -> Any:
+        """Publish a named interferogram product."""
+        return self.interferograms.add(name, data, like=like, schema=schema)
+
+    def add_timeseries(
+        self, name: str, data: Any = None, *, like: Any = None, schema: Any = None
+    ) -> Any:
+        """Publish a named time-series product."""
+        return self.timeseries.add(name, data, like=like, schema=schema)
+
+    def _default_timeseries(self) -> TimeSeriesDataset | None:
         """Return the current committed time-series view without inversion.
 
         Returns
@@ -2003,8 +2064,7 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
             return base
         return base / f"p{polygon}"
 
-    @property
-    def scenes(self) -> SceneDataset:
+    def _default_scenes(self) -> SceneDataset | None:
         """Return the committed scenes as one indexed xarray Dataset view.
 
         Dates are the observation dimension, scientific quantities are data
@@ -2014,8 +2074,10 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
         """
         from faninsar.network.readers._indexed import SceneDataset
 
-        node = self._refresh_product_nodes("scenes")["scenes"]
-        return SceneDataset.from_dataset(node.to_dataset())
+        view = self._scene_collection().as_dataset()
+        if not view.data_vars or any(size == 0 for size in view.sizes.values()):
+            return None
+        return SceneDataset.from_dataset(view)
 
     def _scene_provider(self) -> StackSceneCollection:
         """Return the complete private scene collection provider."""
@@ -2099,8 +2161,7 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
 
         return read_misreg(self.config.work_dir / "misreg")
 
-    @property
-    def interferograms(self) -> InterferogramDataset:
+    def _default_interferograms(self) -> InterferogramDataset | None:
         """Return the committed IFGs as one indexed xarray Dataset view.
 
         Pairs are the observation dimension, scientific quantities are data
@@ -2110,8 +2171,10 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
         """
         from faninsar.network.readers._indexed import InterferogramDataset
 
-        node = self._refresh_product_nodes("interferograms")["interferograms"]
-        view = InterferogramDataset.from_dataset(node.to_dataset())
+        dataset = self._interferogram_collection().as_dataset()
+        if not dataset.data_vars or any(size == 0 for size in dataset.sizes.values()):
+            return None
+        view = InterferogramDataset.from_dataset(dataset)
         view._bind_looks_provider(self._interferogram_provider())
         return view
 
@@ -2318,7 +2381,7 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
         timeseries_stale = False
         if timeseries_committed:
             try:
-                timeseries_stale = self.timeseries is None
+                timeseries_stale = self._default_timeseries() is None
             except Exception:
                 logger.warning("timeseries product could not be checked", exc_info=True)
                 timeseries_stale = True

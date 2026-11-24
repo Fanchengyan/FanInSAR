@@ -4241,7 +4241,21 @@ def _select_supports(
 class _ProductDataset(FanInSARDisplayMixin, xr.Dataset):
     """Native Dataset with typed variables and optional selection evidence."""
 
-    __slots__ = ("_faninsar_source", "_faninsar_supports")
+    __slots__ = ("_faninsar_binding", "_faninsar_source", "_faninsar_supports")
+
+    def add_variable(
+        self,
+        name: str,
+        data: xr.DataArray | None = None,
+        *,
+        like: xr.DataArray | None = None,
+        schema: xr.DataArray | None = None,
+        role: Any = None,
+    ) -> Any:
+        """Publish a variable on this complete bound product."""
+        from faninsar.stack.product_groups import add_variable
+
+        return add_variable(self, name, data, like=like, schema=schema, role=role)
 
     def _available(self, variable: str | None) -> xr.DataArray:
         """Return source inventory aligned with the current observation labels."""

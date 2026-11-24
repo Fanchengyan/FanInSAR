@@ -19,7 +19,21 @@ logger = setup_logger(__name__)
 class TimeSeriesDataset(FanInSARDisplayMixin, xr.Dataset):
     """Native labeled view of a cumulative time-series result."""
 
-    __slots__ = ()
+    __slots__ = ("_faninsar_binding",)
+
+    def add_variable(
+        self,
+        name: str,
+        data: xr.DataArray | None = None,
+        *,
+        like: xr.DataArray | None = None,
+        schema: xr.DataArray | None = None,
+        role: Any = None,
+    ) -> Any:
+        """Publish a variable on this complete bound product."""
+        from faninsar.stack.product_groups import add_variable
+
+        return add_variable(self, name, data, like=like, schema=schema, role=role)
 
 
 def result_to_dataset(result: TimeSeries) -> TimeSeriesDataset:
