@@ -58,7 +58,7 @@ from faninsar.io.storage.scene_store import (
     write_scene,
 )
 from faninsar.logging import reject, setup_logger
-from faninsar.network.network import Network, NetworkContract
+from faninsar.network._legacy_network import NetworkContract, _Network
 from faninsar.network.products import (
     ASSET_KIND_GEOCODE_KERNELS,
     AcquisitionKey,
@@ -1064,7 +1064,7 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
     _mission_prepared: MissionPreparedInputs | None = field(default=None, repr=False)
     _network_generation_id: str | None = field(default=None, repr=False)
     _network_product_index: NetworkProductIndex | None = field(default=None, repr=False)
-    _network_view: Network | None = field(default=None, repr=False)
+    _network_view: _Network | None = field(default=None, repr=False)
     _effective_roi_resolution: _EffectiveRoi | None = field(default=None, repr=False)
     _materialized_masks: dict[tuple[tuple[str, ...], str], object] = field(
         default_factory=dict, repr=False
@@ -2701,7 +2701,7 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
         )
 
     @property
-    def network(self) -> Network | None:
+    def _legacy_network(self) -> _Network | None:
         """Return the Network view over this Stack's committed products.
 
         The Stack and Network share one product index; until every planned
@@ -2715,7 +2715,7 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
             self._network_view is None
             or self._network_view.network_generation_id != self._network_generation_id
         ):
-            self._network_view = Network._from_stack(self)
+            self._network_view = _Network._from_stack(self)
             self._network_view._geometry = self._network_geometry_view()
         return self._network_view
 

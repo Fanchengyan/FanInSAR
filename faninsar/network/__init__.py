@@ -11,7 +11,9 @@ if TYPE_CHECKING:
         BurstRadarDataArray,
         GeoDataArray,
         InSARDataArray,
+        InterferogramDataset,
         RadarDataArray,
+        SceneDataset,
     )
 
 from .products import (
@@ -33,10 +35,9 @@ _ARRAY_EXPORTS = {
     "BurstRadarDataArray",
     "GeoDataArray",
     "InSARDataArray",
+    "InterferogramDataset",
+    "SceneDataset",
     "RadarDataArray",
-}
-_NETWORK_EXPORTS = {
-    "Network",
 }
 _READER_EXPORTS = {
     "InterferogramCollection",
@@ -52,10 +53,6 @@ def __getattr__(name: str) -> Any:
         from .readers import _indexed
 
         return getattr(_indexed, name)
-    if name in _NETWORK_EXPORTS:
-        from . import network as module
-
-        return getattr(module, name)
     if name in _READER_EXPORTS:
         if name == "InterferogramCollection":
             from .readers.interferogram import InterferogramCollection
@@ -87,7 +84,7 @@ __all__ = [
     "InSARDataArray",
     "Interferogram",
     "InterferogramCollection",
-    "Network",
+    "InterferogramDataset",
     "NetworkProduct",
     "NetworkProductIndex",
     "NetworkProductKey",
@@ -96,4 +93,5 @@ __all__ = [
     "PhaseConvention",
     "RadarDataArray",
     "ReaderRegistry",
+    "SceneDataset",
 ]

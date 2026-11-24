@@ -1,0 +1,172 @@
+"""Lazy inversion of selected, supported unwrapped interferograms."""
+
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+import xarray as xr
+
+from faninsar.core.pair import Pairs
+from faninsar.logging import reject, setup_logger
+
+logger = setup_logger(__name__)
+
+
+def invert_leaf(
+    array: xr.DataArray,
+    *,
+    device: str | None = "cpu",
+    wavelength_m: float | None = None,
+    model: object | None = None,
+    gamma: float = 1e-4,
+    rcond: float = 1e-10,
+) -> object:
+    """Invert a selected pair axis in bounded spatial blocks.
+
+    Phase must carry an explicit unwrapped-phase role, radians, and boolean
+    support. Pair rows retain their measured sign and selected order.
+    """
+    from faninsar.core.variable_role import VariableRole, validate_variable_role
+    from faninsar.network._legacy_network import _Network
+    from faninsar.timeseries.results import (
+        SpatialMetadata,
+        TimeSeries,
+        _solve_connected_pixels,
+    )
+    from faninsar.timeseries.solver import NSBASSolver
+
+    if array.attrs.get("faninsar:role") != VariableRole.UNWRAPPED_PHASE:
+        reject("inversion requires an unwrapped_phase role", ValueError, logger=logger)
+    validate_variable_role(array, VariableRole.UNWRAPPED_PHASE)
+    source = getattr(array, "_faninsar_source", None)
+    original = array
+    support = getattr(array, "_faninsar_support", None)
+    if support is None or support.dtype.kind != "b" or support.dims != array.dims:
+        reject("inversion requires aligned boolean support", ValueError, logger=logger)
+    try:
+        array, support = xr.align(array, support, join="exact")
+    except ValueError as error:
+        reject(
+            "inversion support does not match the selected grid",
+            ValueError,
+            cause=error,
+            logger=logger,
+        )
+    if "pairs" not in array.dims or "pairs" not in array.coords:
+        reject("inversion requires a pair dimension", ValueError, logger=logger)
+    labels = [str(value) for value in array.coords["pairs"].values]
+    if len(set(labels)) != len(labels) or not labels:
+        reject("inversion requires nonempty unique pairs", ValueError, logger=logger)
+    pairs = Pairs.from_names(labels)
+    matrix = np.asarray(pairs.sbas_matrix(), dtype=np.float64)
+    if np.linalg.matrix_rank(matrix) != len(pairs.dates) - 1:
+        reject(
+            "pair network is disconnected or rank deficient", ValueError, logger=logger
+        )
+    if wavelength_m is not None and (
+        not np.isfinite(wavelength_m) or wavelength_m <= 0
+    ):
+        reject("wavelength_m must be finite and positive", ValueError, logger=logger)
+
+    normalized_model = _Network._normalize_inversion_model(
+        model, pd.DatetimeIndex(np.asarray(pairs.dates))
+    )
+
+    def solve(block: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        shape = block.shape[:-1]
+        observations = np.asarray(block, dtype=np.float64).reshape(-1, len(labels)).T
+        increments, residual, valid = _solve_connected_pixels(
+            observations, matrix, device=device
+        )
+        if normalized_model is not None and valid.any():
+            solved = NSBASSolver(
+                observations[:, valid],
+                pairs,
+                model=normalized_model,
+                device=device,
+                gamma=gamma,
+                rcond=rcond,
+                verbose=False,
+            ).inverse()
+            increments[:, valid] = solved.increments
+            residual[:, valid] = solved.pair_residuals
+        cumulative = np.concatenate(
+            (np.zeros((1, observations.shape[1])), np.cumsum(increments, axis=0)),
+            axis=0,
+        )
+        cumulative[:, ~valid] = np.nan
+        return cumulative.T.reshape(*shape, len(pairs.dates)).astype(
+            np.float32
+        ), residual.T.reshape(*shape, len(labels)).astype(np.float32)
+
+    spatial_dims = [dim for dim in array.dims if dim != "pairs"]
+    if spatial_dims != ["y", "x"]:
+        reject(
+            "inversion requires one selected two-dimensional grid",
+            ValueError,
+            logger=logger,
+        )
+    chunks = {
+        "pairs": -1,
+        "y": min(array.sizes["y"], 256),
+        "x": min(array.sizes["x"], 256),
+    }
+    masked = array.chunk(chunks).where(support.chunk(chunks))
+    cumulative, residual = xr.apply_ufunc(
+        solve,
+        masked,
+        input_core_dims=[["pairs"]],
+        output_core_dims=[["dates"], ["pairs"]],
+        exclude_dims={"pairs"},
+        dask="parallelized",
+        output_dtypes=[np.float32, np.float32],
+        dask_gufunc_kwargs={
+            "output_sizes": {"dates": len(pairs.dates), "pairs": len(labels)}
+        },
+    )
+    spatial = None
+    if source is not None and source._frame.grid_identity:
+        frame = source._frame
+        if frame.domain == "geo":
+            from faninsar.network.readers._indexed import _geographic_array_metadata
+
+            geo = _geographic_array_metadata(original, source)
+            if geo is not None:
+                spatial = SpatialMetadata(
+                    domain="geo",
+                    shape=(array.sizes["y"], array.sizes["x"]),
+                    grid_identity=frame.grid_identity,
+                    crs=frame.crs,
+                    transform=tuple(geo.rio.transform())[:6],
+                )
+        elif frame.domain == "radar":
+            spatial = SpatialMetadata(
+                domain="radar",
+                shape=(array.sizes["y"], array.sizes["x"]),
+                grid_identity=frame.grid_identity,
+                radar_coordinates={
+                    dim: array.coords[dim].values.tolist()
+                    for dim in ("y", "x")
+                    if dim in array.coords
+                },
+            )
+    cumulative = cumulative.transpose("dates", ...).data
+    residual = residual.transpose("pairs", ...).data
+    increments = cumulative[1:] - cumulative[:-1]
+    factor = None if wavelength_m is None else -float(wavelength_m) / (4 * np.pi)
+    return TimeSeries(
+        pair_ids=tuple(labels),
+        dates=tuple(date.strftime("%Y%m%d") for date in pairs.dates),
+        phase_increments_rad=increments,
+        residual_phase_pairs_rad=residual,
+        phase_cumulative_rad=cumulative,
+        displacement_increments_m=None if factor is None else increments * factor,
+        displacement_cumulative_m=None if factor is None else cumulative * factor,
+        spatial=spatial,
+        valid_pixel_mask=np.isfinite(cumulative[0]),
+        metadata={
+            "method": "nsbas" if model is not None else "sbas",
+            "source_pairs": labels,
+            "wavelength_m": wavelength_m,
+        },
+    )

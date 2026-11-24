@@ -1,8 +1,8 @@
 """Readers for persisted Network product collections.
 
 The reader package contains the concrete file-backed implementations used by
-``Network.open``. It is separate from the public Network workflow and does not
-expose a second product hierarchy.
+explicit interferogram readers. It is separate from the public analysis
+workflow and does not expose a second product hierarchy.
 """
 
 from __future__ import annotations

@@ -10,7 +10,10 @@ import numpy as np
 import pandas as pd
 from matplotlib.lines import Line2D
 
+from faninsar.logging import reject, setup_logger
 from faninsar.plotting.utils import create_discrete_colormap
+
+logger = setup_logger(__name__)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -51,6 +54,7 @@ class Baselines:
             msg = "The length of dates and values should be the same."
             raise ValueError(msg)
 
+        self._pairs = None
         self._dates = dates
         self._values = np.asarray(values, dtype=np.float32)
 
@@ -80,6 +84,20 @@ class Baselines:
     def dates(self) -> pd.DatetimeIndex:
         """Return the dates of the SAR acquisitions."""
         return self._dates
+
+    def bind(self, pairs: Pairs) -> Baselines:
+        """Bind measured date values to a selected pair graph.
+
+        Missing acquisition values remain NaN. No reference or values are
+        inferred from the pair graph.
+        """
+        from faninsar.core.pair import Pairs
+
+        if not isinstance(pairs, Pairs):
+            reject("pairs must be a Pairs collection", TypeError, logger=logger)
+        selected = Baselines(pairs.dates, self.series.reindex(pairs.dates).to_numpy())
+        selected._pairs = Pairs(pairs.values, sort=False)
+        return selected
 
     @classmethod
     def from_pair_wise(cls, pairs: Pairs, values: np.ndarray) -> Baselines:
@@ -271,7 +289,7 @@ class Baselines:
 
     def plot(
         self,
-        pairs: Pairs,
+        pairs: Pairs | None = None,
         pairs_removed: Pairs | None = None,
         ax: Axes | None = None,
         cmap: str | None = None,
@@ -337,6 +355,30 @@ class Baselines:
         ... )
 
         """
+        from faninsar.core.pair import Pairs
+
+        pairs = self._pairs if pairs is None else pairs
+        if pairs is None:
+            reject(
+                "pairs are required unless baselines are bound",
+                ValueError,
+                logger=logger,
+            )
+        # Only draw edges with two measured endpoints. Missing data stays missing.
+        available = self.series[np.isfinite(self.values)]
+        measured_pairs = [
+            p
+            for p in pairs
+            if p.primary in available.index and p.secondary in available.index
+        ]
+        pairs = Pairs([p.values for p in measured_pairs], sort=False)
+        if pairs_removed is not None:
+            removed = [
+                p
+                for p in pairs_removed
+                if p.primary in available.index and p.secondary in available.index
+            ]
+            pairs_removed = Pairs([p.values for p in removed], sort=False)
         if ax is None:
             _, ax = plt.subplots(figsize=figsize)
 

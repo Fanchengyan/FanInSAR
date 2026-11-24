@@ -1,41 +1,34 @@
-Stack and Network
-=================
+Stack and interferogram analysis
+===============================
 
-FanInSAR has two workflow boundaries. A concrete Stack turns supported mission
-source products into a completed generation. A Network opens one immutable
-generation for interferogram and time-series analysis.
-
-Use a supported mission Stack directly:
+A mission Stack produces scenes and interferograms. Analyze a selected
+interferogram leaf after unwrapping:
 
 .. code-block:: python
 
    from faninsar.missions import NISARStack, S1Stack
+   from faninsar.timeseries import LinearModel
 
    s1_stack = S1Stack.from_safes(safe_paths, work_dir=work_dir)
    nisar_stack = NISARStack.from_rslc(rslc_paths, work_dir=work_dir)
-
-For a live Stack, use its Network directly after unwrapping:
-
-.. code-block:: python
-
    s1_stack.unwrap()
-   time_series = s1_stack.network.invert()
+   ifgs = s1_stack.interferograms.default
+   time_series = ifgs.invert_timeseries()
+   nsbas_result = ifgs.invert_timeseries(model=LinearModel)
 
-   # A model class selects NSBAS; omitting it selects SBAS.
-   from faninsar.timeseries import LinearModel
-
-   nsbas_result = s1_stack.network.invert(model=LinearModel)
-
-Open an already processed generation through Network only when it was
-persisted elsewhere:
+A standalone external product requires an explicit reader that returns an
+``InterferogramDataset``; external layouts are not auto-detected:
 
 .. code-block:: python
 
-   from faninsar import Network
+   from faninsar import InterferogramDataset
 
-   network = Network.open(generation_path)
-   interferograms = network.interferograms
-   time_series = network.invert()
+   ifgs = InterferogramDataset.open(path, reader=MyReader)
+   time_series = ifgs.invert_timeseries()
+
+The former ``Network.open`` and ``stack.network.invert`` entry points are
+retired. Open a Stack with its mission class to access its stored products, or
+use an explicit external reader. Select pairs on the leaf before analysis.
 
 ``faninsar.stack.Stack`` is the developer extension contract; it is not a root
 constructor. ``Interferogram`` is available from ``faninsar.network`` and
@@ -67,7 +60,7 @@ API
 .. autosummary::
    :toctree: generated/
 
-   faninsar.Network
+   faninsar.InterferogramDataset
    faninsar.missions.S1Stack
    faninsar.missions.NISARStack
    faninsar.network.Interferogram

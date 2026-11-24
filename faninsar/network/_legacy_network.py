@@ -121,7 +121,7 @@ class NetworkContract:
         return callback(index, *args, generation_id=generation_id, **kwargs)
 
 
-class Network(NetworkContract):
+class _Network(NetworkContract):
     """View of the acquisition Network of one Stack work directory.
 
     Parameters
@@ -700,9 +700,7 @@ class Network(NetworkContract):
 # through ``faninsar.network``.
 from faninsar.network.registry import ReaderRegistry  # noqa: E402
 
-Network.readers = ReaderRegistry()
+_Network.readers = ReaderRegistry()
 
 
-__all__ = [
-    "Network",
-]
+__all__ = []

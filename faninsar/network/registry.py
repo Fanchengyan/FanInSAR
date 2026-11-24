@@ -63,7 +63,7 @@ class ReaderRegistry:
     -----
     Entry-point metadata is inspected before any plugin is imported.  A
     duplicate name, including a collision with an in-process registration,
-    fails deterministically.  Passing a registry to :meth:`Network.open` is
+    fails deterministically.  Passing a registry to :meth:`InterferogramDataset.open` is
     intentionally isolated; it never merges this registry with a default one.
 
     """
@@ -79,7 +79,7 @@ class ReaderRegistry:
         Parameters
         ----------
         name : str
-            Stable selector used by :func:`Network.open`.
+            Stable selector used by :meth:`InterferogramDataset.open`.
         reader : type[NetworkReader]
             Class instantiated without arguments when selected.
 

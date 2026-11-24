@@ -12,14 +12,14 @@ from typing import TYPE_CHECKING, Protocol, runtime_checkable
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from .network import Network
+    from .readers._indexed import InterferogramDataset
 
 
 @runtime_checkable
 class NetworkReader(Protocol):
     """Read one Network from a path or reader-specific source."""
 
-    def read(self, path: str | Path) -> Network:
+    def read(self, path: str | Path) -> InterferogramDataset:
         """Read and return a Network view."""
 
 

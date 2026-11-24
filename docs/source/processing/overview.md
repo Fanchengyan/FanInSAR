@@ -26,7 +26,7 @@ report = stack.prepare_data()
 stack.coregister_scenes()
 stack.form_interferograms(multilook=(8, 2))  # range looks, azimuth looks
 stack.unwrap()
-result = stack.network.invert()
+result = stack.interferograms.default.invert_timeseries()
 ```
 
 Burst products stay unmerged on disk. A committed `merge_layout` lets collection
@@ -120,14 +120,17 @@ from faninsar.processing.unwrapping import SpatialIRLS
 stack.unwrap(SpatialIRLS())
 ```
 
-With no model, `Network.invert()` performs SBAS. Pass a model class to select
-NSBAS; the class is instantiated internally for the selected acquisitions:
+The selected interferogram leaf performs SBAS by default. Pass a model class
+for NSBAS:
 
 ```python
 from faninsar.timeseries import LinearModel
 
-result = stack.network.invert(model=LinearModel)
+result = stack.interferograms.default.invert_timeseries(model=LinearModel)
 ```
+
+Leaf inversion is lazy and does not publish a Stack product. For production
+persistence use `stack.invert_timeseries()` after unwrapping.
 
 Inversion writes the canonical STAC+Zarr product automatically, and
 `result.canonical_path` identifies its root. Export is an optional conversion:
@@ -140,5 +143,5 @@ radar_result.export("out/timeseries-netcdf", exporter="netcdf")
 
 There is no publish step in this workflow: every stage commits products
 (``ifg/``, ``unwrap/``, ``timeseries/``) directly into the work directory,
-and ``stack.network`` is a live view over them. ``Network.open(path)``
-reopens a completed work directory from its ``stack.json``.
+and the Stack exposes selected interferogram leaves for analysis. Reopen a
+completed work directory with its mission Stack class.
