@@ -92,7 +92,9 @@ def test_lazy_reader_accepts_large_existing_chunk(tmp_path: Path) -> None:
         spatial=SpatialMetadata(domain="radar", shape=(1100, 1100), grid_identity="g"),
     )
     path = write_timeseries_product(result, tmp_path / "timeseries")
-    group = zarr.open_group(str(path / "timeseries.zarr"), mode="r")
+    group = zarr.open_group(str(path / "timeseries.zarr"), mode="a")
+    del group["cumulative"]
+    group.create_array("cumulative", data=values, chunks=values.shape)
     assert group["cumulative"].chunks == values.shape
     assert (path / "timeseries.zarr/cumulative/c/0/0/0").stat().st_size > 16 * 1024**2
     np.testing.assert_array_equal(
@@ -106,7 +108,7 @@ def test_default_timeseries_rejects_swapped_chunk(tmp_path: Path) -> None:
     _write_geo_unwrapped(stack, {"20240101_20240113": np.ones((1, 1))})
     stack.invert_timeseries()
     view = stack.timeseries.default.cumulative_phase
-    chunk = stack.config.work_dir / "timeseries/timeseries.zarr/cumulative/c/0/0/0"
+    chunk = stack.config.work_dir / "timeseries/timeseries.zarr/cumulative/c/1/0/0"
     foreign = tmp_path / "foreign"
     chunk.rename(foreign)
     chunk.symlink_to(foreign)
@@ -126,7 +128,7 @@ def test_default_timeseries_rejects_metadata_changes(
     stack.invert_timeseries()
     product = stack.config.work_dir / "timeseries"
     chunk = product / "timeseries.zarr/cumulative/c/0/0/0"
-    chunk.unlink()
+    chunk.unlink(missing_ok=True)
     view = stack.timeseries.cumulative_phase
     metadata = product / (
         "item.json"

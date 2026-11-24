@@ -2017,7 +2017,7 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
         if family not in groups:
             default = getattr(self, f"_default_{family}")
             groups[family] = ProductGroup(
-                self.config.work_dir / "named_products" / family, family, default
+                self.config.work_dir / "named_products" / family, family, default, self
             )
         return groups[family]
 

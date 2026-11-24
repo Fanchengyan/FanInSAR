@@ -1,0 +1,464 @@
+"""Tests for the optional Panel explorer's view and controls."""
+
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+pytest.importorskip("panel")
+pytest.importorskip("bokeh")
+
+from faninsar.plotting.viewer.explorer import DatasetExplorer, _display_grid
+
+
+def frame(*, crs=None, transform=(1, 0, 10, 0, -1, 22)):
+    return SimpleNamespace(
+        values=np.arange(4.0).reshape(2, 2),
+        valid_mask=np.array([[True, False], [True, True]]),
+        extent=(10, 12, 20, 22),
+        crs=crs,
+        transform=transform,
+        variable="phase",
+        role="phase",
+        units="rad",
+        observation_axis="dates",
+        observation="first",
+        burst=None,
+        title="phase first",
+        vmin=0.0,
+        vmax=3.0,
+        reference_markers=None,
+        sampled=False,
+    )
+
+
+class Model:
+    def __init__(self, crs=None):
+        self.current = frame(crs=crs)
+        self.variables = ["phase"]
+        self.variable = "phase"
+        self.observation_labels = ["first", "second"]
+        self.observation_index = 0
+        self.burst_labels = []
+        self.burst = None
+        self.reference_policy = "common"
+        self.reference_enabled = True
+        self.scale_mode = "locked"
+        self.reads = 0
+
+    def set_observation_index(self, index):
+        self.observation_index = index
+        self.reads += 1
+        return self.current
+
+    def set_variable(self, value):
+        self.variable = value
+        return self.current
+
+    def set_burst(self, value):
+        self.burst = value
+        return self.current
+
+    def set_reference_policy(self, value):
+        self.reference_policy = value
+        return self.current
+
+    def set_scale_mode(self, value):
+        self.scale_mode = value
+        return self.current
+
+    def set_limits(self, lower, upper):
+        self.current.vmin, self.current.vmax = lower, upper
+        return self.current
+
+    def reset_limits(self):
+        return self.current
+
+
+def test_navigation_palette_and_offline_radar():
+    model = Model()
+    viewer = DatasetExplorer(model)
+    try:
+        assert viewer._tile is None
+        assert len(viewer.source.data["image"]) == 1
+        assert np.isnan(viewer.source.data["image"][0][1, 1])
+        viewer.timeline.value = 1
+        assert model.observation_index == 1
+        old_reads = model.reads
+        viewer.colormap.value = "matplotlib.gray"
+        viewer.reverse.value = True
+        assert model.reads == old_reads
+        assert viewer.mapper.low == 0.0 and viewer.mapper.high == 3.0
+        viewer.basemap.value = "OpenStreetMap"
+        assert viewer.basemap.value == "None"
+        assert viewer._tile is None
+        assert "georeferenced" in viewer.status.object
+    finally:
+        viewer.close()
+    assert not viewer._watchers
+
+
+def test_geographic_basemap_reprojects_cached_pixels():
+    model = Model("EPSG:4326")
+    viewer = DatasetExplorer(model)
+    try:
+        viewer.basemap.value = "OpenStreetMap"
+        assert viewer._tile.tile_source.url.startswith("https://")
+        assert "OpenStreetMap" in viewer._tile.tile_source.attribution
+        assert viewer.source.data["x"][0] == pytest.approx(1113194.9079, rel=1e-5)
+        assert model.reads == 0
+        viewer.basemap.value = "None"
+        assert viewer._tile is None
+        assert viewer.source.data["x"][0] == pytest.approx(10)
+        assert model.reads == 0
+    finally:
+        viewer.close()
+
+
+def test_rotated_radar_grid_uses_true_affine_bounds():
+    image, bounds = _display_grid(
+        frame(transform=(1, 0.1, 10, 0, -1, 22)), web_mercator=False
+    )
+    assert bounds == pytest.approx((10, 12.2, 20, 22))
+    assert np.isfinite(image).any()
+
+
+def test_mask_false_is_distinct_from_missing():
+    model = Model()
+    model.current.role = "mask"
+    model.current.values = np.array([[False, True], [False, True]])
+    viewer = DatasetExplorer(model)
+    try:
+        image = viewer.source.data["image"][0]
+        assert image[0, 0] == 0
+        assert image[0, 1] == 255
+        assert np.isnan(image[1, 1])
+        assert len(viewer.mapper.palette) == 256
+        assert viewer.mapper.low == -0.5 and viewer.mapper.high == 255.5
+    finally:
+        viewer.close()
+
+
+def test_reference_error_clears_stale_frame_and_allows_recovery():
+    model = Model()
+
+    def set_policy(value):
+        model.reference_policy = value
+        if value == "common":
+            raise ValueError("No common reference points")
+        return model.current
+
+    model.set_reference_policy = set_policy
+    model.reference_policy = "per_image"
+    viewer = DatasetExplorer(model)
+    try:
+        viewer.reference.value = "common"
+        assert not viewer.source.data["image"]
+        assert "No common reference" in viewer.status.object
+        viewer.reference.value = "per_image"
+        assert len(viewer.source.data["image"]) == 1
+    finally:
+        viewer.close()
+
+
+def test_cross_backend_literal_label_colors_and_overflow():
+    from matplotlib.colors import to_hex
+    from faninsar.plotting.viewer.matplotlib import DatasetPlot
+
+    model = Model()
+    model.current.role = "labels"
+    model.current.values = np.array(
+        [[-999, 257, 2**55 + 3], [257, 300, 301]], dtype=np.int64
+    )
+    model.current.valid_mask = np.ones((2, 3), dtype=bool)
+    model.current.clipped_high = True
+    mpl_view = DatasetPlot(model, interactive=False)
+    viewer = DatasetExplorer(model)
+    try:
+        mapped = np.asarray(mpl_view.image.get_array())
+        for row in range(2):
+            for col in range(3):
+                slot = int(mapped[row, col])
+                assert (
+                    to_hex(
+                        mpl_view.image.cmap(mpl_view.image.norm(slot)), keep_alpha=True
+                    )
+                    == viewer.mapper.palette[slot]
+                )
+        assert "above maximum" in viewer.status.object
+        assert "above maximum" in mpl_view._overflow.get_text()
+        assert viewer.figure.right[0].major_label_overrides[3] == str(2**55 + 3)
+        assert str(2**55 + 3) in [
+            tick.get_text() for tick in mpl_view.hist_colorbar.cbar.ax.get_yticklabels()
+        ]
+        model.current.values = np.arange(400).reshape(20, 20)
+        model.current.valid_mask = np.ones((20, 20), dtype=bool)
+        mpl_view._draw_frame(model.current)
+        viewer._refresh()
+        assert len(viewer.source.data["image"]) == 1
+        assert mpl_view.image.get_array().shape == (20, 20)
+    finally:
+        mpl_view.close()
+        viewer.close()
+
+
+def test_public_timeseries_coordinates_match_centers_for_both_directions():
+    from faninsar.timeseries.dataset import TimeSeriesDataset
+
+    for x in ([10.0, 20.0], [20.0, 10.0]):
+        for y in ([20.0, 30.0], [30.0, 20.0]):
+            ds = TimeSeriesDataset(
+                {
+                    "cumulative_phase": (
+                        ("dates", "y", "x"),
+                        np.arange(4.0).reshape(1, 2, 2),
+                        {"units": "rad"},
+                    )
+                },
+                coords={"dates": ["2020-01-01"], "x": x, "y": y},
+            )
+            plot = ds.plot(interactive=False)
+            explorer = ds.explore()
+            try:
+                # Pixel centers must transform to the actual x/y coordinates.
+                actual = plot.image.get_transform().transform((0.5, 0.5))
+                expected = plot.ax.transData.transform((x[0], y[0]))
+                np.testing.assert_allclose(actual, expected)
+                image = explorer.source.data["image"][0]
+                ex, ey = explorer.source.data["x"][0], explorer.source.data["y"][0]
+                dx = explorer.source.data["dw"][0] / image.shape[1]
+                dy = explorer.source.data["dh"][0] / image.shape[0]
+                col = int(round((x[0] - ex) / dx - 0.5))
+                row = int(round((y[0] - ey) / dy - 0.5))
+                assert image[row, col] == 0
+            finally:
+                plot.close()
+                explorer.close()
+
+
+def test_public_rotated_radar_uses_affine_for_both_backends():
+    from affine import Affine
+    from faninsar.timeseries.dataset import TimeSeriesDataset
+
+    n = 8
+    raw = np.arange(n * n, dtype=float).reshape(1, n, n)
+    ds = TimeSeriesDataset(
+        {"cumulative_phase": (("dates", "y", "x"), raw, {"units": "rad"})},
+        coords={"dates": ["2020-01-01"], "x": np.arange(n), "y": np.arange(n)},
+        attrs={"transform": (2.0, 0.4, 10.0, 0.2, -3.0, 30.0)},
+    )
+    plot = ds.plot(interactive=False)
+    explorer = ds.explore()
+    try:
+        frame = plot.model.current
+        transform = Affine(*frame.transform)
+        point = transform * (2.5, 3.5)
+        np.testing.assert_allclose(
+            plot.image.get_transform().transform((2.5, 3.5)),
+            plot.ax.transData.transform(point),
+        )
+        image = explorer.source.data["image"][0]
+        left, bottom = explorer.source.data["x"][0], explorer.source.data["y"][0]
+        dx = explorer.source.data["dw"][0] / image.shape[1]
+        dy = explorer.source.data["dh"][0] / image.shape[0]
+        for row, col in np.argwhere(np.isfinite(image)):
+            x, y = left + (col + 0.5) * dx, bottom + (row + 0.5) * dy
+            src_col, src_row = (~transform) * (x, y)
+            assert (
+                image[row, col]
+                == frame.values[int(np.floor(src_row)), int(np.floor(src_col))]
+            )
+    finally:
+        plot.close()
+        explorer.close()
+
+
+def test_palette_selection_and_reverse_are_remembered_per_variable():
+    from faninsar.plotting.viewer.matplotlib import DatasetPlot
+
+    model = Model()
+    model.variables = ["phase", "other"]
+
+    def choose(name):
+        model.variable = name
+        model.current.variable = name
+        return model.current
+
+    model.set_variable = choose
+    mpl_view = DatasetPlot(model, interactive=False)
+    viewer = DatasetExplorer(model)
+    try:
+        mpl_view.set_palette("SCM", "bam", reverse=True)
+        viewer.colormap.value = "SCM.bam"
+        viewer.reverse.value = True
+        viewer._change(model.set_variable, "other")
+        mpl_view._apply("set_variable", "other")
+        mpl_view.set_palette("matplotlib", "gray")
+        viewer.colormap.value = "matplotlib.gray"
+        viewer._change(model.set_variable, "phase")
+        mpl_view._apply("set_variable", "phase")
+        assert viewer.colormap.value == "SCM.bam" and viewer.reverse.value
+        assert mpl_view._palette_choices["phase"][1:] == ("SCM", "bam", True)
+        assert mpl_view.image.get_cmap().name.startswith("bam")
+    finally:
+        mpl_view.close()
+        viewer.close()
+
+
+def test_public_resolution_option_and_controls():
+    from faninsar.timeseries.dataset import TimeSeriesDataset
+
+    data = np.zeros((1, 1025, 1025), dtype=np.float32)
+    ds = TimeSeriesDataset(
+        {"cumulative_phase": (("dates", "y", "x"), data, {"units": "rad"})},
+        coords={"dates": ["2020-01-01"], "x": np.arange(1025), "y": np.arange(1025)},
+    )
+    plot = ds.plot(interactive=False)
+    explorer = ds.explore(full_resolution=True)
+    try:
+        assert plot.model.current.sampled
+        assert "sampled preview" in plot._overflow.get_text()
+        assert not explorer.model.current.sampled
+        assert "Full resolution" in explorer.status.object
+        explorer.resolution.value = False
+        assert explorer.model.current.sampled
+        assert "Sampled preview" in explorer.status.object
+        plot._apply("set_full_resolution", True)
+        assert not plot.model.current.sampled
+        assert "full resolution" in plot._overflow.get_text()
+    finally:
+        plot.close()
+        explorer.close()
+
+
+def test_large_integer_categories_have_exact_counts_and_literal_tick_labels():
+    model = Model()
+    model.current.role = "labels"
+    ids = np.array([2**55 + 3, 2**55 + 4, 2**55 + 5, 2**55 + 6], dtype=np.int64)
+    model.current.values = ids.reshape(2, 2)
+    model.current.valid_mask = np.ones((2, 2), dtype=bool)
+    viewer = DatasetExplorer(model)
+    try:
+        assert len(viewer.source.data["image"]) == 1
+        np.testing.assert_array_equal(viewer.hist_source.data["top"], [1, 1, 1, 1])
+        assert set(viewer.histogram.xaxis.major_label_overrides.values()) == {
+            str(i) for i in ids
+        }
+    finally:
+        viewer.close()
+
+
+def test_histogram_failure_does_not_clear_scientific_image(monkeypatch):
+    import faninsar.plotting.viewer.explorer as module
+
+    model = Model()
+    model.current.values = np.array(
+        [[1e300, np.nextafter(1e300, np.inf)], [1e300, 1e300]]
+    )
+    model.current.valid_mask = np.ones((2, 2), dtype=bool)
+    viewer = DatasetExplorer(model)
+    try:
+        assert len(viewer.source.data["image"]) == 1
+        assert sum(viewer.hist_source.data["top"]) == 4
+
+        def fail(*args, **kwargs):
+            raise ValueError("synthetic histogram error")
+
+        monkeypatch.setattr(module, "_histogram_data", fail)
+        viewer._refresh()
+        assert len(viewer.source.data["image"]) == 1
+        assert "Histogram unavailable" in viewer.status.object
+    finally:
+        viewer.close()
+
+
+def test_colorbar_endpoint_overflow_indicators_change_without_renderer_growth():
+    from faninsar.plotting.viewer.matplotlib import DatasetPlot
+
+    model = Model()
+    model.current.clipped_low = False
+    model.current.clipped_high = False
+    mpl_view = DatasetPlot(model, interactive=False)
+    viewer = DatasetExplorer(model)
+    try:
+        renderers = len(viewer.figure.renderers)
+        mpl_axes = len(mpl_view.figure.axes)
+        callbacks = len(mpl_view.image.callbacks.callbacks.get("changed", {}))
+        bars = len(mpl_view.hist_colorbar.ax_hist.patches)
+        for low, high in [
+            (True, False),
+            (False, True),
+            (True, True),
+            (False, False),
+        ] * 25:
+            model.current.clipped_low, model.current.clipped_high = low, high
+            mpl_view._draw_frame(model.current)
+            viewer._refresh()
+            labels = " ".join(
+                t.get_text() for t in mpl_view.hist_colorbar.cbar.ax.get_yticklabels()
+            )
+            bokeh_labels = " ".join(
+                viewer.figure.right[0].major_label_overrides.values()
+            )
+            assert ("▼" in labels) == low
+            assert ("▲" in labels) == high
+            assert ("▼" in bokeh_labels) == low
+            assert ("▲" in bokeh_labels) == high
+            assert len(viewer.figure.renderers) == renderers
+            assert len(mpl_view.figure.axes) == mpl_axes
+            assert (
+                len(mpl_view.image.callbacks.callbacks.get("changed", {})) == callbacks
+            )
+            assert len(mpl_view.hist_colorbar.ax_hist.patches) == bars
+    finally:
+        mpl_view.close()
+        viewer.close()
+
+
+def test_public_multilook_titles_distinguish_real_grids(tmp_path):
+    """Both viewers identify selected committed looks and the source grid."""
+    from faninsar.io.storage.ifg_store import write_ifg_artifact
+    from tests.stack.test_indexed_stack import _stack_with_ifg
+
+    stack = _stack_with_ifg(tmp_path)
+    reference = stack.reference_scene
+    secondary = stack._scene_provider()._raw_stores()["20240113"]
+    write_ifg_artifact(
+        stack.config.work_dir / "ifg" / "ml_2x2" / "20240101_20240113",
+        pair=("20240101", "20240113"),
+        looks=(2, 2),
+        grid_identity=reference.grid_identity,
+        filter_name="none",
+        filter_parameters={},
+        source_manifest_digests={
+            "primary": reference.write_id,
+            "secondary": secondary.write_id,
+        },
+        complex_ifg=np.full((6, 8), 2, dtype=np.complex64),
+        valid_mask=np.ones((6, 8), dtype=bool),
+    )
+    inventory = stack.interferograms
+    for method in ("plot", "explore"):
+        with pytest.raises(ValueError, match="select one looks grid"):
+            getattr(inventory, method)(ref_points=None)
+    titles = []
+    for looks, shape in (((1, 1), (12, 16)), ((2, 2), (6, 8))):
+        leaf = inventory.sel(looks=looks)
+        plot = leaf.plot(ref_points=None, interactive=False)
+        explorer = leaf.explore(ref_points=None)
+        try:
+            assert plot.model.current.values.shape == shape
+            np.testing.assert_array_equal(
+                plot.model.current.values, explorer.model.current.values
+            )
+            title = plot.model.current.title
+            assert f"looks={looks}" in title
+            assert f"grid={reference.grid_identity[:12]}" in title
+            assert "wrapped_phase" in title and "20240101_20240113" in title
+            assert plot.ax.get_title() == title
+            assert explorer.figure.title.text == title
+            titles.append(title)
+        finally:
+            plot.close()
+            explorer.close()
+    assert titles[0] != titles[1]

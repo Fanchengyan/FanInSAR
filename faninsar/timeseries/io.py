@@ -346,7 +346,13 @@ def write_timeseries_product(
     def write(staging: Path) -> dict[str, dict[str, Any]]:
         group = zarr.open_group(str(staging / _ZARR_NAME), mode="w")
         for name, array in arrays.items():
-            group.create_array(name, data=array, chunks=array.shape)
+            if array.ndim == 3:
+                chunks = (1, *(min(512, max(1, size)) for size in array.shape[1:]))
+            elif array.ndim == 2 and name != "valid_pixel_mask":
+                chunks = (1, min(512 * 512, max(1, array.shape[1])))
+            else:
+                chunks = tuple(max(1, min(512, size)) for size in array.shape)
+            group.create_array(name, data=array, chunks=chunks)
         group.attrs.update(attrs)
         return {"timeseries": {"href": _ZARR_NAME, "type": "application/vnd+zarr"}}
 

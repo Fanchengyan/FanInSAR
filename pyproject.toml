@@ -86,6 +86,9 @@ faninsar-merge-bursts = "faninsar.cli.mosaicking:main"
 
 [project.optional-dependencies]
 
+explore = ["panel>=1.6,<2", "bokeh>=3.6,<4"]
+notebook = ["ipympl>=0.9"]
+
 opencv = ["opencv-python>=4.8"]
 code_style = ["pre-commit", "ruff"]
 pc = [

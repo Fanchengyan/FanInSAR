@@ -14,9 +14,12 @@ Choose a product and select data
 .. code-block:: python
 
    scenes = stack.scenes  # when only the default scene product exists
+   ifgs = stack.interferograms  # when only the default exists
+   result = stack.timeseries  # after a time series has been published
+
+   # When a family has named products, choose a leaf explicitly:
    ifgs = stack.interferograms.default
-   result = stack.timeseries.default  # after a time series has been published
-   alternative = stack.interferograms["corrected"]  # an existing named product
+   alternative = stack.interferograms["corrected"]
 
    scene = scenes.sel(dates="2024-01-13")
    scene_list = scenes.sel(dates=["2024-01-13"])
@@ -170,3 +173,72 @@ Migration from earlier Stack workflows
 
 For physical burst IDs and footprint discovery see :doc:`scene_bursts`;
 for export see :doc:`cog_export`.
+
+Interactive inspection
+----------------------
+
+Select a leaf, burst and independent look grid before opening a viewer. The
+Matplotlib view offers basic navigation and can save its current figure:
+
+.. code-block:: python
+
+   leaf = stack.interferograms.default.sel(looks=(5, 1))
+   view = leaf.plot()
+   view.figure.savefig("interferogram.png")
+   view.close()
+
+``figure.savefig`` writes the displayed frame as an image; it does not write
+or modify the scientific raster. The Dataset viewer returns a handle with
+``figure`` and ``ax``. The existing product-layer ``layer.plot()`` continues
+to return ``(figure, axes, artist)``; the new Dataset handle does not replace
+that layer API. To change persistent Stack reference defaults use
+``stack.set_ref_points(points, policy="common")`` or ``policy="per_image"``;
+viewer policy controls are temporary overrides.
+
+Install ``FanInSAR[explore]`` for the richer, Python-backed Panel explorer.
+In a supported live notebook, display the returned object. In a terminal,
+``show()`` starts a local server and opens a browser; close the handle when
+finished:
+
+.. code-block:: python
+
+   explorer = leaf.explore(basemap=None)
+   explorer.show()
+   explorer.close()
+
+The explorer is offline by default. Selecting the built-in OpenStreetMap
+basemap explicitly sends tile requests that disclose the view extent and IP
+address to its provider. A basemap requires a real georeferenced grid; radar
+coordinates remain on a native canvas. Complex rasters require an explicit
+``component="amplitude"`` or ``component="phase"`` projection. Preview
+reads depend on the underlying reader: a reader that eagerly opens its data
+cannot provide bounded end-to-end disk I/O. Reference and scale settings in a
+viewer are local to that viewer. The ``FanInSAR[notebook]`` extra installs
+ipympl for qualified notebook Matplotlib interactions.
+
+Run ``%matplotlib widget`` before plotting to activate the native ipympl
+canvas; the viewer uses it when already active. With the inline backend and
+ipywidgets available, the viewer supplies controls and a PNG preview; a
+headless environment without widgets produces a static figure. After selecting
+all nonspatial dimensions, native xarray plotting remains available and
+returns a Matplotlib artist, for example
+``leaf["wrapped_phase"].isel(pairs=0).plot(ax=ax)`` when no burst dimension
+remains.
+
+The default preview bounds the displayed pixel count and reports whether it is
+sampled. Sampling can still read every intersecting source block when no
+overview is available. Use ``leaf.plot(full_resolution=True)`` or
+``leaf.explore(full_resolution=True)`` (or the viewer control) to request all
+pixels; this can require substantially more I/O and memory. Changing colors
+uses the displayed frame and does not reread the source. Wrapped phase and
+coherence have fixed role-aware limits; other automatic comparison limits
+remain locked per variable unless the user chooses per-frame scaling.
+Discrete integer labels retain stable colors by literal ID modulo 256: colors
+are reused when IDs share a slot, and the colorbar shows visible IDs where
+space permits. False and True use distinct slots, and missing support remains
+masked. Colorbar clipping messages indicate values outside the displayed range.
+
+New time-series stores use one observation per physical chunk. Opening them
+checks metadata for each physical chunk, so the number of chunks affects open
+time. Older stores with whole-series chunks may still have to decode a whole
+chunk to show one observation; creating a preview does not rewrite that store.
