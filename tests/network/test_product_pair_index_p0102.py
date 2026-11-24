@@ -107,3 +107,39 @@ def test_look_index_and_codec(tmp_path: Path) -> None:
             decoded = decode_product_indexes(stored.load())
         assert decoded.xindexes["looks"].values == index.values
         assert decoded.coords["looks"].ndim == int(not scalar)
+
+
+def test_look_inventory_preserves_grid_scope_and_availability() -> None:
+    """Different grids expose availability without constructing a dense raster."""
+    from faninsar.network.readers._indexed import build_look_inventory
+
+    first = InterferogramDataset.from_dataset(
+        xr.Dataset({"v": ("pairs", [1, 2])}, coords={"pairs": [A, B]})
+    )
+    second = InterferogramDataset.from_dataset(
+        xr.Dataset({"v": ("pairs", [20, 30])}, coords={"pairs": [B, C]})
+    )
+    inventory = build_look_inventory({(5, 1): first, (10, 2): second})
+    assert inventory.available("v").values.tolist() == [
+        [True, True, False],
+        [False, True, True],
+    ]
+    ordered = inventory.sel(looks=[(10, 2), (5, 1)])
+    assert ordered.coords["looks"].values.tolist() == [(10, 2), (5, 1)]
+    assert inventory.sel(looks=[]).sizes["looks"] == 0
+    singleton = inventory.isel(looks=[1])
+    assert singleton.sizes["looks"] == 1
+    scalar = singleton.sel(looks=(10, 2))
+    assert "looks" not in scalar.dims
+    assert scalar.sel(looks=(10, 2)).v.values.tolist() == [20, 30]
+    with pytest.raises(ValueError, match=".+"):
+        scalar.isel(looks=0)
+    with pytest.raises(KeyError):
+        singleton.sel(looks=(5, 1))
+    with pytest.raises(ValueError, match="unique"):
+        inventory.sel(looks=[(5, 1), (5, 1)])
+    narrowed = inventory.sel(pairs=[C, A]).sel(looks=(10, 2))
+    assert narrowed.pairs.names.tolist() == [C]
+    assert narrowed.v.values.tolist() == [30]
+    with pytest.raises(KeyError):
+        inventory.sel(looks=(99, 99))

@@ -34,6 +34,7 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
+from faninsar.core.sar_tools import coerce_looks
 from faninsar.logging import setup_logger
 from faninsar.network.products import AssetKind
 from faninsar.network.readers._product_indexes import (
@@ -53,7 +54,7 @@ from faninsar.processing.errors import reject_invalid_state
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
 
-    from faninsar.core import Look
+    from faninsar.core import Look, Looks
     from faninsar.core.acquisition import Acquisitions
     from faninsar.data._adapters.xarray import FanInSARDatasetAccessor
     from faninsar.io.cog import CogExportReport
@@ -4548,7 +4549,11 @@ class SceneDataset(_ProductDataset):
 class InterferogramDataset(_ProductDataset):
     """Lazy native xarray Dataset over committed interferograms."""
 
-    __slots__ = ("_faninsar_looks_provider", "_faninsar_looks_variables")
+    __slots__ = (
+        "_faninsar_look_leaves",
+        "_faninsar_looks_provider",
+        "_faninsar_looks_variables",
+    )
 
     def available(self, variable: str) -> xr.DataArray:
         """Return observation availability of a scientific variable.
@@ -4569,6 +4574,13 @@ class InterferogramDataset(_ProductDataset):
             If the variable is not recognized.
 
         """
+        leaves = getattr(self, "_faninsar_look_leaves", None)
+        if leaves is not None:
+            name = f"available_{variable}"
+            if name not in self.data_vars:
+                logger.error("unknown availability variable: %r", variable)
+                raise KeyError(variable)
+            return self[name]
         return self._available(variable)
 
     def _bind_looks_provider(self, provider: StackInterferogramCollection) -> None:
@@ -4595,14 +4607,95 @@ class InterferogramDataset(_ProductDataset):
         return self.xindexes["pairs"]
 
     @property
-    def looks(self) -> Look:
-        """Return the range-first looks of this view."""
+    def looks(self) -> Look | Looks:
+        """Return the scalar look or the ordered inventory identities."""
+        from faninsar.core.sar_tools import Looks
+
+        index = self.xindexes.get("looks")
+        if isinstance(index, BoundLooks):
+            return index.values[0] if index.scalar else Looks(index.values)
         return self._looks_provider().looks
 
     @property
     def available_looks(self) -> list[Look]:
-        """Return all committed range-first look views of the Stack."""
+        """Return range-first looks available to this view."""
+        index = self.xindexes.get("looks")
+        if isinstance(index, BoundLooks):
+            return list(index.values)
         return self._looks_provider().available_looks
+
+    def _select_inventory(
+        self, operation: str, indexers: Mapping[Any, Any] | None, **options: Any
+    ) -> InterferogramDataset:
+        """Select inventory metadata and bind scalar looks to their leaf."""
+        leaves = self._faninsar_look_leaves
+        combined = dict(indexers or {})
+        combined.update(
+            {
+                key: options.pop(key)
+                for key in list(options)
+                if key not in {"drop", "method", "tolerance", "missing_dims"}
+            }
+        )
+        raw = _plain_dataset(self)
+        if operation == "isel":
+            combined = canonical_pair_positions(self, combined)
+        selected = getattr(raw, operation)(combined, **options)
+        look_coord = selected.coords.get("looks")
+        if look_coord is None:
+            message = "look selection cannot discard its identity"
+            logger.error(message)
+            raise ValueError(message)
+        if look_coord.ndim == 0:
+            look = coerce_looks(look_coord.item())
+            leaf = leaves[look]
+            pair_coord = selected.coords.get("pairs")
+            if pair_coord is not None:
+                labels = np.atleast_1d(pair_coord.values).tolist()
+                present = set(leaf.pairs.names.tolist())
+                labels = [label for label in labels if label in present]
+                if pair_coord.ndim == 0:
+                    if not labels:
+                        raise KeyError(pair_coord.item())
+                    leaf = leaf.sel(pairs=labels[0])
+                elif labels != leaf.pairs.names.tolist():
+                    leaf = leaf.sel(pairs=labels)
+            from faninsar.network.readers._product_indexes import bind_look_index
+
+            source = getattr(leaf, "_faninsar_source", None)
+            supports = getattr(leaf, "_faninsar_supports", {})
+            return InterferogramDataset.from_dataset(
+                bind_look_index(leaf, [look], scalar=True),
+                source=source,
+                supports=supports,
+            )
+        result = InterferogramDataset.from_dataset(selected)
+        requested = [coerce_looks(value) for value in look_coord.values.tolist()]
+        result._faninsar_look_leaves = {look: leaves[look] for look in requested}
+        return result
+
+    def isel(
+        self,
+        indexers: Mapping[Any, Any] | None = None,
+        drop: bool = False,
+        missing_dims: str = "raise",
+        **indexers_kwargs: Any,
+    ) -> Self:
+        """Select inventory positions or raster positions on a single grid."""
+        if getattr(self, "_faninsar_look_leaves", None) is not None:
+            return cast(
+                "Self",
+                self._select_inventory(
+                    "isel",
+                    indexers,
+                    drop=drop,
+                    missing_dims=missing_dims,
+                    **indexers_kwargs,
+                ),
+            )
+        return super().isel(
+            indexers, drop=drop, missing_dims=missing_dims, **indexers_kwargs
+        )
 
     def sel(
         self,
@@ -4620,6 +4713,13 @@ class InterferogramDataset(_ProductDataset):
         from xarray.core.utils import either_dict_or_kwargs
 
         combined = either_dict_or_kwargs(indexers, indexers_kwargs, "sel")
+        if getattr(self, "_faninsar_look_leaves", None) is not None:
+            return cast(
+                "Self",
+                self._select_inventory(
+                    "sel", combined, method=method, tolerance=tolerance, drop=drop
+                ),
+            )
         if "looks" not in combined:
             return super().sel(
                 indexers,
@@ -4673,3 +4773,77 @@ class InterferogramDataset(_ProductDataset):
         coherence: InSARDataArray
         connected_components: InSARDataArray
         valid_mask: InSARDataArray
+
+
+def build_look_inventory(
+    leaves: Mapping[Any, InterferogramDataset],
+) -> InterferogramDataset:
+    """Build a metadata inventory of independently gridded interferograms.
+
+    Parameters
+    ----------
+    leaves : mapping
+        Range-first Look or tuple keys and typed interferogram leaves.
+
+    Returns
+    -------
+    InterferogramDataset
+        Indexed metadata with per-grid variable availability. Select a scalar
+        look to access its independent raster grid.
+
+    """
+    from faninsar.network.readers._product_indexes import bind_look_index
+
+    normalized = {}
+    for key, leaf in leaves.items():
+        look = coerce_looks(key)
+        if look in normalized:
+            message = f"duplicate look identity: {look}"
+            logger.error(message)
+            raise ValueError(message)
+        normalized[look] = leaf
+    pairs = sorted(
+        {str(name) for leaf in normalized.values() for name in leaf.pairs.names}
+    )
+    names = sorted(
+        {str(name) for leaf in normalized.values() for name in leaf.data_vars}
+    )
+    positions = {name: index for index, name in enumerate(pairs)}
+    variables = {}
+    for name in names:
+        values = np.zeros((len(normalized), len(pairs)), dtype=bool)
+        for row, leaf in enumerate(normalized.values()):
+            if name not in leaf.data_vars:
+                continue
+            source = getattr(leaf, "_faninsar_source", None) or _source_view(leaf)
+            if source is None:
+                flags = np.ones(len(leaf.pairs), dtype=bool)
+            else:
+                try:
+                    available = leaf.available(name)
+                    for dim in tuple(available.dims):
+                        if dim != "pairs":
+                            available = available.any(dim)
+                    flags = np.atleast_1d(available.values).astype(bool)
+                except (KeyError, ValueError):
+                    flags = np.ones(len(leaf.pairs), dtype=bool)
+            for label, flag in zip(leaf.pairs.names, flags, strict=True):
+                values[row, positions[str(label)]] |= bool(flag)
+        variables[f"available_{name}"] = (("looks", "pairs"), values)
+    dataset = xr.Dataset(variables, coords={"pairs": pairs})
+    dataset = bind_look_index(dataset, list(normalized))
+    result = InterferogramDataset.from_dataset(dataset)
+    result._faninsar_look_leaves = normalized
+    return result
+
+
+def build_stack_look_inventory(
+    stack: Stack, provider: StackInterferogramCollection
+) -> InterferogramDataset:
+    """Discover committed independent grids and construct their inventory."""
+    leaves = {}
+    for look in provider.available_looks:
+        selected = provider.sel(looks=look)
+        collection = build_interferogram_collection(stack, selected)
+        leaves[look] = cast("InterferogramDataset", collection.as_dataset())
+    return build_look_inventory(leaves)

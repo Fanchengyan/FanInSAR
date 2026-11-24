@@ -1311,3 +1311,58 @@ class PairsFactory:
                         pairs.append(pair)
 
         return Pairs(pairs)
+
+
+def normalize_pair_selection(
+    value: Pair | Pairs | str | Iterable[Pair | str], *, unique: bool = False
+) -> tuple[Pairs, bool]:
+    """Normalize pair identities while retaining scalar selection shape.
+
+    Parameters
+    ----------
+    value : Pair, Pairs, str, or iterable of Pair or str
+        Typed or canonical literal pair labels.
+    unique : bool, optional
+        Reject repeated identities for a scientific graph.
+
+    Returns
+    -------
+    tuple of Pairs and bool
+        The ordered pair collection and whether input was scalar.
+
+    Raises
+    ------
+    TypeError
+        If a label has an unsupported type.
+    ValueError
+        If a literal is reversed or a unique graph contains repeated edges.
+
+    """
+    scalar = isinstance(value, Pair | str)
+    requested = (
+        value.names.tolist()
+        if isinstance(value, Pairs)
+        else [value]
+        if scalar
+        else list(value)
+    )
+    names = []
+    for item in requested:
+        if isinstance(item, Pair):
+            name = item.name
+        elif isinstance(item, str):
+            name = Pair.from_name(item).name
+            if name != item:
+                message = f"pair label must be canonical: {item!r}"
+                logger.error(message)
+                raise ValueError(message)
+        else:
+            message = f"invalid pair label: {item!r}"
+            logger.error(message)
+            raise TypeError(message)
+        names.append(name)
+    if unique and len(set(names)) != len(names):
+        message = "pair graph requires unique pair edges"
+        logger.error(message)
+        raise ValueError(message)
+    return Pairs.from_names(names), scalar

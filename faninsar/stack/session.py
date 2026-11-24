@@ -39,7 +39,7 @@ from typing import (
 import numpy as np
 import xarray as xr
 
-from faninsar.core.sar_tools import Look, coerce_looks
+from faninsar.core.sar_tools import Look, coerce_looks, normalize_look_selection
 from faninsar.io.storage.ifg_store import (
     BURST_REPRESENTATION,
     MERGED_REPRESENTATION,
@@ -8162,21 +8162,7 @@ def _normalize_multilook(
     multilook: Look | tuple[int, int] | Iterable[Look | tuple[int, int]],
 ) -> list[Look]:
     """Accept one range-first look pair or an iterable of look pairs."""
-    if isinstance(multilook, Look):
-        return [multilook]
-    if (
-        isinstance(multilook, tuple)
-        and len(multilook) == 2
-        and all(
-            isinstance(item, int) and not isinstance(item, bool) for item in multilook
-        )
-    ):
-        return [coerce_looks(multilook)]
-    result = [coerce_looks(item) for item in multilook]  # type: ignore[arg-type]
-    if len(set(result)) != len(result):
-        logger.error("multilook request contains duplicate look identities")
-        raise ValueError("multilook request requires unique look identities")
-    return result
+    return list(normalize_look_selection(multilook)[0])
 
 
 def _scale_geo_artifact_transform(

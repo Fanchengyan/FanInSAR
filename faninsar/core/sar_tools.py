@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from faninsar.core.sar_property import Frequency, Wavelength
+from faninsar.logging import setup_logger
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -142,6 +143,41 @@ def coerce_looks(value: Look | Sequence[int]) -> Look:
             message = f"multilook {name} factor must be an integer; got {factor!r}"
             raise TypeError(message) from error
     return Look(factors[0], factors[1])
+
+
+def normalize_look_selection(value: object) -> tuple[Looks, bool]:
+    """Normalize look inputs and retain scalar versus vector selection shape.
+
+    Parameters
+    ----------
+    value : Look, tuple, list, or Looks
+        A single range-first look or an ordered collection of looks.
+
+    Returns
+    -------
+    tuple of Looks and bool
+        Normalized identities and whether the input was scalar.
+
+    Raises
+    ------
+    ValueError
+        If a collection repeats a look identity.
+
+    """
+    scalar = isinstance(value, Look) or (
+        isinstance(value, tuple | list)
+        and len(value) == 2
+        and all(
+            isinstance(item, int | np.integer) and not isinstance(item, bool)
+            for item in value
+        )
+    )
+    result = Looks([coerce_looks(value)] if scalar else value)
+    if len(set(result)) != len(result):
+        message = "look collection requires unique look identities"
+        setup_logger(__name__).error(message)
+        raise ValueError(message)
+    return result, scalar
 
 
 def multi_look(

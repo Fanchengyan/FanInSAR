@@ -10,8 +10,8 @@ import xarray as xr
 from xarray.core.indexes import PandasIndex
 from xarray.core.indexing import IndexSelResult
 
-from faninsar.core.pair import Pair, Pairs
-from faninsar.core.sar_tools import Look, coerce_looks
+from faninsar.core.pair import Pairs, normalize_pair_selection
+from faninsar.core.sar_tools import Look, coerce_looks, normalize_look_selection
 from faninsar.logging import setup_logger
 
 logger = setup_logger(__name__)
@@ -90,28 +90,8 @@ class BoundPairs(Pairs, xr.Index):
             logger.error(message)
             raise ValueError(message)
         selector = labels["pairs"]
-        scalar = isinstance(selector, str | Pair)
-        if isinstance(selector, Pairs):
-            requested = selector.names.tolist()
-        elif scalar:
-            requested = [selector]
-        else:
-            requested = list(selector)
-        names = []
-        for label in requested:
-            if isinstance(label, Pair):
-                name = label.name
-            elif isinstance(label, str):
-                name = Pair.from_name(label).name
-                if name != label:
-                    message = f"pair label must be canonical: {label!r}"
-                    logger.error(message)
-                    raise ValueError(message)
-            else:
-                message = f"invalid pair label: {label!r}"
-                logger.error(message)
-                raise TypeError(message)
-            names.append(name)
+        requested, scalar = normalize_pair_selection(selector)
+        names = requested.names.tolist()
         if self._scalar:
             if scalar and names == [self.names[0]]:
                 return IndexSelResult({})
@@ -214,14 +194,7 @@ class BoundLooks(xr.Index):
             logger.error(message)
             raise ValueError(message)
         value = labels["looks"]
-        scalar = isinstance(value, Look) or (
-            isinstance(value, tuple | list)
-            and len(value) == 2
-            and all(isinstance(v, int | np.integer) for v in value)
-        )
-        selected = (
-            [coerce_looks(value)] if scalar else [coerce_looks(item) for item in value]
-        )
+        selected, scalar = normalize_look_selection(value)
         positions = []
         for look in selected:
             if look not in self.values:
@@ -244,6 +217,23 @@ class BoundLooks(xr.Index):
             and self.values == other.values
             and self.scalar == other.scalar
         )
+
+    def join(self, other: BoundLooks, how: str = "inner") -> BoundLooks:
+        """Join look identities without changing their factors."""
+        joined = self.to_pandas_index().join(other.to_pandas_index(), how=how)
+        return type(self)(joined.tolist())
+
+    def reindex_like(self, other: BoundLooks) -> dict[str, np.ndarray]:
+        """Find the source positions for an aligned look index."""
+        return {"looks": self.to_pandas_index().get_indexer(other.to_pandas_index())}
+
+    @classmethod
+    def concat(cls, indexes: Any, dim: str, positions: Any = None) -> BoundLooks:
+        """Concatenate ordered look indexes."""
+        pandas_indexes = [
+            PandasIndex(index.to_pandas_index(), dim) for index in indexes
+        ]
+        return cls(PandasIndex.concat(pandas_indexes, dim, positions).index.tolist())
 
     def _copy(self, deep: bool = True, memo: Any = None) -> BoundLooks:
         del deep, memo
@@ -327,3 +317,18 @@ def canonical_pair_positions(
     result = dict(indexers)
     result["pairs"] = np.asarray(positions)[order]
     return result
+
+
+def bind_look_index(
+    dataset: xr.Dataset, values: Any, *, scalar: bool = False
+) -> xr.Dataset:
+    """Attach a scalar or dimensioned range-first look coordinate."""
+    index = BoundLooks(values, scalar)
+    if "looks" in dataset.xindexes:
+        dataset = dataset.drop_indexes("looks")
+    if "looks" in dataset.coords:
+        dataset = dataset.drop_vars("looks")
+    dataset = dataset.assign_coords(index.create_variables())
+    if "looks" in dataset.xindexes:
+        dataset = dataset.drop_indexes("looks")
+    return dataset.set_xindex("looks", BoundLooks)
