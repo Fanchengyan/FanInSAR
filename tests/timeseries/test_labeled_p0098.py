@@ -131,7 +131,7 @@ def test_detached_nsbas_does_not_infer_validity_from_reference_epoch(
     from importlib import import_module
 
     from faninsar import Pairs
-    from faninsar.network import Network
+    from faninsar.network._legacy_network import _Network as Network
     from faninsar.processing.interferometry.contracts import InterferogramStack
 
     pairs = Pairs.from_names(["20200101_20200102", "20200102_20200103"])

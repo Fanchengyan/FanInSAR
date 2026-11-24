@@ -198,7 +198,7 @@ def test_stack_network_inverts_without_publish_or_reopen(tmp_path: Path) -> None
 
     stack.unwrap(_IdentityUnwrapper())
 
-    network = stack.network
+    network = stack._legacy_network
     assert network is not None
     result = network.invert()
 
@@ -211,7 +211,7 @@ def test_stack_network_exposes_its_interferogram_collection(tmp_path: Path) -> N
     stack = _stack_with_ifg(tmp_path)
 
     stack.unwrap(_IdentityUnwrapper())
-    network = stack.network
+    network = stack._legacy_network
 
     assert network is not None
     assert network.interferograms.pairs.to_names().tolist() == ["20240101_20240113"]
@@ -306,7 +306,7 @@ def test_stack_unwrap_rejects_other_method_without_overwrite(tmp_path: Path) -> 
         stack.unwrap(_CountingUnwrapper(offset=1.0))
 
     stack.unwrap(_CountingUnwrapper(offset=1.0), overwrite=True)
-    unwrapped = stack.network.interferograms.open_stack("unw_phase")
+    unwrapped = stack._legacy_network.interferograms.open_stack("unw_phase")
     np.testing.assert_allclose(unwrapped.values[0], 1.2)
 
 
@@ -330,12 +330,12 @@ def test_replaced_ifg_blocks_analysis_until_unwrap_reruns(tmp_path: Path) -> Non
 
     stack._refresh_network()
     assert not stack.analysis_ready
-    assert stack.network is None
+    assert stack._legacy_network is None
     assert not (root / "unwrap" / "item.json").is_file()
     stack.unwrap(_IdentityUnwrapper())
     assert stack.analysis_ready
     np.testing.assert_allclose(
-        stack.network.interferograms.open_stack("unw_phase").values[0], 0.4
+        stack._legacy_network.interferograms.open_stack("unw_phase").values[0], 0.4
     )
 
 

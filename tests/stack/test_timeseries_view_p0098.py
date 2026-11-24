@@ -10,7 +10,7 @@ import pytest
 
 from faninsar import Pairs
 from faninsar.data.query.points import Points
-from faninsar.network import Network
+from faninsar.network._legacy_network import _Network as Network
 from faninsar.processing.errors import InvalidProcessingStateError
 from faninsar.stack.session import Stack
 from faninsar.timeseries import TimeSeries
@@ -26,10 +26,10 @@ def test_network_timeseries_roundtrip_and_rebind(tmp_path: Path) -> None:
     _write_geo_unwrapped(stack, {"20240101_20240113": np.ones((1, 1))})
     result = stack.invert_timeseries()
     stack._refresh_network()
-    network = stack.network
+    network = stack._legacy_network
     assert network is not None
     stack._refresh_network()
-    assert stack.network is network
+    assert stack._legacy_network is network
     for view in (
         network,
         Stack.open(stack.config.work_dir).network,
@@ -134,7 +134,7 @@ def test_ion_branch_visibility(tmp_path: Path) -> None:
     stack.unwrap(_IdentityUnwrapper(), source="complex_ion")
     stack.invert_timeseries(phase="unwrapped_ion")
     assert stack.timeseries.default is not None
-    stack.network.invert(phase="unwrapped_ion")
+    stack._legacy_network.invert(phase="unwrapped_ion")
     assert stack.timeseries.default is not None
 
 

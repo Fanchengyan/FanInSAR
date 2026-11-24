@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from faninsar.network import Network
+from faninsar.network._legacy_network import _Network as Network
 from faninsar.network.registry import ReaderRegistry
 
 

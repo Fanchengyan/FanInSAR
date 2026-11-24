@@ -10,7 +10,7 @@ import pytest
 import xarray as xr
 
 from faninsar import Pairs
-from faninsar.network import Network
+from faninsar.network._legacy_network import _Network as Network
 from faninsar.processing.interferometry.contracts import InterferogramStack
 from faninsar.timeseries.models import LinearModel, TimeSeriesModels
 

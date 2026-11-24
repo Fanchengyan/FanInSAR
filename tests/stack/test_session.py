@@ -788,7 +788,7 @@ def test_live_stack_network_view_exposes_committed_ifg_pairs(
 
     stack.unwrap(SpatialIRLS())
 
-    network = stack.network
+    network = stack._legacy_network
     assert network is not None
     assert network.interferograms is not None
     assert network.interferograms.pairs.to_names().tolist() == [
@@ -837,7 +837,7 @@ def test_network_analysis_binds_timeseries_product_to_unwrap_write_ids(
     item = open_product(stack.config.work_dir / "timeseries")
     assert item.properties["faninsar:phase_source"] == "unwrapped"
     assert set(item.inputs) == set(phases)
-    assert item.inputs == stack.network.interferograms.unwrap_write_ids()
+    assert item.inputs == stack._legacy_network.interferograms.unwrap_write_ids()
     subset = Pairs.from_names(["20240101_20240113", "20240113_20240125"])
     subset_result = stack.analyze_time_series(pairs=subset)
     assert subset_result.pair_ids == tuple(subset.to_names().tolist())
@@ -880,7 +880,7 @@ def test_replacing_an_ifg_blocks_analysis_until_unwrap_reruns(tmp_path: Path) ->
 
     stack._refresh_network()
     assert not stack.analysis_ready
-    assert stack.network is None
+    assert stack._legacy_network is None
     with pytest.raises(ValueError, match="unavailable"):
         stack.analyze_time_series()
 

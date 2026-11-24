@@ -20,6 +20,10 @@ def invert_leaf(
     model: object | None = None,
     gamma: float = 1e-4,
     rcond: float = 1e-10,
+    coherence: xr.DataArray | None = None,
+    coh_threshold: float | None = None,
+    weight_func: str | None = None,
+    n_looks: int | None = None,
 ) -> object:
     """Invert a selected pair axis in bounded spatial blocks.
 
@@ -68,17 +72,75 @@ def invert_leaf(
     ):
         reject("wavelength_m must be finite and positive", ValueError, logger=logger)
 
+    if (
+        wavelength_m is not None
+        and source is None
+        and array.attrs.get("faninsar:phase_convention") != "primary_minus_secondary"
+    ):
+        reject(
+            "detached displacement requires primary_minus_secondary phase convention",
+            ValueError,
+            logger=logger,
+        )
+    coherence_support = None
+    if coherence is not None:
+        if coherence.attrs.get("faninsar:role") != VariableRole.COHERENCE:
+            reject("coherence requires a coherence role", ValueError, logger=logger)
+        validate_variable_role(coherence, VariableRole.COHERENCE)
+        coherence_support = getattr(coherence, "_faninsar_support", None)
+        if (
+            coherence_support is None
+            or coherence_support.dtype.kind != "b"
+            or coherence_support.dims != array.dims
+            or coherence.dims != array.dims
+        ):
+            reject(
+                "coherence requires aligned boolean support", ValueError, logger=logger
+            )
+        try:
+            array, coherence, coherence_support = xr.align(
+                array, coherence, coherence_support, join="exact"
+            )
+        except ValueError as error:
+            reject(
+                "coherence must match the selected phase grid",
+                ValueError,
+                cause=error,
+                logger=logger,
+            )
+    elif (
+        weight_func not in (None, "no", "sbas", "uniform") or coh_threshold is not None
+    ):
+        reject(
+            "coherence is required for weighting or thresholding",
+            ValueError,
+            logger=logger,
+        )
+
     normalized_model = _Network._normalize_inversion_model(
         model, pd.DatetimeIndex(np.asarray(pairs.dates))
     )
 
-    def solve(block: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    def solve(
+        block: np.ndarray, *coherence_blocks: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray]:
         shape = block.shape[:-1]
         observations = np.asarray(block, dtype=np.float64).reshape(-1, len(labels)).T
+        coh = None
+        if coherence_blocks:
+            coh = (
+                np.asarray(coherence_blocks[0], dtype=np.float64)
+                .reshape(-1, len(labels))
+                .T
+            )
+            threshold = 0.4 if coh_threshold is None else coh_threshold
+            observations = np.where(
+                np.isfinite(coh) & (coh > threshold), observations, np.nan
+            )
         increments, residual, valid = _solve_connected_pixels(
             observations, matrix, device=device
         )
-        if normalized_model is not None and valid.any():
+        if (normalized_model is not None or coh is not None) and valid.any():
             solved = NSBASSolver(
                 observations[:, valid],
                 pairs,
@@ -86,6 +148,10 @@ def invert_leaf(
                 device=device,
                 gamma=gamma,
                 rcond=rcond,
+                coh=None if coh is None else coh[:, valid],
+                coh_threshold=coh_threshold,
+                weight_func=weight_func,
+                n_looks=n_looks,
                 verbose=False,
             ).inverse()
             increments[:, valid] = solved.increments
@@ -112,10 +178,13 @@ def invert_leaf(
         "x": min(array.sizes["x"], 256),
     }
     masked = array.chunk(chunks).where(support.chunk(chunks))
+    inputs = [masked]
+    if coherence is not None:
+        inputs.append(coherence.chunk(chunks).where(coherence_support.chunk(chunks)))
     cumulative, residual = xr.apply_ufunc(
         solve,
-        masked,
-        input_core_dims=[["pairs"]],
+        *inputs,
+        input_core_dims=[["pairs"] for _ in inputs],
         output_core_dims=[["dates"], ["pairs"]],
         exclude_dims={"pairs"},
         dask="parallelized",
@@ -150,6 +219,55 @@ def invert_leaf(
                     if dim in array.coords
                 },
             )
+    if spatial is None and source is None:
+        domain = original.attrs.get("domain")
+        grid_identity = original.attrs.get("grid_identity")
+        if (
+            domain in {"geo", "radar"}
+            and isinstance(grid_identity, str)
+            and grid_identity
+        ):
+            if domain == "geo":
+                crs = original.attrs.get("crs")
+                transform = original.attrs.get("transform")
+                if crs and transform is not None and len(transform) == 6:
+                    a, b, c, d, e, f = (float(value) for value in transform)
+                    if b == 0 and d == 0:
+                        for dim, expected in (
+                            ("x", c + (np.arange(array.sizes["x"]) + 0.5) * a),
+                            ("y", f + (np.arange(array.sizes["y"]) + 0.5) * e),
+                        ):
+                            if dim not in array.coords or not np.allclose(
+                                array.coords[dim].values, expected
+                            ):
+                                reject(
+                                    "detached grid coordinates conflict with transform",
+                                    ValueError,
+                                    logger=logger,
+                                )
+                    spatial = SpatialMetadata(
+                        domain="geo",
+                        shape=(array.sizes["y"], array.sizes["x"]),
+                        grid_identity=grid_identity,
+                        crs=str(crs),
+                        transform=tuple(transform),
+                    )
+            else:
+                spatial = SpatialMetadata(
+                    domain="radar",
+                    shape=(array.sizes["y"], array.sizes["x"]),
+                    grid_identity=grid_identity,
+                    radar_coordinates={
+                        dim: array.coords[dim].values.tolist()
+                        for dim in ("y", "x")
+                        if dim in array.coords
+                    },
+                )
+    spatial_coordinates = {
+        dim: array.coords[dim].values.tolist()
+        for dim in ("y", "x")
+        if dim in array.coords
+    }
     cumulative = cumulative.transpose("dates", ...).data
     residual = residual.transpose("pairs", ...).data
     increments = cumulative[1:] - cumulative[:-1]
@@ -167,6 +285,7 @@ def invert_leaf(
         metadata={
             "method": "nsbas" if model is not None else "sbas",
             "source_pairs": labels,
+            "spatial_coordinates": spatial_coordinates,
             "wavelength_m": wavelength_m,
         },
     )

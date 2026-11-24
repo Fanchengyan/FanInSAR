@@ -11,7 +11,7 @@ import pandas as pd
 import pytest
 
 from faninsar.core import Pair
-from faninsar.network.network import NetworkContract
+from faninsar.network._legacy_network import NetworkContract
 from faninsar.network.products import (
     AcquisitionKey,
     AssetKind,

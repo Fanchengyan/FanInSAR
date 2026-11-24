@@ -97,6 +97,18 @@ def result_to_dataset(result: TimeSeries) -> TimeSeriesDataset:
                     x=c + (np.arange(width) + 0.5) * a,
                     y=f + (np.arange(height) + 0.5) * e,
                 )
+        selected_coords = result.metadata.get("spatial_coordinates")
+        if selected_coords is not None:
+            for dim, size in (("y", height), ("x", width)):
+                labels = selected_coords.get(dim)
+                if labels is not None:
+                    if len(labels) != size:
+                        reject(
+                            "time-series spatial coordinates conflict with grid",
+                            ValueError,
+                            logger=logger,
+                        )
+                    coords[dim] = labels
         dims = ("dates", "y", "x")
         spatial_dims = ("y", "x")
         shape = (height, width)

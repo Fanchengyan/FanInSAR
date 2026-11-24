@@ -21,7 +21,7 @@ from faninsar.io.storage.ifg_store import (
 )
 from faninsar.io.storage.ion_store import ion_dir, write_ionosphere_artifact
 from faninsar.io.storage.product import new_write_id, open_product
-from faninsar.network import Network
+from faninsar.network._legacy_network import _Network as Network
 from faninsar.network.layers import InterferogramLayers
 from faninsar.processing.errors import InvalidProcessingStateError
 from faninsar.processing.unwrapping.common import SpatialUnwrapper, SpatialUnwrapResult
@@ -248,7 +248,7 @@ def test_invert_phase_selector_records_consumed_branch(tmp_path: Path) -> None:
         stack.config.work_dir / "ifg" / "ml_1x1" / _PAIR_ID / "unwrap_ion"
     )
     assert item.inputs[_PAIR_ID] == unwrap_ion.write_id
-    network_result = stack.network.invert(phase="unwrapped_ion")
+    network_result = stack._legacy_network.invert(phase="unwrapped_ion")
     assert open_product(stack.config.work_dir / "timeseries").inputs[
         _PAIR_ID
     ] == unwrap_ion.write_id
@@ -273,7 +273,7 @@ def test_named_branch_does_not_fall_back_to_ordinary(tmp_path: Path) -> None:
     with pytest.raises(TypeError, match="ionosphere_corrected"):
         stack.invert_timeseries(ionosphere_corrected=True)
     with pytest.raises(TypeError, match="ionosphere_corrected"):
-        stack.network.invert(ionosphere_corrected=True)
+        stack._legacy_network.invert(ionosphere_corrected=True)
 
 
 def test_status_reports_pair_owned_ion_branches(tmp_path: Path) -> None:
@@ -322,7 +322,7 @@ def test_corrected_only_network_admits_explicit_unwrapped_ion(tmp_path: Path) ->
     stack.apply_ionosphere_correction(ion_multilook=(1, 1))
     stack.unwrap(_IdentityUnwrapper(), source="complex_ion")
     assert stack.analysis_ready
-    assert stack.network is not None
+    assert stack._legacy_network is not None
     network = Network(stack.config.work_dir)
     result = network.invert(phase="unwrapped_ion")
     item = open_product(stack.config.work_dir / "timeseries")
@@ -366,7 +366,7 @@ def test_mixed_pair_unwrap_branches_do_not_admit_or_mix(tmp_path: Path) -> None:
     )
     stack._refresh_network()
     assert not stack.analysis_ready
-    assert stack.network is None
+    assert stack._legacy_network is None
     np.testing.assert_allclose(
         stack._interferogram_provider().open(_PAIR_ID, "unwrapped").values, 1.0
     )
@@ -424,7 +424,7 @@ def test_network_nsbas_routes_selected_unwrapped_ion(
 
     monkeypatch.setattr(import_module("faninsar.timeseries.invert"), "invert", fake_nsbas)
     model = LinearModel(pd.DatetimeIndex(stack.pairs.dates.astype("datetime64[ns]")))
-    result = stack.network.invert(phase="unwrapped_ion", model=model)
+    result = stack._legacy_network.invert(phase="unwrapped_ion", model=model)
     np.testing.assert_allclose(captured["matrix"], 22.0)
     assert isinstance(captured["model"], LinearModel)
     item = open_product(stack.config.work_dir / "timeseries")
@@ -434,7 +434,7 @@ def test_network_nsbas_routes_selected_unwrapped_ion(
     assert result.metadata["method"] == "nsbas"
 
     captured.clear()
-    ordinary = stack.network.invert(phase="unwrapped", model=model)
+    ordinary = stack._legacy_network.invert(phase="unwrapped", model=model)
     np.testing.assert_allclose(captured["matrix"], 11.0)
     ordinary_item = open_product(stack.config.work_dir / "timeseries")
     unwrap = open_product(pair_root / "unwrap")
@@ -452,7 +452,7 @@ def test_network_nsbas_unwrapped_ion_uses_existing_linear_model(
     stack.apply_ionosphere_correction(ion_multilook=(1, 1))
     stack.unwrap(_IdentityUnwrapper(), source="complex_ion")
     model = LinearModel(pd.DatetimeIndex(stack.pairs.dates.astype("datetime64[ns]")))
-    result = stack.network.invert(phase="unwrapped_ion", model=model)
+    result = stack._legacy_network.invert(phase="unwrapped_ion", model=model)
     item = open_product(stack.config.work_dir / "timeseries")
     unwrap_ion = open_product(
         stack.config.work_dir / "ifg" / "ml_1x1" / _PAIR_ID / "unwrap_ion"

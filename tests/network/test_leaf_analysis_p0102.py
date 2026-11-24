@@ -17,7 +17,11 @@ def make_leaf() -> InterferogramDataset:
         ),
         dims=("pairs", "y", "x"),
         coords={"pairs": labels},
-        attrs={"units": "rad", "faninsar:role": "unwrapped_phase"},
+        attrs={
+            "units": "rad",
+            "faninsar:role": "unwrapped_phase",
+            "faninsar:phase_convention": "primary_minus_secondary",
+        },
     )
     support = xr.ones_like(phase, dtype=bool)
     support = support.where(~((support.pairs == labels[1]) & (support.x == 1)), False)
@@ -32,7 +36,11 @@ def test_open_and_invert_standalone_without_stack() -> None:
     """Selected data and support are used lazily, including invalid pixels."""
     leaf = make_leaf()
     leaf["unwrapped_corrected"].attrs.update(
-        units="rad", **{"faninsar:role": "unwrapped_phase"}
+        units="rad",
+        **{
+            "faninsar:role": "unwrapped_phase",
+            "faninsar:phase_convention": "primary_minus_secondary",
+        },
     )
 
     class Reader:
@@ -72,5 +80,100 @@ def test_nsbas_model_runs_per_block() -> None:
     assert result.metadata["method"] == "nsbas"
     assert isinstance(result.phase_cumulative_rad, da.Array)
     values = result.phase_cumulative_rad.compute()
-    assert np.isfinite(values[:, 0, 0]).all()
+    design = np.array(
+        [
+            [1, 0, 0, 0],
+            [0, 1, 0, 0],
+            [1, 1, 0, 0],
+            [0, 0, 0, 1e-4],
+            [1e-4, 0, 1e-4, 1e-4],
+            [1e-4, 1e-4, 2e-4, 1e-4],
+        ]
+    )
+    expected = np.linalg.lstsq(design, np.array([1, 2, 3, 0, 0, 0]), rcond=None)[0]
+    np.testing.assert_allclose(
+        values[:, 0, 0], [0, expected[0], expected[0] + expected[1]], atol=1e-5
+    )
     assert np.isnan(values[:, 0, 1]).all()
+
+
+def test_weighted_inversion_matches_independent_least_squares() -> None:
+    """Coherence weighting matches a direct weighted linear solve."""
+    phase = make_leaf()["unwrapped_phase"]
+    phase_data = phase.data.compute()
+    phase_data[2, 0, 0] = 4.0
+    phase = type(phase).from_array(
+        phase.copy(data=phase_data), support=phase._faninsar_support
+    )
+    coherence = xr.full_like(phase, 0.8)
+    coherence.data[0] = 0.5
+    coherence.data[2] = 0.9
+    coherence.attrs = {"faninsar:role": "coherence", "units": "1"}
+    coherence = type(phase).from_array(
+        coherence, support=xr.ones_like(coherence, dtype=bool)
+    )
+    result = phase.invert_timeseries(coherence=coherence, weight_func="coh")
+    design = np.array([[1.0, 0], [0, 1.0], [1.0, 1.0]])
+    weights = np.sqrt(np.array([0.5, 0.8, 0.9]))
+    expected = np.linalg.lstsq(
+        design * weights[:, None], np.array([1, 2, 4]) * weights, rcond=None
+    )[0]
+    np.testing.assert_allclose(
+        result.phase_increments_rad.compute()[:, 0, 0], expected, atol=1e-5
+    )
+
+
+def test_detached_displacement_requires_phase_convention() -> None:
+    """Unknown phase orientation cannot silently produce signed displacement."""
+    leaf = make_leaf()
+    leaf["unwrapped_phase"].attrs.pop("faninsar:phase_convention")
+    with pytest.raises(ValueError, match="phase convention"):
+        leaf.invert_timeseries(wavelength_m=0.056)
+
+
+def test_detached_radar_grid_identity_and_coordinates_are_preserved() -> None:
+    """A declared detached radar grid retains its selected physical labels."""
+    leaf = make_leaf()
+    raw = leaf.to_xarray().assign_coords(y=[10], x=[20, 25])
+    support = xr.ones_like(raw["unwrapped_phase"], dtype=bool)
+    leaf = InterferogramDataset.from_dataset(raw, supports={"unwrapped_phase": support})
+    array = leaf["unwrapped_phase"]
+    array.attrs.update(domain="radar", grid_identity="radar:test")
+    result = array.invert_timeseries()
+    assert result.spatial.grid_identity == "radar:test"
+    assert result.spatial.radar_coordinates == {"y": [10], "x": [20, 25]}
+    projected = result.to_dataset()
+    assert projected.x.values.tolist() == [20, 25]
+    assert projected.y.values.tolist() == [10]
+
+
+def test_retired_network_public_imports_are_unavailable() -> None:
+    """The historical public Network entry points no longer resolve."""
+    import importlib
+
+    import faninsar
+    import faninsar.network
+
+    assert not hasattr(faninsar, "Network")
+    assert not hasattr(faninsar.network, "Network")
+    with pytest.raises(ModuleNotFoundError):
+        importlib.import_module("faninsar.network.network")
+
+
+def test_detached_geogrid_survives_inversion() -> None:
+    """A declared affine grid remains georeferenced and preserves labels."""
+    raw = make_leaf().to_xarray().assign_coords(y=[9.5], x=[10.5, 11.5])
+    raw["unwrapped_phase"].attrs.update(
+        domain="geo",
+        grid_identity="geo:test",
+        crs="EPSG:4326",
+        transform=(1, 0, 10, 0, -1, 10),
+    )
+    support = xr.ones_like(raw["unwrapped_phase"], dtype=bool)
+    leaf = InterferogramDataset.from_dataset(raw, supports={"unwrapped_phase": support})
+    result = leaf.invert_timeseries()
+    assert result.spatial.crs == "EPSG:4326"
+    assert result.spatial.transform == (1, 0, 10, 0, -1, 10)
+    projected = result.to_dataset()
+    assert projected.x.values.tolist() == [10.5, 11.5]
+    assert projected.y.values.tolist() == [9.5]

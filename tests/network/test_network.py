@@ -13,7 +13,7 @@ import pytest
 from faninsar import Pairs
 from faninsar.io.storage.ifg_store import write_ifg_artifact, write_unwrapped_artifact
 from faninsar.missions.s1 import S1Stack
-from faninsar.network import Network
+from faninsar.network._legacy_network import _Network as Network
 
 
 def _stack_with_network(tmp_path: Path) -> S1Stack:
