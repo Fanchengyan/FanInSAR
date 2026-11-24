@@ -103,7 +103,7 @@ def test_scene_merge_bursts_preserves_selected_physical_subset(
 ) -> None:
     """Merging one selected burst must not read the unselected burst."""
     stack = _scene_stack(tmp_path)
-    view = stack.scenes
+    view = stack.scenes.default
     assert isinstance(view, xr.Dataset)
     assert view.indexes["bursts"].names == ["bursts"]
 
@@ -144,7 +144,7 @@ def test_interferograms_expose_native_burst_axis_when_only_bursts_committed(
     """A burst-only Stack admits genuine (pair, burst, y, x) data lazily."""
     stack = _scene_stack(tmp_path)
     _write_burst_ifgs(stack)
-    view = stack.interferograms
+    view = stack.interferograms.default
     assert isinstance(view, xr.Dataset)
     assert view.dims == {"pairs": 1, "bursts": 2, "y": 8, "x": 16}
     assert view.indexes["bursts"].names == ["bursts"]
@@ -209,7 +209,7 @@ def test_interferograms_default_to_merged_when_both_representations_exist(
         complex_ifg=np.full(FRAME, 9.0 + 0.0j, dtype=np.complex64),
         valid_mask=np.ones(FRAME, dtype=bool),
     )
-    view = stack.interferograms
+    view = stack.interferograms.default
     assert "bursts" not in view.dims
     assert view.dims == {"pairs": 1, "y": 8, "x": 16}
     np.testing.assert_allclose(view.isel(pairs=0)["complex"].values, 9.0)
@@ -220,7 +220,7 @@ def test_scene_sel_forwards_method_and_tolerance_to_native_selection(
 ) -> None:
     """Reserved xarray selection keywords are not treated as coordinates."""
     stack = _scene_stack(tmp_path)
-    view = stack.scenes.sel(
+    view = stack.scenes.default.sel(
         dates=np.datetime64("2024-01-13"),
         drop=True,
     )
@@ -277,7 +277,7 @@ def test_corrected_ion_variables_use_the_corrected_product_support(
         target_anchor=(0.5, 0.5),
         target_spacing=(1.0, 1.0),
     )
-    view = stack.interferograms
+    view = stack.interferograms.default
     cell = view.isel(pairs=0, y=0, x=0)
     np.testing.assert_allclose(cell["complex"].values, 1.0)
     for name in ("complex_ion", "wrapped_ion", "amplitude_ion"):
@@ -298,7 +298,7 @@ def test_availability_follows_burst_and_pair_selection(tmp_path: Path) -> None:
     """Per-layer availability reports mixed committed bursts without raster reads."""
     stack = _scene_stack(tmp_path)
     _write_burst_ifgs(stack, mixed_coherence=True)
-    view = stack.interferograms
+    view = stack.interferograms.default
     availability = view.available("coherence")
     assert type(availability) is xr.DataArray
     assert availability.dtype == np.dtype(bool)

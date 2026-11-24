@@ -197,4 +197,4 @@ def test_burst_formation_returns_physical_products(tmp_path: Path) -> None:
     )
     result = stack.form_interferograms(multilook=(1, 1), merge=False, phase_filter=None)
     assert result.pairs.names.tolist() == ["20240101_20240113"]
-    assert result.coords["burst_id"].values.tolist() == ["IW1-anx1000000"]
+    assert result.coords["bursts"].values.tolist() == ["IW1-anx1000000"]

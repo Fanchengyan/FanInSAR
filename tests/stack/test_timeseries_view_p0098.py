@@ -32,7 +32,7 @@ def test_network_timeseries_roundtrip_and_rebind(tmp_path: Path) -> None:
     assert stack._legacy_network is network
     for view in (
         network,
-        Stack.open(stack.config.work_dir).network,
+        Stack.open(stack.config.work_dir)._legacy_network,
         Network.open(stack.config.work_dir),
     ):
         assert view is not None

@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 
 def test_capabilities_follow_physical_selection(tmp_path: Path) -> None:
     """Only qualified spatial layouts offer direct scientific methods."""
-    array = _scene_stack(tmp_path).scenes.amplitude.isel(dates=0)
+    array = _scene_stack(tmp_path).scenes.default.amplitude.isel(dates=0)
     assert hasattr(array, "merge_bursts")
     assert hasattr(array, "geocode")
     point = array.isel(y=0, x=0)
@@ -39,7 +39,7 @@ def test_capabilities_follow_physical_selection(tmp_path: Path) -> None:
 
 def test_binary_source_identity_uses_layout_generation(tmp_path: Path) -> None:
     """Matching committed layouts work across roots; different commits do not."""
-    array = _scene_stack(tmp_path).scenes.amplitude.isel(dates=0)
+    array = _scene_stack(tmp_path).scenes.default.amplitude.isel(dates=0)
     source = copy.copy(array._faninsar_source)
     path, generation = source._layout_generation
     source._layout_generation = (path.parent / "copied-layout", generation)
@@ -129,7 +129,7 @@ def test_relabelled_physical_coordinates_fail_closed(tmp_path: Path) -> None:
     from faninsar.processing.errors import InvalidProcessingStateError
 
     stack = _scene_stack(tmp_path)
-    dataset = stack.scenes.isel(dates=0)
+    dataset = stack.scenes.default.isel(dates=0)
     array = dataset.amplitude
     for original in (array, dataset):
         for dimension in ("x", "y"):
@@ -161,7 +161,7 @@ def test_numeric_where_keeps_boolean_support_and_role(tmp_path: Path) -> None:
     """Nonzero native conditions preserve valid samples for arrays and Datasets."""
     from faninsar import VariableRole
 
-    dataset = _scene_stack(tmp_path).scenes.isel(dates=0)
+    dataset = _scene_stack(tmp_path).scenes.default.isel(dates=0)
     phase = dataset.phase
     condition = xr.full_like(phase, 2, dtype="int8")
     selected = phase.where(condition)
@@ -197,7 +197,7 @@ def test_nonboolean_support_cannot_authorize_science(tmp_path: Path) -> None:
     """Rechecking execution rejects stale nonboolean physical evidence."""
     from faninsar.processing.errors import InvalidProcessingStateError
 
-    array = _scene_stack(tmp_path).scenes.phase.isel(dates=0)
+    array = _scene_stack(tmp_path).scenes.default.phase.isel(dates=0)
     array._faninsar_support = array.valid_mask.astype(np.int8)
     assert array.role is None
     with pytest.raises(InvalidProcessingStateError):

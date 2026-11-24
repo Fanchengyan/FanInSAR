@@ -30,7 +30,7 @@ def test_types_follow_selection_and_current_values(tmp_path: Path) -> None:
         RadarSceneDataset,
     )
 
-    dataset = _scene_stack(tmp_path).scenes
+    dataset = _scene_stack(tmp_path).scenes.default
     assert isinstance(dataset, BurstRadarSceneDataset)
     merged_dataset = dataset.merge_bursts()
     assert isinstance(merged_dataset, RadarSceneDataset)
@@ -52,7 +52,7 @@ def test_types_follow_selection_and_current_values(tmp_path: Path) -> None:
 
 def test_unproven_results_have_no_scientific_methods(tmp_path: Path) -> None:
     """Misaligned arithmetic and arbitrary transformations fail closed."""
-    array = _scene_stack(tmp_path).scenes.amplitude.isel(dates=0)
+    array = _scene_stack(tmp_path).scenes.default.amplitude.isel(dates=0)
     mismatched = array.isel(bursts=0, drop=True) + array.isel(bursts=1, drop=True)
     assert type(mismatched) is InSARDataArray
     for result in (
@@ -85,7 +85,7 @@ def test_unproven_results_have_no_scientific_methods(tmp_path: Path) -> None:
 
 def test_mutated_evidence_revalidated_at_execution(tmp_path: Path) -> None:
     """A stale binding cannot invoke scientific operations through a typed view."""
-    array = _scene_stack(tmp_path).scenes.amplitude.isel(dates=0)
+    array = _scene_stack(tmp_path).scenes.default.amplitude.isel(dates=0)
     stale = copy.copy(array._faninsar_source)
     stale._dataset = stale._dataset.assign_coords(x=stale._dataset.x + 10)
     array._faninsar_source = stale
@@ -116,7 +116,7 @@ def test_geocode_returns_geographic_type(
     """Geocoding returns the geographic class and aligned support lazily."""
     from faninsar.network.readers import _geocode_views
 
-    array = _scene_stack(tmp_path).scenes.amplitude.isel(dates=0)
+    array = _scene_stack(tmp_path).scenes.default.amplitude.isel(dates=0)
     stack = array._faninsar_source._stack
     monkeypatch.setattr(stack, "_geocode_destination_grid", lambda grid: grid)
     monkeypatch.setattr(_geocode_views, "_qualification", lambda *_args: ())
@@ -145,7 +145,7 @@ def test_geocode_dataset_retains_family_and_geographic_grid(
     from faninsar.network.readers import _geocode_views
     from faninsar.network.readers._indexed import GeoSceneDataset
 
-    dataset = _scene_stack(tmp_path).scenes.isel(dates=0)
+    dataset = _scene_stack(tmp_path).scenes.default.isel(dates=0)
     stack = dataset._faninsar_source._stack
     monkeypatch.setattr(stack, "_geocode_destination_grid", lambda grid: grid)
     monkeypatch.setattr(_geocode_views, "_qualification", lambda *_args: ())
@@ -191,7 +191,7 @@ def test_unbound_constructors_cannot_execute_science() -> None:
 
 def test_empty_selection_loses_scientific_capability(tmp_path: Path) -> None:
     """Zero coverage or observation identity cannot authorize science."""
-    array = _scene_stack(tmp_path).scenes.amplitude
+    array = _scene_stack(tmp_path).scenes.default.amplitude
     empty_views = (
         array.isel(dates=[]),
         array.isel(y=slice(0, 0)),
@@ -206,7 +206,7 @@ def test_empty_selection_loses_scientific_capability(tmp_path: Path) -> None:
 
 def test_reset_coords_preserves_native_return_types(tmp_path: Path) -> None:
     """Resetting coordinates may produce either an array or a Dataset."""
-    array = _scene_stack(tmp_path).scenes.amplitude.isel(dates=0)
+    array = _scene_stack(tmp_path).scenes.default.amplitude.isel(dates=0)
     dropped = array.reset_coords("reference", drop=True)
     dataset = array.reset_coords("reference")
     assert type(dropped) is InSARDataArray
@@ -281,7 +281,7 @@ def test_committed_geographic_bursts_preserve_grid_and_export(
     )
     from faninsar.network.readers._indexed import BurstGeoSceneDataset, GeoSceneDataset
 
-    dataset = stack.scenes
+    dataset = stack.scenes.default
     assert isinstance(dataset, BurstGeoSceneDataset)
     assert dataset.geogrid.crs.to_epsg() == 32632
     merged_dataset = dataset.merge_bursts()
@@ -329,7 +329,7 @@ def test_committed_geographic_bursts_preserve_grid_and_export(
             grid_shape=(8, 16),
         )
     stack.config.coregistration_grid = "geo"
-    ifgs = stack.interferograms
+    ifgs = stack.interferograms.default
     assert isinstance(ifgs, BurstGeoInterferogramDataset)
     merged_ifgs = ifgs.merge_bursts()
     assert isinstance(merged_ifgs, GeoInterferogramDataset)
@@ -382,7 +382,7 @@ def test_geocoded_irregular_selection_cannot_export(tmp_path: Path) -> None:
     from tests.stack.test_geocode import stack as make_stack
 
     stack = make_stack.__wrapped__(tmp_path)
-    array = stack.scenes.amplitude.isel(dates=0).geocode(
+    array = stack.scenes.default.amplitude.isel(dates=0).geocode(
         grid=stack._geocode_destination_grid(None)
     )
     for dim, indices in (("x", [0, 2, 5]), ("x", [1, 1]), ("y", [0, 2, 5])):
