@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 import xarray as xr
 
+from faninsar.stack.product_groups import ProductGroup
 from tests.stack.test_indexed_stack import _stack_with_ifg
 
 
@@ -27,7 +28,19 @@ def test_scene_group_snapshots_reopen_and_reject_partial_writes(tmp_path):
         updated.isel(dates=[0]).add_variable("partial", values.isel(dates=[0]))
     with pytest.raises(RuntimeError, match="conflict"):
         first.add_variable("stale", values)
-    assert "corrected" in stack.children["scenes"].children
+    fork = stack.add_scenes("fork", updated)
+    assert list(group) == ["corrected", "fork"]
+    fork_updated = fork.add_variable("fork_only", xr.zeros_like(fork.slc))
+    assert "fork_only" in fork_updated
+    assert "fork_only" not in group.corrected
+    reopened = ProductGroup(group._root, "scenes", lambda: None)
+    assert reopened["fork"].identical(fork_updated)
+    assert group.sel(dates=source.dates.values[0]).identical(
+        source.sel(dates=source.dates.values[0])
+    )
+    assert set(stack.children["scenes"].children) == {"default", "corrected", "fork"}
+    with pytest.raises(KeyError, match="No scenes product"):
+        _ = group["missing"]
     with pytest.raises(ValueError):
         stack.add_scenes("sel", source)
 

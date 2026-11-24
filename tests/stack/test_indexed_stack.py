@@ -103,7 +103,7 @@ def _stack_with_ifg(tmp_path: Path, *, coherence: bool = True) -> _S1LocalStack:
 def test_stack_interferograms_is_an_indexed_dataset(tmp_path: Path) -> None:
     """Pairs are a dimension with native endpoint and Reference coordinates."""
     stack = _stack_with_ifg(tmp_path)
-    view = stack.interferograms
+    view = stack.interferograms.default
     assert isinstance(view, xr.Dataset)
     assert view.sizes == {"pairs": 1, "y": 12, "x": 16}
     assert {"complex", "wrapped_phase", "amplitude", "coherence", "valid_mask"} <= set(
@@ -129,7 +129,7 @@ def test_stack_interferograms_is_an_indexed_dataset(tmp_path: Path) -> None:
 def test_stack_interferogram_native_selection_and_export(tmp_path: Path) -> None:
     """Scalar pair selection and double-bracket export stay same-family."""
     stack = _stack_with_ifg(tmp_path)
-    view = stack.interferograms
+    view = stack.interferograms.default
     scalar = view.sel(pairs="20240101_20240113")
     assert scalar.sizes == {"y": 12, "x": 16}
     assert scalar["complex"].dims == ("y", "x")
@@ -166,7 +166,7 @@ def test_stack_status_and_coreg_paths_use_private_providers(tmp_path: Path) -> N
 def test_stack_public_scenes_has_no_date_keying(tmp_path: Path) -> None:
     """The public view is a Dataset: date keys raise instead of returning stores."""
     stack = _stack_with_ifg(tmp_path)
-    view = stack.scenes
+    view = stack.scenes.default
     with pytest.raises(KeyError):
         view["20240101"]
     assert "dates" in view.dims
@@ -176,7 +176,7 @@ def test_stack_public_scenes_has_no_date_keying(tmp_path: Path) -> None:
 def test_ifg_optional_coherence_is_never_fabricated(tmp_path: Path) -> None:
     """No committed coherence means no coherence variable or presence coord."""
     stack = _stack_with_ifg(tmp_path, coherence=False)
-    view = stack.interferograms
+    view = stack.interferograms.default
     assert "coherence" not in view.data_vars
     assert "available_coherence" not in view.coords
     np.testing.assert_array_equal(view.available("coherence").values, [False])
@@ -193,7 +193,7 @@ def test_ifg_window_read_is_bounded(
     from faninsar.network.layers import ProductLayer
 
     stack = _stack_with_ifg(tmp_path)
-    view = stack.interferograms
+    view = stack.interferograms.default
     windows: list[tuple[int, int, int, int] | None] = []
     original = ProductLayer.read
 
@@ -224,7 +224,7 @@ def test_ifg_drop_true_binding_survives_export(tmp_path: Path) -> None:
 
 
 def test_empty_workspace_returns_native_empty_datasets(tmp_path: Path) -> None:
-    """No committed products yields a native empty Dataset, never an error."""
+    """Empty groups expose a clear missing-default error."""
     paths = []
     for day in ("20240101", "20240113"):
         safe = tmp_path / f"S1A_IW_SLC__1SDV_{day}T000000.SAFE"
@@ -236,13 +236,10 @@ def test_empty_workspace_returns_native_empty_datasets(tmp_path: Path) -> None:
         pairs=Pairs.from_names(["20240101_20240113"]),
         multilook=(1, 1),
     )
-    scenes = stack.scenes
-    assert len(scenes.data_vars) == 0
-    assert scenes.to_xarray().sizes == {}
-    report = scenes.to_cog(path=tmp_path / "empty_export")
-    assert report.requested == ()
-    interferograms = stack.interferograms
-    assert len(interferograms.data_vars) == 0
+    for group in (stack.scenes, stack.interferograms, stack.timeseries):
+        assert list(group) == []
+        with pytest.raises(KeyError, match="No default"):
+            _ = group.default
 
 
 def test_pair_endpoints_keep_reference_outside_pair(tmp_path: Path) -> None:
@@ -297,7 +294,7 @@ def test_pair_endpoints_keep_reference_outside_pair(tmp_path: Path) -> None:
         coherence=np.full(SHAPE, 0.9, dtype=np.float32),
         valid_mask=np.ones(SHAPE, dtype=bool),
     )
-    view = stack.interferograms
+    view = stack.interferograms.default
     assert view.coords["pairs"].values.tolist() == ["20240113_20240125"]
     assert view.coords["primary"].values[0] == np.datetime64("2024-01-13", "ns")
     assert view.coords["secondary"].values[0] == np.datetime64("2024-01-25", "ns")
@@ -330,7 +327,7 @@ def test_stack_interferograms_switch_committed_looks(tmp_path: Path) -> None:
             valid_mask=np.ones(shape, dtype=bool),
         )
     (stack.config.work_dir / "ifg" / "ml_9x9").mkdir()
-    view = stack.interferograms
+    view = stack.interferograms.default
     assert view.looks == Look(1, 1)
     assert view.available_looks == [Look(2, 3), Look(4, 2)]
     first = view.sel(looks=(2, 3))

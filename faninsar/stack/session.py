@@ -2172,10 +2172,13 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
         from faninsar.network.readers._indexed import InterferogramDataset
 
         dataset = self._interferogram_collection().as_dataset()
-        if not dataset.data_vars or any(size == 0 for size in dataset.sizes.values()):
+        provider = self._interferogram_provider()
+        if (
+            not dataset.data_vars or any(size == 0 for size in dataset.sizes.values())
+        ) and not provider.available_looks:
             return None
         view = InterferogramDataset.from_dataset(dataset)
-        view._bind_looks_provider(self._interferogram_provider())
+        view._bind_looks_provider(provider)
         return view
 
     def _interferogram_provider(self) -> StackInterferogramCollection:
