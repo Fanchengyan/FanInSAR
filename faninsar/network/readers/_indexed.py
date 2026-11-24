@@ -3389,9 +3389,12 @@ def _qualified_labels(view: Any, source: IndexedCollection) -> bool:
     """Check labels and support against the pinned selected source without reads."""
     expected = source._dataset
     for dim in view.dims:
-        if dim not in expected.dims or view.sizes[dim] != expected.sizes[dim]:
-            return False
-        if dim not in view.coords or dim not in expected.coords:
+        if (
+            dim not in expected.dims
+            or view.sizes[dim] != expected.sizes[dim]
+            or dim not in view.coords
+            or dim not in expected.coords
+        ):
             return False
     for name in set(view.coords) & (
         set(view.dims) | {"burst_id", "subswath", "dates", "pairs"}
@@ -3406,10 +3409,15 @@ def _qualified_labels(view: Any, source: IndexedCollection) -> bool:
         else getattr(view, "_faninsar_supports", {})
     )
     for name, support in supports.items():
-        if support is None or name not in (
-            view.data_vars if isinstance(view, xr.Dataset) else {str(view.name)}
+        if (
+            support is None
+            or support.dtype.kind != "b"
+            or name
+            not in (
+                view.data_vars if isinstance(view, xr.Dataset) else {str(view.name)}
+            )
         ):
-            continue
+            return False
         variable = (
             xr.Dataset.__getitem__(view, name) if isinstance(view, xr.Dataset) else view
         )
@@ -3697,8 +3705,10 @@ class InSARDataArray(FanInSARDisplayMixin, xr.DataArray):
     def valid_mask(self) -> xr.DataArray:
         """Return the current effective boolean support."""
         support = getattr(self, "_faninsar_support", None)
-        if support is None:
-            reject_invalid_state("validity support is unavailable for this view")
+        if support is None or support.dtype.kind != "b":
+            reject_invalid_state(
+                "boolean validity support is unavailable for this view"
+            )
         return support
 
     def _select(
@@ -3966,7 +3976,14 @@ class InSARDataArray(FanInSARDisplayMixin, xr.DataArray):
                 if isinstance(condition, xr.DataArray)
                 else (condition, raw)
             )
-            result._faninsar_support = support & condition
+            if support.dtype.kind != "b":
+                reject_invalid_state("validity support must be boolean")
+            truth = (
+                condition.astype(bool)
+                if hasattr(condition, "astype")
+                else np.asarray(condition, dtype=bool)
+            )
+            result._faninsar_support = support & truth
             if drop:
                 source = getattr(self, "_faninsar_source", None)
                 if source is not None:
@@ -4133,6 +4150,7 @@ def _classify_array(array: InSARDataArray) -> InSARDataArray:
     )
     aligned_support = (
         support is not None
+        and support.dtype.kind == "b"
         and support.dims == array.dims
         and support.shape == array.shape
         and all(
@@ -4540,7 +4558,14 @@ class _ProductDataset(FanInSARDisplayMixin, xr.Dataset):
                 support, variable = xr.align(support, raw[name], join="inner")
                 if isinstance(mask, xr.DataArray):
                     mask, _ = xr.align(mask, variable, join="inner")
-                supports[str(name)] = support & mask
+                if support.dtype.kind != "b":
+                    reject_invalid_state("validity support must be boolean")
+                truth = (
+                    mask.astype(bool)
+                    if hasattr(mask, "astype")
+                    else np.asarray(mask, dtype=bool)
+                )
+                supports[str(name)] = support & truth
         source = _source_view(self) or getattr(self, "_faninsar_source", None)
         if drop and source is not None:
             selected = _plain_dataset(raw)

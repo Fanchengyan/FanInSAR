@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import numpy as np
+import pytest
 import xarray as xr
 
 from faninsar.network.readers._indexed import SceneDataset, _ProductDataArray
@@ -154,3 +155,52 @@ def test_relabelled_physical_coordinates_fail_closed(tmp_path: Path) -> None:
         changed.fis.merge_bursts()
     with pytest.raises(InvalidProcessingStateError):
         changed.fis.geocode()
+
+
+def test_numeric_where_keeps_boolean_support_and_role(tmp_path: Path) -> None:
+    """Nonzero native conditions preserve valid samples for arrays and Datasets."""
+    from faninsar import VariableRole
+
+    dataset = _scene_stack(tmp_path).scenes.isel(dates=0)
+    phase = dataset.phase
+    condition = xr.full_like(phase, 2, dtype="int8")
+    selected = phase.where(condition)
+    assert selected.valid_mask.dtype == np.dtype(bool)
+    assert bool(selected.valid_mask.isel(bursts=0, y=0, x=0))
+    assert selected.role == VariableRole.PHASE
+    assert hasattr(selected, "merge_bursts")
+    assert selected.merge_bursts().valid_mask.dtype == np.dtype(bool)
+
+    filtered = dataset.where(condition)
+    assert filtered.phase.valid_mask.dtype == np.dtype(bool)
+    assert bool(filtered.phase.valid_mask.isel(bursts=0, y=0, x=0))
+    assert filtered.phase.role == VariableRole.PHASE
+    assert filtered.merge_bursts().phase.valid_mask.dtype == np.dtype(bool)
+    masked = phase.where(xr.where(phase.x < 8, 2, 0)).merge_bursts()
+    assert masked.valid_mask.dtype == np.dtype(bool)
+    assert bool(masked.valid_mask.isel(x=slice(0, 8)).all())
+    assert not bool(masked.valid_mask.isel(x=slice(8, None)).any())
+    export = masked.to_cog(tmp_path / "masked-phase.tif")
+    assert export.complete
+    import rasterio
+
+    with rasterio.open(tmp_path / "masked-phase.tif") as output:
+        assert (output.dataset_mask()[:, :8] > 0).all()
+        assert not (output.dataset_mask()[:, 8:] > 0).any()
+    zero = phase.where(xr.zeros_like(phase, dtype="int8"))
+    assert not bool(zero.valid_mask.any())
+    assert zero.role == VariableRole.PHASE
+    assert (selected + 1).role is None
+
+
+def test_nonboolean_support_cannot_authorize_science(tmp_path: Path) -> None:
+    """Rechecking execution rejects stale nonboolean physical evidence."""
+    from faninsar.processing.errors import InvalidProcessingStateError
+
+    array = _scene_stack(tmp_path).scenes.phase.isel(dates=0)
+    array._faninsar_support = array.valid_mask.astype(np.int8)
+    assert array.role is None
+    with pytest.raises(InvalidProcessingStateError):
+        array.merge_bursts()
+    with pytest.raises(InvalidProcessingStateError):
+        _ = array.valid_mask

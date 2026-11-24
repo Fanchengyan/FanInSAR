@@ -292,6 +292,56 @@ def test_committed_geographic_bursts_preserve_grid_and_export(
     assert isinstance(array, BurstGeoDataArray)
     assert array.rio.crs.to_epsg() == 32632
     assert array.rio.transform(recalc=False) == transform
+    from faninsar.io.storage.ifg_store import ifg_artifact_dir, write_ifg_artifact
+    from faninsar.network.readers._indexed import (
+        BurstGeoInterferogramDataset,
+        GeoInterferogramDataset,
+    )
+    from tests.network.test_indexed_burst_regressions import PAIR
+
+    secondary = stack._scene_provider()["20240113"].store
+    for burst_id, col, value in ((FIRST_ID, 0, 1), (SECOND_ID, 8, 2)):
+        write_ifg_artifact(
+            ifg_artifact_dir(
+                stack.config.work_dir,
+                (1, 1),
+                PAIR,
+                representation="burst",
+                burst_id=burst_id,
+            ),
+            pair=PAIR,
+            looks=(1, 1),
+            domain="geo",
+            crs="EPSG:32632",
+            transform=tuple(transform[:6]),
+            grid_identity=reference.grid_identity,
+            filter_name="none",
+            filter_parameters={},
+            source_manifest_digests={
+                "primary": reference.write_id,
+                "secondary": secondary.write_id,
+            },
+            complex_ifg=np.full((8, 8), value + 0j, dtype=np.complex64),
+            valid_mask=np.ones((8, 8), dtype=bool),
+            representation="burst",
+            burst_id=burst_id,
+            col_origin=col,
+            grid_shape=(8, 16),
+        )
+    stack.config.coregistration_grid = "geo"
+    ifgs = stack.interferograms
+    assert isinstance(ifgs, BurstGeoInterferogramDataset)
+    merged_ifgs = ifgs.merge_bursts()
+    assert isinstance(merged_ifgs, GeoInterferogramDataset)
+    assert not hasattr(type(merged_ifgs), "merge_bursts")
+    assert merged_ifgs.geogrid.crs.to_epsg() == 32632
+    merged_array = ifgs.complex.merge_bursts()
+    assert isinstance(merged_array, GeoDataArray)
+    assert not hasattr(type(merged_array), "merge_bursts")
+    assert merged_array.valid_mask.dtype == np.dtype(bool)
+    np.testing.assert_allclose(merged_array.isel(pairs=0).values[:, :8], 1)
+    np.testing.assert_allclose(merged_array.isel(pairs=0).values[:, 8:], 2)
+
     selected = (array * 2).merge_bursts().isel(y=slice(1, 5), x=slice(2, 10))
     assert selected.rio.crs.to_epsg() == 32632
     assert selected.rio.transform(recalc=False) == transform * Affine.translation(2, 1)
