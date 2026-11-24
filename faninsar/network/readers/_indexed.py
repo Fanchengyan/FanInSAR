@@ -2944,9 +2944,9 @@ def _indexed_array(data: Any, name: str) -> _VariableArray | None:
     return next((array for array in _indexed_arrays(data) if array._name == name), None)
 
 
-def _plain_dataset(dataset: xr.Dataset) -> xr.Dataset:
+def _plain_dataset(dataset: xr.Dataset, *, deep: bool = True) -> xr.Dataset:
     """Return a base Dataset over the native variables and indexes."""
-    copied = dataset.copy(deep=True)
+    copied = dataset.copy(deep=deep)
     return xr.Dataset._construct_direct(
         copied._variables,
         copied._coord_names,
@@ -4806,6 +4806,76 @@ class SceneDataset(_ProductDataset):
         return self.fis.acquisitions
 
 
+@dataclass(frozen=True, repr=False)
+class _GridRasterReference:
+    """Reference a real lazy raster on one independent grid."""
+
+    _leaf: InterferogramDataset
+    _name: str
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> Self:
+        """Keep shared grid references when xarray copies metadata."""
+        return self
+
+    def __repr__(self) -> str:
+        return "<grid raster>"
+
+
+class _LookInventoryArray(FanInSARDisplayMixin, xr.DataArray):
+    """Object-valued references whose selection resolves an independent grid."""
+
+    __slots__ = ("_faninsar_inventory",)
+
+    @classmethod
+    def from_inventory(
+        cls, array: xr.DataArray, inventory: InterferogramDataset
+    ) -> Self:
+        """Bind a reference array to the inventory that owns its grids."""
+        result = cls(
+            array.variable,
+            array._coords,
+            name=array.name,
+            indexes=array._indexes,
+            fastpath=True,
+        )
+        result._faninsar_inventory = inventory
+        return result
+
+    def sel(self, indexers: Any = None, **kwargs: Any) -> xr.DataArray:
+        """Select inventory labels and resolve scalar looks to a real raster."""
+        selected = self._faninsar_inventory.sel(indexers, **kwargs)
+        return selected[self.name]
+
+    def isel(self, indexers: Any = None, **kwargs: Any) -> xr.DataArray:
+        """Select inventory positions and resolve scalar looks to a real raster."""
+        selected = self._faninsar_inventory.isel(indexers, **kwargs)
+        return selected[self.name]
+
+    def copy(self, deep: bool = True, data: Any = None) -> xr.DataArray:
+        """Copy references, retaining selection binding only for unchanged data."""
+        array = xr.DataArray(
+            self.variable,
+            self._coords,
+            name=self.name,
+            indexes=self._indexes,
+            fastpath=True,
+        ).copy(deep=deep, data=data)
+        if data is not None:
+            return array
+        return _LookInventoryArray.from_inventory(array, self._faninsar_inventory)
+
+    def rename(self, new_name_or_name_dict: Any = None, **names: Any) -> xr.DataArray:
+        """Rename as a plain reference array when identity has changed."""
+        array = xr.DataArray(
+            self.variable,
+            self._coords,
+            name=self.name,
+            indexes=self._indexes,
+            fastpath=True,
+        )
+        return array.rename(new_name_or_name_dict, **names)
+
+
 class InterferogramDataset(_ProductDataset):
     """Lazy native xarray Dataset over committed interferograms."""
 
@@ -4815,6 +4885,30 @@ class InterferogramDataset(_ProductDataset):
         "_faninsar_looks_provider",
         "_faninsar_looks_variables",
     )
+
+    def __getitem__(self, key: Any) -> Any:
+        """Return grid references on inventories and native rasters on leaves."""
+        result = super().__getitem__(key)
+        leaves = getattr(self, "_faninsar_look_leaves", None)
+        if isinstance(key, str) and key in self.data_vars and leaves is not None:
+            return _LookInventoryArray.from_inventory(result, self)
+        if isinstance(result, InterferogramDataset) and leaves is not None:
+            names = set(result.data_vars)
+            result._faninsar_look_leaves = {
+                look: leaf[[name for name in leaf.data_vars if name in names]]
+                for look, leaf in leaves.items()
+            }
+            result._faninsar_look_variable_names = self._faninsar_look_variable_names
+        return result
+
+    def copy(self, deep: bool = False, data: Any = None) -> Self:
+        """Copy the inventory and retain unchanged independent-grid references."""
+        result = super().copy(deep=deep, data=data)
+        leaves = getattr(self, "_faninsar_look_leaves", None)
+        if leaves is not None and data is None:
+            result._faninsar_look_leaves = leaves.copy()
+            result._faninsar_look_variable_names = self._faninsar_look_variable_names
+        return result
 
     @classmethod
     def open(cls, path: str | Path, *, reader: Any, registry: Any = None) -> Self:
@@ -5045,7 +5139,7 @@ class InterferogramDataset(_ProductDataset):
                 if key not in {"drop", "method", "tolerance", "missing_dims"}
             }
         )
-        raw = _plain_dataset(self)
+        raw = _plain_dataset(self, deep=False)
         spatial = {
             key: combined.pop(key)
             for key in list(combined)
@@ -5086,12 +5180,26 @@ class InterferogramDataset(_ProductDataset):
         if spatial:
             # A multi-grid inventory has no shared spatial coordinate.
             getattr(raw, operation)(spatial, **options)
-        result = InterferogramDataset.from_dataset(selected)
         requested = [coerce_looks(value) for value in look_coord.values.tolist()]
         if len(set(requested)) != len(requested):
             message = "look inventory requires unique look identities"
             logger.error(message)
             raise ValueError(message)
+        for name in selected.data_vars:
+            entries = selected[name].attrs.get("faninsar:grid_dtypes")
+            if type(entries) is tuple and all(
+                type(entry) is tuple
+                and len(entry) == 2
+                and all(type(value) is str for value in entry)
+                for entry in entries
+            ):
+                labels = {str(look) for look in requested}
+                attrs = dict(selected[name].attrs)
+                attrs["faninsar:grid_dtypes"] = tuple(
+                    entry for entry in entries if entry[0] in labels
+                )
+                selected[name] = selected[name].assign_attrs(attrs)
+        result = _inventory_from_dataset(selected)
         result._faninsar_look_leaves = {look: leaves[look] for look in requested}
         result._faninsar_look_variable_names = self._faninsar_look_variable_names
         return result
@@ -5182,6 +5290,22 @@ class InterferogramDataset(_ProductDataset):
         valid_mask: InSARDataArray
 
 
+def _inventory_from_dataset(dataset: xr.Dataset) -> InterferogramDataset:
+    """Bind inventory metadata without copying broadcast reference storage."""
+    copied = decode_product_indexes(dataset.copy(deep=False))
+    result = InterferogramDataset._construct_direct(
+        copied._variables,
+        copied._coord_names,
+        copied._dims,
+        copied._attrs,
+        copied._indexes,
+        copied._encoding,
+    )
+    result._faninsar_source = None
+    result._faninsar_supports = {}
+    return result
+
+
 def build_look_inventory(
     leaves: Mapping[Any, InterferogramDataset],
 ) -> InterferogramDataset:
@@ -5226,9 +5350,44 @@ def build_look_inventory(
         set(_ifg_specs(known_optional))
         | {str(name) for leaf in normalized.values() for name in leaf.data_vars}
     )
-    dataset = xr.Dataset(coords={"pairs": pairs})
+    actual_names = sorted(
+        {str(name) for leaf in normalized.values() for name in leaf.data_vars}
+    )
+    references = {}
+    for name in actual_names:
+        values = np.empty(len(normalized), dtype=object)
+        for index, leaf in enumerate(normalized.values()):
+            values[index] = (
+                _GridRasterReference(leaf, name) if name in leaf.data_vars else None
+            )
+        present = [
+            (look, leaf._variables[name])
+            for look, leaf in normalized.items()
+            if name in leaf.data_vars
+        ]
+        attrs = dict(present[0][1].attrs)
+        for _, array in present[1:]:
+            attrs = {
+                key: value
+                for key, value in attrs.items()
+                if key in array.attrs and np.array_equal(value, array.attrs[key])
+            }
+        attrs["faninsar:grid_dtypes"] = tuple(
+            (str(look), str(array.dtype)) for look, array in present
+        )
+        attrs["faninsar:representation"] = (
+            "Grid references; select one look for raster data. "
+            "Use available(variable) for pair availability."
+        )
+        if all("pairs" in array.dims for _, array in present):
+            values = np.broadcast_to(values[:, None], (len(normalized), len(pairs)))
+            dims = ("looks", "pairs")
+        else:
+            dims = ("looks",)
+        references[name] = xr.Variable(dims, values, attrs=attrs, fastpath=True)
+    dataset = xr.Dataset(references, coords={"pairs": pairs})
     dataset = bind_look_index(dataset, list(normalized))
-    result = InterferogramDataset.from_dataset(dataset)
+    result = _inventory_from_dataset(dataset)
     result._faninsar_look_leaves = normalized
     result._faninsar_look_variable_names = frozenset(names)
     return result

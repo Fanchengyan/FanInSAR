@@ -234,7 +234,7 @@ def test_look_inventory_preserves_grid_scope_and_availability() -> None:
         xr.Dataset({"v": ("pairs", [20, 30])}, coords={"pairs": [B, C]})
     )
     inventory = build_look_inventory({(5, 1): first, (10, 2): second})
-    assert not inventory.data_vars
+    assert set(inventory.data_vars) == {"v"}
     assert not any(name.startswith("available_") for name in inventory.variables)
     assert inventory.looks is inventory.xindexes["looks"]
     assert isinstance(inventory.looks, Looks)
@@ -304,6 +304,44 @@ def test_scoped_inventory_leaf_roundtrip(tmp_path: Path) -> None:
         scoped.isel(looks=[0, 0])
 
 
+def test_inventory_variable_retains_pairs_and_native_grid_metadata() -> None:
+    """Variable-first pair selection reaches each independently gridded raster."""
+    from faninsar.network.readers._indexed import build_look_inventory
+
+    attrs = {"units": "1", "faninsar:role": "complex"}
+    first_values = np.arange(12, dtype=np.complex64).reshape(2, 2, 3)
+    second_values = (100 + np.arange(4, dtype=np.complex128)).reshape(2, 1, 2)
+    first = InterferogramDataset.from_dataset(
+        xr.Dataset(
+            {"complex": (("pairs", "y", "x"), first_values, attrs)},
+            coords={"pairs": [A, B], "y": [0, 1], "x": [0, 1, 2]},
+        )
+    )
+    second = InterferogramDataset.from_dataset(
+        xr.Dataset(
+            {"complex": (("pairs", "y", "x"), second_values, attrs)},
+            coords={"pairs": [B, C], "y": [0], "x": [0, 1]},
+        )
+    )
+    inventory = build_look_inventory({(5, 1): first, (10, 2): second})
+    variable = inventory.complex
+    assert variable.sizes["pairs"] == inventory.sizes["pairs"] == 3
+    assert variable.coords["pairs"].values.tolist() == [A, B, C]
+    assert inventory.pairs.names.tolist() == [A, B, C]
+    assert {"x", "y"}.isdisjoint(variable.dims)
+    assert {"x", "y"}.isdisjoint(variable.coords)
+    assert variable.attrs["units"] == "1"
+    assert variable.attrs["faninsar:role"] == "complex"
+    native_dtypes = variable.attrs["faninsar:grid_dtypes"]
+    assert {dtype for _, dtype in native_dtypes} == {"complex64", "complex128"}
+    for look, expected in (((5, 1), first_values[:1]), ((10, 2), second_values[1:])):
+        actual = variable.sel(pairs=[C, A]).sel(looks=look)
+        dataset_first = inventory.sel(pairs=[C, A], looks=look).complex
+        xr.testing.assert_equal(actual, dataset_first)
+        assert actual.dtype == expected.dtype
+        np.testing.assert_array_equal(actual.values, expected)
+
+
 def test_empty_grid_inventory_has_known_variable_availability() -> None:
     """Empty planned graphs still expose explicit zero-row availability."""
     from faninsar.network.readers._indexed import build_look_inventory
@@ -326,13 +364,13 @@ def test_inventory_sparse_custom_variable_and_selection() -> None:
         xr.Dataset({"other": ("pairs", [3])}, coords={"pairs": [C]})
     )
     inventory = build_look_inventory({(5, 1): first, (10, 2): second})
-    assert not inventory.data_vars
+    assert set(inventory.data_vars) == {"new_field", "other"}
     assert inventory.available("new_field").values.tolist() == [
         [True, True, False],
         [False, False, False],
     ]
     selected = inventory.sel(looks=[(10, 2), (5, 1)], pairs=[C, A])
-    assert not selected.data_vars
+    assert set(selected.data_vars) == {"new_field", "other"}
     assert selected.available("new_field").values.tolist() == [
         [False, False],
         [False, True],

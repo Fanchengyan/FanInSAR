@@ -325,6 +325,32 @@ def _variable(
     index: object = None,
 ) -> DisplayVariable:
     preview, details = _preview(variable, settings)
+    dtype = str(variable.dtype)
+    entries = variable.attrs.get("faninsar:grid_dtypes")
+    if dtype == "object" and type(entries) is tuple and entries:
+        bounded = entries[: settings.max_preview]
+        if all(
+            type(entry) is tuple
+            and len(entry) == 2
+            and all(type(value) is str for value in entry)
+            for entry in bounded
+        ):
+            pairs = [
+                (label[: settings.max_string], value[: settings.max_string])
+                for label, value in bounded
+            ]
+            dtypes = list(dict.fromkeys(value for _, value in pairs))
+            if len(entries) > len(bounded):
+                dtypes.append("...")
+            dtype = "/".join(dtypes)
+            preview = "per-look rasters"
+            details = (
+                preview
+                + ": "
+                + ", ".join(f"{label}: {value}" for label, value in pairs)
+            )
+            if len(entries) > len(bounded):
+                details += ", ..."
     pair_items = _bound_pair_items(index, settings)
     if pair_items is not None:
         preview = " ".join(pair_items)
@@ -362,7 +388,7 @@ def _variable(
         str(name),
         tuple(map(str, variable.dims)),
         tuple(variable.shape),
-        str(variable.dtype),
+        dtype,
         int(variable.nbytes),
         preview,
         details,

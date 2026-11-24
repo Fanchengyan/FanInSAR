@@ -38,9 +38,13 @@ valid and do not collide with group methods.
 Look factors are range-first: ``(5, 1)`` means five range looks and one
 azimuth look. With multiple committed grids, the default interferogram Dataset
 and Stack tree show a ``looks`` dimension containing the actual grid labels and
-per-grid availability. The grids can have different shapes, so the inventory
-contains metadata rather than a combined raster. Select one physical grid
-before reading raster values. A list of
+per-grid availability. ``.data_vars`` lists the scientific variables present
+across those grids, including custom variables; ``.available(variable)`` reports
+which pairs contain each one. The grids can have different shapes, so the
+inventory has no shared ``x`` or ``y`` coordinates. Select one physical grid
+before reading its native raster values, either with
+``inventory.sel(looks=(5, 1)).complex`` or
+``inventory.complex.sel(looks=(5, 1))``. A list of
 look tuples selects an ordered inventory, not a regridded raster. Selection does
 not resample, and a selected or detached view cannot expand its source support.
 For cropping, select the desired grid first, then use ``isel(y=..., x=...)``.

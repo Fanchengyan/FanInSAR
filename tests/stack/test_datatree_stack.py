@@ -73,7 +73,10 @@ def test_tree_refreshes_when_another_look_is_committed(
     leaf = stack["/interferograms/default"].dataset
     assert direct.sizes["looks"] == leaf.sizes["looks"] == 2
     assert leaf.xindexes["looks"].values == (Look(1, 1), Look(2, 2))
-    assert "complex" not in leaf.data_vars
+    assert "complex" in leaf.data_vars
+    assert set(direct.data_vars) == set(leaf.data_vars)
+    assert {"x", "y"}.isdisjoint(leaf.dims)
+    assert {"x", "y"}.isdisjoint(leaf.coords)
     assert "looks" in repr(direct)
     assert "looks" in repr(stack)
     assert "looks" in stack._repr_html_()
