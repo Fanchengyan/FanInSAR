@@ -1200,7 +1200,7 @@ def test_public_scenes_merge_bursts_sel_date_matches_raw_layout(
         )
     _publish_stack_layout(stack, source_ids=_PHYSICAL_IDS)
 
-    native = stack.scenes
+    native = stack.scenes.default
     assert isinstance(native, xr.Dataset)
     assert "bursts" in native.dims
     assert native.indexes["bursts"].names == ["bursts"]

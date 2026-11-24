@@ -106,7 +106,7 @@ def test_public_axes_are_plural_and_singular_aliases_are_rejected(
     tmp_path: Path,
 ) -> None:
     """Public dims, coords, sel, isel, and to_xarray use dates/pairs/bursts only."""
-    scenes = _stack_with_bursts(tmp_path).scenes
+    scenes = _stack_with_bursts(tmp_path).scenes.default
     assert dict(scenes.dims) == {"dates": 2, "bursts": 2, "y": 4, "x": 6}
     assert "date" not in scenes.dims
     assert "burst" not in scenes.dims
@@ -142,7 +142,7 @@ def test_public_axes_are_plural_and_singular_aliases_are_rejected(
 
     ifg_root = tmp_path / "ifg"
     ifg_root.mkdir()
-    ifgs = _stack_with_ifg(ifg_root).interferograms
+    ifgs = _stack_with_ifg(ifg_root).interferograms.default
     assert "pairs" in ifgs.dims
     assert "pair" not in ifgs.dims
     assert ifgs.sel(pairs="20240101_20240113").dims == {"y": 12, "x": 16}
@@ -158,7 +158,7 @@ def test_getattr_forwards_data_vars_and_coords_but_keeps_methods(
     """Attribute access returns native DataArrays; method names stay methods."""
     from faninsar.network.layers import ProductLayer
 
-    view = _stack_with_bursts(tmp_path).scenes
+    view = _stack_with_bursts(tmp_path).scenes.default
 
     def _forbidden(*_args: object, **_kwargs: object) -> object:
         message = "typed metadata access must not read a raster"
@@ -186,7 +186,7 @@ def test_mission_uses_sensor_name_not_legacy_headers_or_filenames(
 ) -> None:
     """Bound adapters supply Sensor.name; missing headers are not filename guesses."""
     stack = _stack_with_bursts(tmp_path)
-    s1 = stack.scenes
+    s1 = stack.scenes.default
     store = stack._scene_provider()["20240101"].store
     assert "faninsar:mission" not in store.properties
     assert s1.attrs["mission"] == "sentinel1"
@@ -217,7 +217,7 @@ def test_mission_uses_sensor_name_not_legacy_headers_or_filenames(
             }
         ],
     )
-    assert plain.scenes.attrs.get("mission") in {None, ""}
+    assert plain.scenes.default.attrs.get("mission") in {None, ""}
 
     nisar_paths = []
     for date_id in ("20240101", "20240113"):
@@ -245,14 +245,14 @@ def test_mission_uses_sensor_name_not_legacy_headers_or_filenames(
             }
         ],
     )
-    assert nisar.scenes.attrs["mission"] == "nisar"
+    assert nisar.scenes.default.attrs["mission"] == "nisar"
 
 
 def test_reference_available_labels_and_hidden_source_coords(
     tmp_path: Path,
 ) -> None:
     """Reference stays a scalar coord, available is inventory, labels are readable."""
-    view = _stack_with_bursts(tmp_path).scenes
+    view = _stack_with_bursts(tmp_path).scenes.default
     assert "reference" not in view.attrs
     assert "reference" in view.coords
     assert view.reference.values == np.datetime64("2024-01-01", "ns")
@@ -275,7 +275,7 @@ def test_provenance_is_detached_selection_aligned_metadata(
     from faninsar.network.layers import ProductLayer
 
     stack = _stack_with_bursts(tmp_path)
-    view = stack.scenes
+    view = stack.scenes.default
     write_ids = {
         date_id: stack._scene_provider()[date_id].store.write_id
         for date_id in ("20240101", "20240113")
@@ -401,7 +401,7 @@ def test_display_is_native_xarray(
     from faninsar.network.layers import ProductLayer
     from faninsar.network.readers import _indexed
 
-    view = _stack_with_bursts(tmp_path).scenes
+    view = _stack_with_bursts(tmp_path).scenes.default
 
     def _forbidden(*_args: object, **_kwargs: object) -> object:
         message = "display must not read a raster"
@@ -425,7 +425,7 @@ def test_display_is_native_xarray(
 
     ifg_root = tmp_path / "ifg"
     ifg_root.mkdir()
-    ifgs = _stack_with_ifg(ifg_root).interferograms
+    ifgs = _stack_with_ifg(ifg_root).interferograms.default
     assert "faninsar.RadarInterferogramDataset" in repr(ifgs)
     assert "faninsar.RadarInterferogramDataset" in ifgs._repr_html_()
 
@@ -436,7 +436,7 @@ def test_legacy_scenes_document_missing_physical_acquisitions(
     """Date-only construction does not invent AcquisitionKey values."""
     from faninsar.network.layers import ProductLayer
 
-    view = _stack_with_bursts(tmp_path).scenes
+    view = _stack_with_bursts(tmp_path).scenes.default
 
     def _forbidden(*_args: object, **_kwargs: object) -> object:
         message = "typed acquisition access must not read a raster"
@@ -461,7 +461,7 @@ def test_physical_acquisitions_follow_pinned_records_and_selection(
         )
     )
     stack = _stack_with_physical_acquisitions(tmp_path, records)
-    view = stack.scenes
+    view = stack.scenes.default
     assert isinstance(view, xr.Dataset)
     acquired = view.acquisitions
     assert isinstance(acquired, Acquisitions)
@@ -513,7 +513,7 @@ def test_same_day_physical_records_are_ambiguous(tmp_path: Path) -> None:
             _record("next-day", "20240113"),
         )
     )
-    view = _stack_with_physical_acquisitions(tmp_path, records).scenes
+    view = _stack_with_physical_acquisitions(tmp_path, records).scenes.default
     with pytest.raises(InvalidProcessingStateError, match="ambiguous"):
         _ = view.sel(dates=np.datetime64("2024-01-01")).acquisitions
     later = view.sel(dates=np.datetime64("2024-01-13")).acquisitions
@@ -530,7 +530,7 @@ def test_pin_copies_record_shaped_acquisition(tmp_path: Path) -> None:
         datetime(2024, 1, 13, 22, tzinfo=UTC),
     )
     stack = _stack_with_physical_acquisitions(tmp_path, Acquisitions((frozen, shaped)))
-    view = stack.scenes
+    view = stack.scenes.default
     acquired = view.acquisitions
     assert acquired[0] is frozen
     assert acquired[1] is not shaped
@@ -548,7 +548,7 @@ def test_ifg_and_merged_provenance_follows_committed_layout(tmp_path: Path) -> N
     ifg_root = tmp_path / "merged-ifg"
     ifg_root.mkdir()
     merged_stack = _stack_with_ifg(ifg_root)
-    merged_ifgs = merged_stack.interferograms
+    merged_ifgs = merged_stack.interferograms.default
     merged_prov = merged_ifgs.provenance
     assert "source_write_id" in merged_prov
     assert "local_tag" not in merged_prov
@@ -565,7 +565,7 @@ def test_ifg_and_merged_provenance_follows_committed_layout(tmp_path: Path) -> N
     burst_root.mkdir()
     burst_stack = _scene_stack(burst_root)
     _write_burst_ifgs(burst_stack)
-    burst_ifgs = burst_stack.interferograms
+    burst_ifgs = burst_stack.interferograms.default
     burst_prov = burst_ifgs.provenance
     assert set(burst_prov.dims) >= {"pairs", "bursts"}
     assert "source_write_id" in burst_prov

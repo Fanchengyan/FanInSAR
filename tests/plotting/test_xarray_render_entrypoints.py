@@ -46,7 +46,7 @@ def test_xarray_render_entry_points_follow_notebook_display(
             TimeSeriesDataset({"a": ("x", [1])}),
             "faninsar.TimeSeriesDataset",
         ),
-        (formatting_html.dataset_repr, stack.scenes, "faninsar.SceneDataset"),
+        (formatting_html.dataset_repr, stack.scenes.default, "faninsar.BurstRadarSceneDataset"),
         (formatting_html.dataset_repr, xr.Dataset({"a": ("x", [1])}), "xarray.Dataset"),
         (formatting_html.datatree_repr, stack, "faninsar._S1LocalStack"),
         (formatting_html.datatree_repr, xr.DataTree(), "xarray.DataTree"),

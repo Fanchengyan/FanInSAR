@@ -102,7 +102,7 @@ def test_scenes_returns_indexed_dataset_with_scientific_variables(
 ) -> None:
     """Public scenes is a Dataset view whose data_vars are science names."""
     stack = _stack_with_scenes(tmp_path)
-    scenes = stack.scenes
+    scenes = stack.scenes.default
     assert isinstance(scenes, xr.Dataset)
     assert list(scenes.data_vars) == [
         "slc",
@@ -133,7 +133,7 @@ def test_scenes_returns_indexed_dataset_with_scientific_variables(
 def test_scenes_date_coordinate_and_reference(tmp_path: Path) -> None:
     """Dates live on the dates axis; reference is the registration coordinate."""
     stack = _stack_with_scenes(tmp_path)
-    scenes = stack.scenes
+    scenes = stack.scenes.default
     assert _date_labels(scenes) == ["20240101", "20240113", "20240125"]
     assert "reference" not in scenes.attrs
     assert scenes.coords["reference"].values == np.datetime64("2024-01-01", "ns")
@@ -142,7 +142,7 @@ def test_scenes_date_coordinate_and_reference(tmp_path: Path) -> None:
 def test_scenes_sel_date_list_and_slice(tmp_path: Path) -> None:
     """sel(dates=) narrows the view by list or date slice and keeps the family."""
     stack = _stack_with_scenes(tmp_path)
-    scenes = stack.scenes
+    scenes = stack.scenes.default
 
     view = scenes.sel(dates=["2024-01-13", "2024-01-25"])
     assert isinstance(view, xr.Dataset)
@@ -160,7 +160,7 @@ def test_scenes_sel_date_list_and_slice(tmp_path: Path) -> None:
 def test_scenes_sel_scalar_drops_date_axis(tmp_path: Path) -> None:
     """A scalar date drops the axis; a one-element list keeps it."""
     stack = _stack_with_scenes(tmp_path)
-    scenes = stack.scenes
+    scenes = stack.scenes.default
 
     selected = scenes.sel(dates="20240113")
     listed = scenes.sel(dates=["20240113"])
@@ -177,7 +177,7 @@ def test_scenes_sel_scalar_drops_date_axis(tmp_path: Path) -> None:
 def test_scenes_sel_rejects_invalid_args(tmp_path: Path) -> None:
     """Sel() rejects unknown dates, empty slices, and retired singular aliases."""
     stack = _stack_with_scenes(tmp_path)
-    scenes = stack.scenes
+    scenes = stack.scenes.default
 
     with pytest.raises(
         (KeyError, ValueError, InvalidProcessingStateError), match="dates"
@@ -198,9 +198,9 @@ def test_scenes_repr_and_html_name_data_variables_not_raster_layers(
 ) -> None:
     """Repr/HTML describe scientific variables on a date axis, never Raster layers."""
     stack = _stack_with_scenes(tmp_path)
-    scenes = stack.scenes
+    scenes = stack.scenes.default
     text = repr(scenes)
-    assert "<faninsar.SceneDataset>" in text
+    assert "<faninsar.RadarSceneDataset>" in text
     assert "Data variables:" in text
     with xr.set_options(display_default_indexes=True):
         html = scenes._repr_html_()
@@ -226,7 +226,7 @@ def test_scene_metadata_display_does_not_read_or_materialize(
     from faninsar.network.layers import ProductLayer
 
     stack = _stack_with_scenes(tmp_path)
-    scenes = stack.scenes
+    scenes = stack.scenes.default
 
     def explode(*_args: object, **_kwargs: object) -> None:
         msg = "metadata display must not read samples"
@@ -238,7 +238,7 @@ def test_scene_metadata_display_does_not_read_or_materialize(
     text = repr(scenes)
     with xr.set_options(display_default_indexes=True):
         html = scenes._repr_html_()
-    assert "<faninsar.SceneDataset>" in text
+    assert "<faninsar.RadarSceneDataset>" in text
     assert "Data variables" in html
     assert "Indexes" in html
     assert "Attributes" in html
@@ -251,7 +251,7 @@ def test_scene_metadata_display_does_not_read_or_materialize(
 def test_unknown_mission_public_view_is_collapsed_mosaic(tmp_path: Path) -> None:
     """Without a bound mission, public scenes do not fabricate a burst axis."""
     stack = _stack_with_scenes(tmp_path, mission=False)
-    scenes = stack.scenes
+    scenes = stack.scenes.default
     assert isinstance(scenes, xr.Dataset)
     assert "bursts" not in scenes.sizes
     assert list(scenes.data_vars) == [

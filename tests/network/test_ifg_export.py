@@ -92,7 +92,7 @@ def _ifg_stack(tmp_path: Path) -> LocalStack:
 
 def _public_pair(stack: LocalStack) -> xr.Dataset:
     """Return the public Dataset view narrowed to the committed pair."""
-    view = stack.interferograms.sel(pairs=PAIR)
+    view = stack.interferograms.default.sel(pairs=PAIR)
     assert isinstance(view, xr.Dataset)
     return view
 
@@ -227,22 +227,22 @@ def test_ifg_collection_groups_once_and_preserves_failures(tmp_path: Path) -> No
 
     stack = _ifg_stack(tmp_path)
     root = tmp_path / "batch"
-    report = stack.interferograms[["wrapped_phase"]].fis.to_cog(path=root)
+    report = stack.interferograms.default[["wrapped_phase"]].fis.to_cog(path=root)
 
     assert report.complete
     written = report.paths[0]
     assert written == (root / PAIR / "wrapped_phase_20240101-20240113_radar.cog.tif")
     assert rasterio.open(written).count == 1
 
-    second = stack.interferograms[["wrapped_phase"]].fis.to_cog(path=root)
+    second = stack.interferograms.default[["wrapped_phase"]].fis.to_cog(path=root)
     assert second.items[0].status == "skipped"
 
     with pytest.raises(Exception, match=r"exact \.tif"):
-        stack.interferograms[["complex", "wrapped_phase"]].fis.to_cog(
+        stack.interferograms.default[["complex", "wrapped_phase"]].fis.to_cog(
             path=tmp_path / "bad.tif"
         )
     with pytest.raises(KeyError):
-        stack.interferograms[["nope"]]
+        stack.interferograms.default[["nope"]]
 
 
 def test_report_preserves_request_order_across_skip_and_write(tmp_path: Path) -> None:
@@ -299,7 +299,7 @@ def test_invalid_custom_mask_is_not_hidden_by_an_existing_target(
 def test_public_ifg_has_pair_dimension_and_endpoint_coords(tmp_path: Path) -> None:
     """Public interferograms expose pair as an axis and primary/secondary coords."""
     stack = _ifg_stack(tmp_path)
-    view = stack.interferograms
+    view = stack.interferograms.default
     assert isinstance(view, xr.Dataset)
     assert "pairs" in view.dims
     assert list(view.coords["pairs"].values) == [PAIR]

@@ -124,7 +124,7 @@ def test_product_datasets_preserve_native_lazy_layout(tmp_path: Path) -> None:
     ifg_root = tmp_path / "ifg"
     ifg_root.mkdir()
     for view in (
-        _stack_with_bursts(scene_root).scenes,
-        _stack_with_ifg(ifg_root).interferograms,
+        _stack_with_bursts(scene_root).scenes.default,
+        _stack_with_ifg(ifg_root).interferograms.default,
     ):
         _assert_native_layout(view, view.to_xarray())

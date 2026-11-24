@@ -33,7 +33,7 @@ def test_transformed_cog_uses_current_values_and_original_support(
 ) -> None:
     """Filling invalid values must retain their exclusion from support."""
     stack = _stack_with_bursts(tmp_path)
-    source = stack.scenes.slc.isel(dates=0, bursts=0, y=slice(0, 2), x=slice(0, 3))
+    source = stack.scenes.default.slc.isel(dates=0, bursts=0, y=slice(0, 2), x=slice(0, 3))
     source.fis.to_cog(tmp_path / "raw.tif")
     transformed = source.fillna(42).real * 3
     transformed.attrs = dict(source.attrs)
@@ -52,7 +52,7 @@ def test_transformed_cog_uses_current_values_and_original_support(
 def test_transformed_array_without_labels_requires_a_mask(tmp_path: Path) -> None:
     """Dropped labels cannot silently mark invalid indexed samples as valid."""
     stack = _stack_with_bursts(tmp_path)
-    array = stack.scenes.slc.isel(dates=0, bursts=0, drop=True).fillna(0)
+    array = stack.scenes.default.slc.isel(dates=0, bursts=0, drop=True).fillna(0)
     with pytest.raises(InvalidProcessingStateError, match="explicit mask"):
         array.fis.to_cog(tmp_path / "unknown-support.tif")
 
@@ -61,7 +61,7 @@ def test_vectorized_native_selection_does_not_claim_cartesian_sources(
     tmp_path: Path,
 ) -> None:
     """Native vectorized indexing still works without a false provenance claim."""
-    dataset = _stack_with_bursts(tmp_path).scenes
+    dataset = _stack_with_bursts(tmp_path).scenes.default
     points = xr.DataArray([0, 1], dims="points")
     selected = dataset.isel(dates=points, bursts=points)
     assert selected.slc.dims == ("points", "y", "x")
@@ -74,7 +74,7 @@ def test_full_native_array_resolves_a_qualified_geocode_layer(
 ) -> None:
     """Geocoding receives the scientific layer only for unchanged values."""
     stack = _stack_with_ifg(tmp_path)
-    layer = stack.interferograms.wrapped_phase.sel(pairs="20240101_20240113")
+    layer = stack.interferograms.default.wrapped_phase.sel(pairs="20240101_20240113")
     expected = stack._interferogram_provider()["20240101_20240113"].wrapped_phase
 
     def capture(product: ProductLayer, **_kwargs: object) -> ProductLayer:
@@ -117,7 +117,7 @@ def test_maskless_ifg_burst_padding_is_not_valid(tmp_path: Path) -> None:
         grid_shape=FRAME,
         replace_existing=True,
     )
-    selected = stack.interferograms.sel(bursts=("IW2", SECOND_ID)).isel(pairs=0)
+    selected = stack.interferograms.default.sel(bursts=SECOND_ID).isel(pairs=0)
     np.testing.assert_array_equal(selected.valid_mask[:, :8].values, False)
     np.testing.assert_array_equal(selected.valid_mask[:, 8:].values, True)
     np.testing.assert_array_equal(selected.complex[:, 8:].values, 0)
@@ -127,7 +127,7 @@ def test_old_burst_selection_does_not_switch_to_new_merged_pair(tmp_path: Path) 
     """Publishing a whole Pair cannot widen a previously selected Burst."""
     stack = _scene_stack(tmp_path)
     _write_burst_ifgs(stack)
-    subset = stack.interferograms.sel(bursts=[("IW1", FIRST_ID)])
+    subset = stack.interferograms.default.sel(bursts=[FIRST_ID])
     reference = stack._scene_provider()[PAIR[0]].store
     secondary = stack._scene_provider()[PAIR[1]].store
     write_ifg_artifact(
@@ -183,27 +183,27 @@ def test_empty_burst_observation_stays_missing_after_merge(tmp_path: Path) -> No
         grid_shape=FRAME,
     )
 
-    merged = stack.interferograms.fis.merge_bursts()
+    merged = stack.interferograms.default.fis.merge_bursts()
     last = merged.sel(pairs="_".join(pair))
     assert np.isnan(last.complex[:, :8].values).all()
     np.testing.assert_array_equal(last.complex[:, 8:].values, 3)
     pair_ids = ["_".join(pair), "_".join(PAIR)]
     scalar_burst = (
-        stack.interferograms.sel(pairs=pair_ids).isel(bursts=0).fis.merge_bursts()
+        stack.interferograms.default.sel(pairs=pair_ids).isel(bursts=0).fis.merge_bursts()
     )
     missing = scalar_burst.sel(pairs="_".join(pair))
     assert missing.attrs["representation"] == "merged"
-    assert scalar_burst.pairs.values.tolist() == pair_ids
+    assert scalar_burst.pairs.names.tolist() == pair_ids[::-1]
     assert np.isnan(missing.complex.values).all()
     assert not missing.valid_mask.values.any()
-    np.testing.assert_array_equal(scalar_burst.isel(pairs=1).complex[:, :8].values, 1)
+    np.testing.assert_array_equal(scalar_burst.isel(pairs=0).complex[:, :8].values, 1)
 
 
-def test_plain_tree_leaf_preserves_native_subset_merge(tmp_path: Path) -> None:
-    """DataTree extraction and native slice preserve exact source selection."""
+def test_public_leaf_preserves_native_subset_merge(tmp_path: Path) -> None:
+    """The public leaf and native slice preserve exact source selection."""
     stack = _scene_stack(tmp_path)
-    dataset = stack["/scenes"].to_dataset()
-    narrowed = dataset.sel(subswath="IW1").isel(y=slice(0, 2))
+    dataset = stack.scenes.default
+    narrowed = dataset.sel(bursts=[FIRST_ID]).isel(y=slice(0, 2))
     merged = narrowed.fis.merge_bursts()
     values = merged.sel(dates=np.datetime64("2024-01-13")).slc.values
     assert values.shape == (2, 16)
@@ -215,7 +215,7 @@ def test_native_amplitude_dataarray_merge_matches_dataset_for_all_dates_and_orde
     tmp_path: Path,
 ) -> None:
     """DataArray merging stays lazy and matches its Dataset source selection."""
-    native = _scene_stack(tmp_path).scenes
+    native = _scene_stack(tmp_path).scenes.default
     expected = native.fis.merge_bursts().amplitude
 
     merged = native.amplitude.fis.merge_bursts()
@@ -236,7 +236,7 @@ def test_native_amplitude_dataarray_merge_preserves_scalar_date_coordinate(
     tmp_path: Path,
 ) -> None:
     """A scalar date label survives DataArray merging with default drop=False."""
-    native = _scene_stack(tmp_path).scenes
+    native = _scene_stack(tmp_path).scenes.default
     selected = native.amplitude.isel(dates=0)
     merged = selected.fis.merge_bursts()
     expected = native.fis.merge_bursts().isel(dates=0).amplitude
@@ -262,7 +262,7 @@ def test_native_ifg_dataarray_merge_preserves_scalar_pair_coordinate(
     """A scalar pair label survives DataArray merging for interferograms."""
     stack = _scene_stack(tmp_path)
     _write_burst_ifgs(stack)
-    native = stack.interferograms
+    native = stack.interferograms.default
     selected = native["complex"].sel(pairs="_".join(PAIR))
     merged = selected.fis.merge_bursts()
     expected = native.fis.merge_bursts().sel(pairs="_".join(PAIR))["complex"]
@@ -278,7 +278,7 @@ def test_native_amplitude_dataarray_merge_rejects_transformed_and_standalone_val
     tmp_path: Path,
 ) -> None:
     """Typed expressions merge while standalone arrays remain unqualified."""
-    native = _scene_stack(tmp_path).scenes
+    native = _scene_stack(tmp_path).scenes.default
 
     transformed = native.amplitude + 1
     xr.testing.assert_equal(
@@ -292,11 +292,11 @@ def test_open_burst_views_reject_replaced_layout(tmp_path: Path) -> None:
     """An older scientific view cannot adopt a new layout generation."""
     stack = _scene_stack(tmp_path)
     _write_burst_ifgs(stack)
-    original_scenes, original_ifgs = stack.scenes, stack.interferograms
+    original_scenes, original_ifgs = stack.scenes.default, stack.interferograms.default
     _publish_stack_layout(stack, source_ids=(FIRST_ID, SECOND_ID))
     for original, current in (
-        (original_scenes, stack.scenes),
-        (original_ifgs, stack.interferograms),
+        (original_scenes, stack.scenes.default),
+        (original_ifgs, stack.interferograms.default),
     ):
         with pytest.raises(InvalidProcessingStateError, match="replaced merge layout"):
             original.fis.merge_bursts()

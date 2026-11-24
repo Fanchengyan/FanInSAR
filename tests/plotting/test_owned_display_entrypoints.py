@@ -68,7 +68,7 @@ def test_real_owned_displays_do_not_use_native_renderers_or_compute(
     from faninsar.network.readers import _indexed
     from tests.network.test_indexed_collections import _stack_with_bursts
 
-    view = _stack_with_bursts(tmp_path).scenes
+    view = _stack_with_bursts(tmp_path).scenes.default
     lazy = TimeSeriesDataset(
         {
             "value": (

@@ -50,7 +50,7 @@ class _View(xr.DataArray):
 def test_current_values_selection_and_integer_dtype(tmp_path: Path) -> None:
     """Selected transformed values retain their dtype, support, and date order."""
     stack = _scene_stack(tmp_path)
-    dataset = stack.scenes.isel(dates=[2, 0], x=slice(2, 14))
+    dataset = stack.scenes.default.isel(dates=[2, 0], x=slice(2, 14))
     source = _source_view(dataset)
     raw = dataset.amplitude.astype(np.int16) * np.int16(3)
     support = dataset.valid_mask
@@ -69,7 +69,7 @@ def test_current_values_selection_and_integer_dtype(tmp_path: Path) -> None:
 def test_scalar_burst_bool_support_is_not_resurrected(tmp_path: Path) -> None:
     """A selected burst and expression mask stay authoritative after merging."""
     stack = _scene_stack(tmp_path)
-    dataset = stack.scenes.sel(bursts=[("IW1", FIRST_ID)]).isel(dates=0)
+    dataset = stack.scenes.default.sel(bursts=[FIRST_ID]).isel(dates=0)
     source = _source_view(dataset)
     raw = dataset.amplitude > 0
     support = dataset.valid_mask & (dataset.x != 3)
@@ -115,10 +115,10 @@ def test_midpoint_and_fallback_follow_current_support(tmp_path: Path) -> None:
     publish_merge_layout(
         stack.config.work_dir / "layout" / str(stack.reference), layout, overwrite=True
     )
-    dataset = stack.scenes.isel(dates=1, bursts=[1, 0], x=slice(6, 10))
+    dataset = stack.scenes.default.isel(dates=1, bursts=[1, 0], x=slice(6, 10))
     source = _source_view(dataset)
     values = dataset.amplitude * 10
-    valid = dataset.valid_mask & ~((dataset.burst_id == FIRST_ID) & (dataset.x == 7))
+    valid = dataset.valid_mask & ~((dataset.bursts == FIRST_ID) & (dataset.x == 7))
     result = merge_current_array(_View.from_array(values, source=source, support=valid))
     np.testing.assert_array_equal(result.compute().values[0], [10, 20, 20, 20])
     assert result._faninsar_support.compute().values.all()
@@ -131,7 +131,7 @@ def test_layout_read_is_deferred_and_bounded(
     from faninsar.network.readers import _merge_views
 
     stack = _scene_stack(tmp_path)
-    dataset = stack.scenes.isel(dates=0, y=slice(2, 4), x=slice(3, 7))
+    dataset = stack.scenes.default.isel(dates=0, y=slice(2, 4), x=slice(3, 7))
     source = _source_view(dataset)
     calls: list[tuple[list[int], list[int]]] = []
     original = _merge_views._layout_pixels
@@ -158,7 +158,7 @@ def test_current_values_do_not_reread_original_payload(
     from faninsar.network.readers._indexed import _ObservationSource
 
     stack = _scene_stack(tmp_path)
-    dataset = stack.scenes.isel(dates=0)
+    dataset = stack.scenes.default.isel(dates=0)
     source = _source_view(dataset)
     current = xr.full_like(dataset.amplitude, 7)
     result = merge_current_array(

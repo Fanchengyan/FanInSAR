@@ -96,7 +96,7 @@ def test_scene_metadata_is_a_real_dataset_without_reads(
         raise AssertionError(message)
 
     monkeypatch.setattr(ProductLayer, "read", _forbidden)
-    view = stack.scenes
+    view = stack.scenes.default
     assert isinstance(view, xr.Dataset)
     assert view.dims == {
         "dates": 2,
@@ -149,7 +149,7 @@ def test_scene_metadata_is_a_real_dataset_without_reads(
 
 def test_scene_availability_follows_observation_selection(tmp_path: Path) -> None:
     """Inventory and layer availability retain selected observation axes only."""
-    view = _stack_with_bursts(tmp_path).scenes
+    view = _stack_with_bursts(tmp_path).scenes.default
     inventory = view.available()
     assert type(inventory) is xr.DataArray
     assert inventory.dtype == np.dtype(bool)
@@ -171,7 +171,7 @@ def test_scene_availability_follows_observation_selection(tmp_path: Path) -> Non
 def test_scene_native_scalar_and_list_selection(tmp_path: Path) -> None:
     """Scalar selection drops the axis; a list keeps it and preserves order."""
     stack = _stack_with_bursts(tmp_path)
-    view = stack.scenes
+    view = stack.scenes.default
     scalar = view.sel(dates=np.datetime64("2024-01-13"))
     assert scalar.dims == {"bursts": 2, "y": 4, "x": 6}
     assert scalar.coords["dates"].values == np.datetime64("2024-01-13", "ns")
@@ -201,7 +201,7 @@ def test_scene_native_scalar_and_list_selection(tmp_path: Path) -> None:
 def test_scene_multiindex_subswath_and_full_tuple_selection(tmp_path: Path) -> None:
     """Standard MultiIndex level selection and full-tuple selection both work."""
     stack = _stack_with_bursts(tmp_path)
-    view = stack.scenes
+    view = stack.scenes.default
     subswath = view.isel(bursts=view.subswath == "IW1")
     assert subswath.sizes["bursts"] == 1
     full = view.sel(bursts=["IW2-200"])
@@ -218,7 +218,7 @@ def test_scene_window_read_is_bounded_and_support_is_authoritative(
     from faninsar.network.layers import ProductLayer
 
     stack = _stack_with_bursts(tmp_path)
-    view = stack.scenes
+    view = stack.scenes.default
     windows: list[tuple[int, int, int, int] | None] = []
     original = ProductLayer.read
 
@@ -257,11 +257,11 @@ def test_scene_window_read_is_bounded_and_support_is_authoritative(
 def test_scene_list_variable_selection_keeps_family_export(tmp_path: Path) -> None:
     """Double brackets keep the domain family and its export operation."""
     stack = _stack_with_bursts(tmp_path)
-    selected = stack.scenes[["amplitude", "phase"]]
+    selected = stack.scenes.default[["amplitude", "phase"]]
     assert isinstance(selected, xr.Dataset)
     assert list(selected.data_vars) == ["amplitude", "phase"]
     assert callable(selected.to_cog)
-    narrow = stack.scenes.isel(dates=0, bursts=0)[["amplitude"]]
+    narrow = stack.scenes.default.isel(dates=0, bursts=0)[["amplitude"]]
     assert narrow.dims == {"y": 4, "x": 6}
     report = narrow.to_cog(path=tmp_path / "export")
     assert report.complete
@@ -274,7 +274,7 @@ def test_scene_export_rejects_unmerged_multiburst(tmp_path: Path) -> None:
     """A multi-burst selection must be narrowed or explicitly merged first."""
     stack = _stack_with_bursts(tmp_path)
     with pytest.raises(Exception, match="merge_bursts"):
-        stack.scenes.sel(dates=np.datetime64("2024-01-01")).to_cog(
+        stack.scenes.default.sel(dates=np.datetime64("2024-01-01")).to_cog(
             path=tmp_path / "export"
         )
 
@@ -282,7 +282,7 @@ def test_scene_export_rejects_unmerged_multiburst(tmp_path: Path) -> None:
 def test_scene_merge_bursts_is_a_new_merged_view(tmp_path: Path) -> None:
     """merge_bursts produces a bounded merged view and is idempotent after."""
     stack = _stack_with_bursts(tmp_path)
-    merged = stack.scenes.merge_bursts()
+    merged = stack.scenes.default.merge_bursts()
     assert merged.dims == {"dates": 2, "y": 4, "x": 6}
     assert merged.attrs["representation"] == "merged"
     assert not hasattr(merged, "merge_bursts")
@@ -293,7 +293,7 @@ def test_scene_drop_true_bindings_survive_export(tmp_path: Path) -> None:
     import rasterio
 
     stack = _stack_with_bursts(tmp_path)
-    narrow = stack.scenes.sel(dates=np.datetime64("2024-01-13"), drop=True).isel(
+    narrow = stack.scenes.default.sel(dates=np.datetime64("2024-01-13"), drop=True).isel(
         bursts=0
     )[["amplitude"]]
     assert narrow.dims == {"y": 4, "x": 6}
@@ -311,7 +311,7 @@ def test_scene_reverse_rejected_and_positive_stride_is_correct(
 ) -> None:
     """Reverse indexers are rejected explicitly; forward strides read correctly."""
     stack = _stack_with_bursts(tmp_path)
-    view = stack.scenes
+    view = stack.scenes.default
     reversed_values = (
         view.isel(dates=0, bursts=0, y=0, x=slice(None, None, -1)).slc.compute().values
     )
@@ -393,7 +393,7 @@ def test_scene_geo_pixel_centers_and_export_affine(tmp_path: Path) -> None:
             }
         ],
     )
-    view = stack.scenes
+    view = stack.scenes.default
     np.testing.assert_allclose(
         view.coords["x"].values,
         np.asarray([361430.0, 361434.0, 361438.0]),
@@ -417,7 +417,7 @@ def test_export_reads_raw_values_plus_hidden_support(tmp_path: Path) -> None:
     import rasterio
 
     stack = _stack_with_bursts(tmp_path)
-    narrow = stack.scenes.isel(dates=0, bursts=0)[["amplitude"]]
+    narrow = stack.scenes.default.isel(dates=0, bursts=0)[["amplitude"]]
     report = narrow.to_cog(path=tmp_path / "export")
     assert report.complete
     with rasterio.open(report.paths[0]) as dataset:
@@ -476,7 +476,7 @@ def test_scene_chunk_window_is_bounded_on_large_grid(
 
     monkeypatch.setattr(ProductLayer, "read", _record)
     values = (
-        stack.scenes.isel(dates=0, bursts=0, y=slice(10, 12), x=slice(20, 23))
+        stack.scenes.default.isel(dates=0, bursts=0, y=slice(10, 12), x=slice(20, 23))
         .slc.compute()
         .values
     )
@@ -497,7 +497,7 @@ def test_committed_reference_geometry_is_a_2d_dataset_variable(
     stack = _stack_with_geometry(tmp_path)
     # Materialize the committed Reference geometry through the private provider.
     _ = stack._scene_provider().incidence.read()
-    view = stack.scenes
+    view = stack.scenes.default
     assert "latitude" in view.data_vars
     assert view["latitude"].dims == ("y", "x")
     assert view["latitude"].shape == view["slc"].shape[-2:]
@@ -521,4 +521,4 @@ def test_corrupt_declared_source_raises_on_compute(
 
     monkeypatch.setattr(ProductLayer, "read", _corrupt)
     with pytest.raises(InvalidProcessingStateError, match="damaged"):
-        stack.scenes.isel(dates=0, bursts=0, y=0, x=0).slc.compute()
+        stack.scenes.default.isel(dates=0, bursts=0, y=0, x=0).slc.compute()

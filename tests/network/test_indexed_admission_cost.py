@@ -139,7 +139,7 @@ def test_public_ifg_metadata_parses_planned_network_once(
 
     monkeypatch.setattr(Pairs, "from_names", classmethod(_counting))
     monkeypatch.setattr(Pairs, "to_names", _counting_names)
-    view = stack.interferograms
+    view = stack.interferograms.default
     assert view.sizes["pairs"] == len(PAIR_NAMES)
     assert len(calls) <= 1, (
         "public IFG metadata reconstructed the planned network "
@@ -180,7 +180,7 @@ def test_public_ifg_metadata_deduplicates_endpoint_scene_admission(
         return original(path, *args, **kwargs)
 
     monkeypatch.setattr(product_module, "_read_product_item", _counting)
-    view = stack.interferograms
+    view = stack.interferograms.default
     assert view.sizes["pairs"] == len(PAIR_NAMES)
 
     scene_roots = [stack.config.work_dir / "coreg" / date_id for date_id in DATES]
@@ -198,7 +198,7 @@ def test_public_ifg_metadata_rechecks_replaced_reference_on_next_admission(
     from faninsar.processing.errors import InvalidProcessingStateError
 
     stack = _stack_with_committed_ifgs(tmp_path)
-    assert stack.interferograms.sizes["pairs"] == len(PAIR_NAMES)
+    assert stack.interferograms.default.sizes["pairs"] == len(PAIR_NAMES)
     write_scene(
         stack.config.work_dir / "coreg" / DATES[0],
         date_id=DATES[0],
@@ -216,7 +216,7 @@ def test_public_ifg_metadata_rechecks_replaced_reference_on_next_admission(
         overwrite=True,
     )
     with pytest.raises(InvalidProcessingStateError, match="replaced Reference"):
-        _ = stack.interferograms
+        _ = stack.interferograms.default
 
 
 def test_public_ifg_metadata_admits_ordinary_unwrap_once(
@@ -235,7 +235,7 @@ def test_public_ifg_metadata_admits_ordinary_unwrap_once(
         return original(path, *args, **kwargs)
 
     monkeypatch.setattr(product_module, "_read_product_item", _counting)
-    view = stack.interferograms
+    view = stack.interferograms.default
     assert calls.count(unwrap_root) == 1
     np.testing.assert_allclose(
         view["unwrapped_phase"].sel(pairs=PAIR_NAMES[0]).compute(), 0.2
@@ -264,7 +264,7 @@ def test_public_ifg_metadata_excludes_stale_ordinary_unwrap(tmp_path: Path) -> N
         valid_mask=np.ones(SHAPE, dtype=bool),
         replace_existing=True,
     )
-    view = stack.interferograms
+    view = stack.interferograms.default
     assert "unwrapped_phase" not in view
     assert "connected_components" not in view
 
@@ -276,7 +276,7 @@ def test_indexed_repr_html_honors_xarray_text_display_style(
     from faninsar.network.layers import ProductLayer
 
     stack = _stack_with_committed_ifgs(tmp_path)
-    view = stack.interferograms
+    view = stack.interferograms.default
 
     def _forbidden(*_args: object, **_kwargs: object) -> object:
         message = "rendering must not read a raster"
@@ -307,7 +307,7 @@ def test_ifg_display_and_support_do_not_tokenize_reader(
 
     from faninsar.network.readers._indexed import _VariableArray
 
-    view = _stack_with_committed_ifgs(tmp_path).interferograms
+    view = _stack_with_committed_ifgs(tmp_path).interferograms.default
     original_tokenize = dask_core.tokenize
 
     def _guard_tokenize(*args: Any, **kwargs: Any) -> str:

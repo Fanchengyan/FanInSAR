@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 
 def test_transformed_array_merge_uses_current_values(tmp_path: Path) -> None:
     """A reordered lazy expression merges its own values and preserves dtype."""
-    amplitude = _scene_stack(tmp_path).scenes.amplitude.isel(dates=[2, 0])
+    amplitude = _scene_stack(tmp_path).scenes.default.amplitude.isel(dates=[2, 0])
     transformed = amplitude * np.float32(2)
     merged = transformed.merge_bursts()
     assert merged.dtype == transformed.dtype
@@ -27,7 +27,7 @@ def test_transformed_array_merge_uses_current_values(tmp_path: Path) -> None:
 
 def test_array_selection_and_where_preserve_support(tmp_path: Path) -> None:
     """Scalar and list selection retain native dimensions and effective support."""
-    array = _scene_stack(tmp_path).scenes.amplitude
+    array = _scene_stack(tmp_path).scenes.default.amplitude
     selected = array.isel(dates=0, drop=True).isel(bursts=[0])
     assert "dates" not in selected.coords
     assert selected.sizes["bursts"] == 1
@@ -40,7 +40,7 @@ def test_array_selection_and_where_preserve_support(tmp_path: Path) -> None:
 
 def test_binary_expression_intersects_independent_support(tmp_path: Path) -> None:
     """Matching physical selections retain only samples valid on both sides."""
-    amplitude = _scene_stack(tmp_path).scenes.amplitude.isel(dates=0)
+    amplitude = _scene_stack(tmp_path).scenes.default.amplitude.isel(dates=0)
     left = amplitude.where(amplitude.x < 6)
     right = amplitude.where(amplitude.x >= 2)
     result = (left + right).merge_bursts()
@@ -70,7 +70,7 @@ def test_geographic_dataset_support_follows_selection() -> None:
 
 def test_dataset_expression_merges_current_variable_values(tmp_path: Path) -> None:
     """Dataset arithmetic and masking use current values and variable support."""
-    source = _scene_stack(tmp_path).scenes[["amplitude"]].isel(dates=[2, 0])
+    source = _scene_stack(tmp_path).scenes.default[["amplitude"]].isel(dates=[2, 0])
     expression = (source * np.float32(3)).where(source.x < 10)
     result = expression.merge_bursts()
     amplitude = result.amplitude
@@ -96,7 +96,7 @@ def test_merge_reads_only_selected_layout_chunks(
 
     monkeypatch.setattr(_merge_views, "_layout_pixels", record)
     array = (
-        _scene_stack(tmp_path).scenes.amplitude.isel(dates=0).chunk({"y": 2, "x": 4})
+        _scene_stack(tmp_path).scenes.default.amplitude.isel(dates=0).chunk({"y": 2, "x": 4})
     )
     merged = (array * np.float32(2)).merge_bursts()
     merged.isel(y=slice(0, 2), x=slice(0, 4)).compute()
@@ -106,7 +106,7 @@ def test_merge_reads_only_selected_layout_chunks(
 
 def test_incompatible_burst_selection_loses_merge_capability(tmp_path: Path) -> None:
     """Arithmetic cannot merge operands selected from different bursts."""
-    array = _scene_stack(tmp_path).scenes.amplitude.isel(dates=0)
+    array = _scene_stack(tmp_path).scenes.default.amplitude.isel(dates=0)
     left = array.isel(bursts=0, drop=True)
     right = array.isel(bursts=1, drop=True)
     assert not hasattr(left + right, "merge_bursts")

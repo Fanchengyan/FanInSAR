@@ -249,7 +249,7 @@ def test_selected_scene_expression_merge_geocode_and_cog(
         scope=_merge_scope(stack),
     )
     publish_merge_layout(stack.config.work_dir / "layout" / stack.reference, layout)
-    source = stack.scenes.amplitude.isel(dates=[1, 0])
+    source = stack.scenes.default.amplitude.isel(dates=[1, 0])
     radar = (source * np.float32(2)).where(source.x < 64).merge_bursts()
     geo = radar.geocode(grid=stack._geocode_destination_grid(None))
     assert geo.dates.values.tolist() == source.dates.values.tolist()
@@ -272,7 +272,7 @@ def test_selected_scene_expression_merge_geocode_and_cog(
 def test_direct_dataset_geocode_executes_without_product_write(stack: Stack) -> None:
     """Selected current variables geocode lazily on the declared grid."""
     _write_ifg(stack)
-    source = stack.interferograms[["amplitude", "coherence"]].isel(pairs=0)
+    source = stack.interferograms.default[["amplitude", "coherence"]].isel(pairs=0)
     target = stack._geocode_destination_grid(None)
     geo = (source * np.float32(2)).geocode(grid=target)
     assert geo.amplitude.data.chunks is not None
@@ -1674,7 +1674,7 @@ def test_layer_to_cog_embeds_persisted_support_not_finiteness(
         overwrite=True,
     )
 
-    report = stack.scenes.sel(dates="20240101")[["slc"]].to_cog(
+    report = stack.scenes.default.sel(dates="20240101")[["slc"]].to_cog(
         path=tmp_path / "support"
     )
     written = report.paths[0]
@@ -1757,7 +1757,7 @@ def test_scene_export_entry_points_agree(stack: Stack, tmp_path: Path) -> None:
         overwrite=True,
     )
 
-    selected = stack.scenes.sel(dates="20240101")
+    selected = stack.scenes.default.sel(dates="20240101")
     assert "dates" not in selected.dims
     assert {"slc", "amplitude", "intensity", "phase", "valid_mask"} <= set(
         selected.data_vars

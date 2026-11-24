@@ -11,7 +11,9 @@ REQUIRED_NAMES = {
     "Frequency",
     "Look",
     "Looks",
-    "Network",
+    "InterferogramDataset",
+    "SceneDataset",
+    "VariableRole",
     "Pair",
     "Pairs",
     "Wavelength",
@@ -32,8 +34,8 @@ def test_required_names_present() -> None:
 
 
 def test_removed_execution_names_absent() -> None:
-    """Stack and Network are the only public interferometry roots."""
-    for name in ("Frame", "Pipeline", "Workflow", "run", "run_pair"):
+    """Retired execution and Network roots are absent."""
+    for name in ("Frame", "Network", "Pipeline", "Workflow", "run", "run_pair"):
         assert name not in fis.__all__
         assert not hasattr(fis, name)
 
