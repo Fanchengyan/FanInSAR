@@ -1,5 +1,7 @@
 """Tests for the committed Stack time-series view."""
 
+# ruff: noqa: INP001
+
 from __future__ import annotations
 
 import json
@@ -10,7 +12,6 @@ import pytest
 
 from faninsar import Pairs
 from faninsar.data.query.points import Points
-from faninsar.network._legacy_network import _Network as Network
 from faninsar.processing.errors import InvalidProcessingStateError
 from faninsar.stack.session import Stack
 from faninsar.timeseries import TimeSeries
@@ -35,8 +36,8 @@ def test_stack_timeseries_roundtrip(tmp_path: Path) -> None:
         )
 
 
-def test_network_rebind_hides_stale_and_surfaces_corruption(tmp_path: Path) -> None:
-    """Network binding shares Stack's freshness and integrity checks."""
+def test_reopen_hides_stale_and_surfaces_corruption(tmp_path: Path) -> None:
+    """Reopening shares Stack's freshness and integrity checks."""
     stack = _stack(tmp_path, dates=("20240101", "20240113"))
     _write_geo_unwrapped(stack, {"20240101_20240113": np.ones((1, 1))})
     stack.invert_timeseries()
@@ -49,14 +50,15 @@ def test_network_rebind_hides_stale_and_surfaces_corruption(tmp_path: Path) -> N
     unwrap_item.write_text(json.dumps(item))
     with pytest.raises(KeyError, match="No default"):
         _ = stack.timeseries.default
-    assert Network.open(stack.config.work_dir).timeseries is None
+    with pytest.raises(KeyError, match="No default"):
+        _ = Stack.open(stack.config.work_dir).timeseries.default
     unwrap_item.write_text(original)
     item_path = stack.config.work_dir / "timeseries/item.json"
     item = json.loads(item_path.read_text())
     item["assets"]["timeseries"]["href"] = "missing.zarr"
     item_path.write_text(json.dumps(item))
     with pytest.raises((InvalidProcessingStateError, FileNotFoundError)):
-        Network.open(stack.config.work_dir)
+        _ = Stack.open(stack.config.work_dir).timeseries.default
 
 
 def test_committed_view_reference_selection_and_staleness(tmp_path: Path) -> None:
@@ -126,8 +128,15 @@ def test_ion_branch_visibility(tmp_path: Path) -> None:
     stack.unwrap(_IdentityUnwrapper(), source="complex_ion")
     stack.invert_timeseries(phase="unwrapped_ion")
     assert stack.timeseries.default is not None
-    stack._legacy_network.invert(phase="unwrapped_ion")
-    assert stack.timeseries.default is not None
+    result = stack.interferograms.default.unwrapped_ion.invert_timeseries()
+    np.testing.assert_allclose(result.phase_cumulative_rad.compute()[1], 0.3, atol=1e-5)
+    named = stack.add_timeseries("corrected", result.to_dataset())
+    reopened = Stack.open(stack.config.work_dir)
+    np.testing.assert_allclose(
+        reopened.timeseries["corrected"].cumulative_phase.values,
+        named.cumulative_phase.values,
+    )
+    assert reopened.timeseries.default is not None
 
 
 def test_stack_reads_its_unitless_legacy_product(tmp_path: Path) -> None:

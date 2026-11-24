@@ -12,6 +12,38 @@ from faninsar.logging import reject, setup_logger
 logger = setup_logger(__name__)
 
 
+def normalize_inversion_model(model: object | None, dates: object) -> object | None:
+    """Resolve a temporal model against the selected acquisition dates."""
+    from faninsar.timeseries.models import TimeSeriesModels
+
+    if model is None:
+        return None
+    if isinstance(model, type):
+        if not issubclass(model, TimeSeriesModels):
+            message = "model must be a TimeSeriesModels subclass or configured instance"
+            logger.error(message, extra={"model_type": model.__name__})
+            raise TypeError(message)
+        try:
+            return model(dates=dates)
+        except TypeError as exc:
+            message = (
+                f"{model.__name__} could not be constructed from dates; "
+                "pass a configured instance instead"
+            )
+            reject(message, TypeError, cause=exc, logger=logger)
+    if not isinstance(model, TimeSeriesModels):
+        message = "model must be a TimeSeriesModels subclass or configured instance"
+        logger.error(message, extra={"model_type": type(model).__name__})
+        raise TypeError(message)
+    if not np.array_equal(np.asarray(model.dates), np.asarray(dates)):
+        reject(
+            "configured model dates must exactly match selected pairs dates",
+            ValueError,
+            logger=logger,
+        )
+    return model
+
+
 def invert_leaf(
     array: xr.DataArray,
     *,
@@ -31,7 +63,6 @@ def invert_leaf(
     support. Pair rows retain their measured sign and selected order.
     """
     from faninsar.core.variable_role import VariableRole, validate_variable_role
-    from faninsar.network._legacy_network import _Network
     from faninsar.timeseries.results import (
         SpatialMetadata,
         TimeSeries,
@@ -110,7 +141,7 @@ def invert_leaf(
             logger=logger,
         )
 
-    normalized_model = _Network._normalize_inversion_model(
+    normalized_model = normalize_inversion_model(
         model, pd.DatetimeIndex(np.asarray(pairs.dates))
     )
 

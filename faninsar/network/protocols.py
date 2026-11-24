@@ -1,6 +1,6 @@
-"""Protocols for explicit Network readers.
+"""Protocols for explicit interferogram readers.
 
-The reader boundary deliberately contains one operation.  Canonical Network
+The reader boundary deliberately contains one operation. Canonical
 products and external formats can therefore share dispatch without sharing
 their storage or scientific interpretation code.
 """
@@ -17,10 +17,10 @@ if TYPE_CHECKING:
 
 @runtime_checkable
 class NetworkReader(Protocol):
-    """Read one Network from a path or reader-specific source."""
+    """Read interferograms from a path or reader-specific source."""
 
     def read(self, path: str | Path) -> InterferogramDataset:
-        """Read and return a Network view."""
+        """Read and return an interferogram dataset."""
 
 
 __all__ = ["NetworkReader"]

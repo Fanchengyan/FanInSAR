@@ -11,7 +11,6 @@ import pandas as pd
 import pytest
 
 from faninsar.core import Pair
-from faninsar.network._legacy_network import NetworkContract
 from faninsar.network.products import (
     AcquisitionKey,
     AssetKind,
@@ -24,6 +23,7 @@ from faninsar.network.products import (
 )
 from faninsar.processing.errors import InvalidProcessingStateError
 from faninsar.stack.session import Stack
+from tests.support.local_stack import LocalStack
 
 
 def _key(acquisition_id: str, *, swath: str = "IW1") -> AcquisitionKey:
@@ -173,34 +173,9 @@ def test_unknown_phase_convention_and_transform_operation_fail_closed() -> None:
         )
 
 
-def test_network_analysis_is_fail_closed_until_generation_refresh() -> None:
-    """The analysis seam cannot run before a complete generation is admitted."""
-
-    class ConcreteNetwork(NetworkContract):
-        """Test implementation recording the generation passed to analysis."""
-
-        def _analyze_network_products(
-            self,
-            products: NetworkProductIndex,
-            *,
-            generation_id: str,
-        ) -> tuple[str, int]:
-            return generation_id, len(products.products)
-
-    network = ConcreteNetwork()
-    assert not network.analysis_ready
-    with pytest.raises(RuntimeError, match="before"):
-        network.analyze_time_series()
-
-    product = _product()
-    network.refresh_generation("generation-a", (product,))
-    assert network.analysis_ready
-    assert network.analyze_time_series() == ("generation-a", 1)
-
-
 def test_invalid_refresh_does_not_replace_previous_generation() -> None:
     """Generation replacement is atomic with respect to cohort validation."""
-    network = NetworkContract()
+    network = object.__new__(LocalStack)
     network.refresh_generation("generation-a", (_product(),))
     with pytest.raises(ValueError, match="homogeneous"):
         network.refresh_generation("generation-b", (_product(), _product(swath="IW2")))
@@ -208,32 +183,24 @@ def test_invalid_refresh_does_not_replace_previous_generation() -> None:
     assert network.analysis_ready
 
 
-def test_stack_analysis_delegates_through_network_base(monkeypatch) -> None:
-    """Stack uses inherited Network admission before its existing inversion."""
-    stack = object.__new__(Stack)
-    stack.refresh_generation("generation-a", (_product(),))
-    stack.unwrap_result = object()
-    monkeypatch.setattr(
-        stack,
-        "invert_timeseries",
-        lambda **_: "inversion-result",
-    )
-    assert stack.analyze_time_series() == "inversion-result"
-
-
 def test_stack_analysis_validates_snapshot_before_solver(monkeypatch) -> None:
     """Stack admits the product snapshot, solves, then releases the stores."""
     from faninsar.stack.session import _network_snapshot_id
 
-    stack = object.__new__(Stack)
+    stack = object.__new__(LocalStack)
     stack.config = SimpleNamespace(multilook=(1, 1))
-    stack.pairs = object()
     events: list[str] = []
 
     class Store:
         """Minimal product double recording the analysis lifecycle."""
 
         write_id = "ifg-write-id"
+
+        def has_unwrapped(self) -> bool:
+            return True
+
+        def has_unwrap_ion(self) -> bool:
+            return False
 
         def unwrap_product(self) -> SimpleNamespace:
             return SimpleNamespace(write_id="unwrap-write-id")
@@ -260,15 +227,20 @@ def test_stack_analysis_rejects_replaced_products_and_releases_stores(
     """Replaced IFG or unwrap products abort analysis without solving."""
     from faninsar.stack.session import _network_snapshot_id
 
-    stack = object.__new__(Stack)
+    stack = object.__new__(LocalStack)
     stack.config = SimpleNamespace(multilook=(1, 1))
-    stack.pairs = object()
     events: list[str] = []
 
     class Store:
         """Product double whose write ids no longer match the index."""
 
         write_id = "replaced-ifg-id"
+
+        def has_unwrapped(self) -> bool:
+            return True
+
+        def has_unwrap_ion(self) -> bool:
+            return False
 
         def unwrap_product(self) -> SimpleNamespace:
             return SimpleNamespace(write_id="unwrap-write-id")

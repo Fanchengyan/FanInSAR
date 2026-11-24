@@ -59,7 +59,6 @@ from faninsar.io.storage.scene_store import (
     write_scene,
 )
 from faninsar.logging import reject, setup_logger
-from faninsar.network._legacy_network import NetworkContract, _Network
 from faninsar.network.products import (
     ASSET_KIND_GEOCODE_KERNELS,
     AcquisitionKey,
@@ -69,6 +68,7 @@ from faninsar.network.products import (
     NetworkProductIndex,
     NetworkProductKey,
     PhaseConvention,
+    _require_text,
 )
 from faninsar.plotting.render._xarray_display import FanInSARDisplayMixin
 from faninsar.processing.coregistration.misreg_network import (
@@ -998,7 +998,7 @@ def _commit_geocoded_product(
 
 
 @dataclass(init=False, repr=False, eq=False)
-class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
+class Stack(FanInSARDisplayMixin, xr.DataTree, ABC):
     """Multi-scene InSAR session with Reference-relative coregistration.
 
     Parameters
@@ -1064,9 +1064,9 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
         default_factory=dict, repr=False
     )
     _mission_prepared: MissionPreparedInputs | None = field(default=None, repr=False)
-    _network_generation_id: str | None = field(default=None, repr=False)
-    _network_product_index: NetworkProductIndex | None = field(default=None, repr=False)
-    _network_view: _Network | None = field(default=None, repr=False)
+    _network_snapshot: tuple[str, NetworkProductIndex] | None = field(
+        default=None, repr=False
+    )
     _effective_roi_resolution: _EffectiveRoi | None = field(default=None, repr=False)
     _materialized_masks: dict[tuple[tuple[str, ...], str], object] = field(
         default_factory=dict, repr=False
@@ -2831,27 +2831,8 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
             device=str(self.config.device if device is None else device),
         )
 
-    @property
-    def _legacy_network(self) -> _Network | None:
-        """Return the Network view over this Stack's committed products.
-
-        The Stack and Network share one product index; until every planned
-        Pair has a current IFG and a complete unwrap branch (ordinary
-        ``unwrap/`` or ``unwrap_ion/``) the view is unavailable. Default
-        inversion still requires the ordinary branch.
-        """
-        if not self.analysis_ready:
-            return None
-        if (
-            self._network_view is None
-            or self._network_view.network_generation_id != self._network_generation_id
-        ):
-            self._network_view = _Network._from_stack(self)
-            self._network_view._geometry = self._network_geometry_view()
-        return self._network_view
-
-    def _network_geometry_view(self) -> object | None:
-        """Return a NetworkGeometry populated from committed stack products.
+    def export_water_geometry(self) -> Path | None:
+        """Export the geographic water mask and its geometry metadata.
 
         The geo-domain ``water`` mask product fills the ``water_mask`` slot
         of the Network geometry layout (PROPOSAL-0067 decision 7): the first
@@ -2859,6 +2840,13 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
         and written COG-compatibly under ``<work_dir>/geometry/`` alongside a
         ``geometry.json`` record. ``None`` when no water recipe exists or the
         geographic grid is unavailable.
+
+        Returns
+        -------
+        pathlib.Path or None
+            Geometry directory containing the COG and metadata, or None when
+            no water recipe or geographic grid is available.
+
         """
         from faninsar.stack.masks import water_mask_names
 
@@ -2883,7 +2871,6 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
         from affine import Affine
 
         from faninsar.io.raster import write_cog
-        from faninsar.network.readers.geometry import NetworkGeometry
         from faninsar.network.readers.metadata import build_geometry_metadata
         from faninsar.processing.geometry.grids import GeoGrid
 
@@ -2904,14 +2891,13 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
             overwrite=True,
         )
         bounds = geogrid.bounds
-        resolution = geogrid.resolution
         metadata = build_geometry_metadata(
             crs=geogrid.crs,
             width=geogrid.width,
             height=geogrid.height,
             transform=geogrid.transform,
             bounds=(bounds.left, bounds.bottom, bounds.right, bounds.top),
-            resolution=(abs(resolution.x), abs(resolution.y)),
+            resolution=geogrid.res,
             assets={
                 "water_mask": {
                     "href": "water_mask.cog.tif",
@@ -2936,7 +2922,7 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
         from faninsar.network.readers.metadata import save_json
 
         save_json(metadata, geometry_dir / "geometry.json")
-        return NetworkGeometry(geometry_dir)
+        return geometry_dir
 
     @property
     def grid(self) -> GridSpec:
@@ -7432,28 +7418,25 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
         self.refresh_generation(_network_snapshot_id(stores), tuple(products))
 
     def _clear_network(self) -> None:
-        """Drop the Network index; the view is unavailable until a refresh."""
-        object.__setattr__(self, "_network_generation_id", None)
-        object.__setattr__(self, "_network_product_index", None)
-        self._network_view = None
+        """Drop the product snapshot until the next complete refresh."""
+        object.__setattr__(self, "_network_snapshot", None)
 
     @property
     def network_generation_id(self) -> str | None:
         """Return the id of the product snapshot visible to analysis."""
-        return self._network_generation_id
+        snapshot = self._network_snapshot
+        return snapshot[0] if snapshot is not None else None
 
     @property
     def network_product_index(self) -> NetworkProductIndex | None:
-        """Return the immutable Network product index, if refreshed."""
-        return self._network_product_index
+        """Return the immutable product index, if refreshed."""
+        snapshot = self._network_snapshot
+        return snapshot[1] if snapshot is not None else None
 
     @property
     def analysis_ready(self) -> bool:
         """Whether every planned Pair has a current IFG and complete unwrap branch."""
-        return (
-            self._network_generation_id is not None
-            and self._network_product_index is not None
-        )
+        return self._network_snapshot is not None
 
     def refresh_generation(
         self,
@@ -7462,11 +7445,35 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
             NetworkProductIndex | tuple[NetworkProduct, ...] | list[NetworkProduct]
         ),
     ) -> Self:
-        """Replace the Network index and rebind an already obtained view."""
-        NetworkContract.refresh_generation(self, generation_id, products)
-        view = getattr(self, "_network_view", None)
-        if view is not None:
-            view._bind_stack(self)
+        """Validate and atomically replace the product snapshot.
+
+        Parameters
+        ----------
+        generation_id : str
+            Identity derived from product write IDs.
+        products : NetworkProductIndex or sequence of NetworkProduct
+            A nonempty homogeneous set of products.
+
+        Returns
+        -------
+        Self
+            This Stack with the validated snapshot.
+
+        """
+        _require_text(generation_id, "generation_id")
+        index = (
+            products
+            if isinstance(products, NetworkProductIndex)
+            else NetworkProductIndex(tuple(products))
+        )
+        if not index.products:
+            reject(
+                "Network snapshot requires at least one product",
+                ValueError,
+                logger=logger,
+            )
+        index.homogeneous()
+        object.__setattr__(self, "_network_snapshot", (generation_id, index))
         return self
 
     @_reclaim_after_stage
@@ -8033,10 +8040,7 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
             },
             overwrite=overwrite or (target / "item.json").is_file(),
         )
-        result = replace(result, canonical_path=path)
-        if self._network_view is not None:
-            self._network_view._timeseries = result
-        return result
+        return replace(result, canonical_path=path)
 
     def _apply_reference_points(
         self,
@@ -8138,28 +8142,14 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
         if solver.lower() != "sbas":
             message = f"unsupported Stack time-series solver {solver!r}"
             reject(message, ValueError, logger=logger)
-        if not self.analysis_ready:
+        snapshot = self._network_snapshot
+        if snapshot is None:
             message = (
                 "Stack Network analysis is unavailable before every planned Pair "
                 "has a current interferogram and unwrap product"
             )
             reject(message, ValueError, logger=logger)
-        return NetworkContract.analyze_time_series(self, **kwargs)
-
-    def _analyze_network_products(
-        self,
-        _products: NetworkProductIndex,
-        *,
-        generation_id: str,
-        **kwargs: Any,
-    ) -> TimeSeries:
-        """Run the Stack inversion after checking the product snapshot.
-
-        Pure in-memory Network tests have no Stack config and keep the light
-        inversion seam.
-        """
-        if not hasattr(self, "config") or not hasattr(self, "pairs"):
-            return self.invert_timeseries(**kwargs)
+        generation_id, _products = snapshot
         stores = self._pair_artifact_stores(
             looks=kwargs.get("multilook") or self.config.multilook
         )

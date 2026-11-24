@@ -1,11 +1,10 @@
 """Stack ion correction, unwrap source, and inversion phase (PROPOSAL-0080)."""
 
+# ruff: noqa: INP001
+
 from __future__ import annotations
 
-from tests.support.local_stack import LocalStack
-
 import json
-from importlib import import_module
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -21,15 +20,17 @@ from faninsar.io.storage.ifg_store import (
 )
 from faninsar.io.storage.ion_store import ion_dir, write_ionosphere_artifact
 from faninsar.io.storage.product import new_write_id, open_product
-from faninsar.network._legacy_network import _Network as Network
+from faninsar.io.storage.scene_store import write_scene
 from faninsar.network.layers import InterferogramLayers
 from faninsar.processing.errors import InvalidProcessingStateError
 from faninsar.processing.unwrapping.common import SpatialUnwrapper, SpatialUnwrapResult
 from faninsar.stack import Stack
 from faninsar.timeseries.models import LinearModel
+from tests.support.local_stack import LocalStack
 
 if TYPE_CHECKING:
     from pathlib import Path
+
 
 _DIGEST_A = "a" * 64
 _DIGEST_B = "b" * 64
@@ -71,6 +72,35 @@ class _IdentityUnwrapper(SpatialUnwrapper):
         )
 
 
+def _write_scenes(
+    stack: Stack, dates: tuple[str, ...] | list[str], shape: tuple[int, int]
+) -> dict[str, str]:
+    """Commit reference-bound scenes so indexed IFGs have real provenance."""
+    ids: dict[str, str] = {}
+    for date in (stack.reference, *(day for day in dates if day != stack.reference)):
+        scene = write_scene(
+            stack.config.work_dir / "coreg" / date,
+            date_id=date,
+            reference_id=stack.reference,
+            domain="radar",
+            grid_shape=shape,
+            grid_identity=_DIGEST_A,
+            units=[
+                {
+                    "tag": "f0_IW1_b0",
+                    "payload": np.ones(shape, np.complex64),
+                    "row_origin": 0,
+                    "col_origin": 0,
+                }
+            ],
+            inputs={}
+            if date == stack.reference
+            else {"reference": ids[stack.reference]},
+        )
+        ids[date] = scene.write_id
+    return ids
+
+
 def _stack_with_ifg(
     tmp_path: Path,
     *,
@@ -92,6 +122,7 @@ def _stack_with_ifg(
         multilook=looks,
     )
     stack.prepare_data()
+    scene_ids = _write_scenes(stack, dates, shape)
     complex_ifg = np.full(shape, amplitude * np.exp(1j * phase), dtype=np.complex64)
     write_ifg_artifact(
         stack.config.work_dir / "ifg" / f"ml_{looks[0]}x{looks[1]}" / _PAIR_ID,
@@ -99,7 +130,10 @@ def _stack_with_ifg(
         looks=looks,
         filter_name="none",
         filter_parameters={},
-        source_manifest_digests={"primary": _DIGEST_A, "secondary": _DIGEST_B},
+        source_manifest_digests={
+            "primary": scene_ids[dates[0]],
+            "secondary": scene_ids[dates[1]],
+        },
         complex_ifg=complex_ifg,
         coherence=np.ones(shape, dtype=np.float32),
         valid_mask=np.ones(shape, dtype=bool),
@@ -129,6 +163,7 @@ def _stack_with_named_pairs(
         multilook=looks,
     )
     stack.prepare_data()
+    scene_ids = _write_scenes(stack, dates, shape)
     for pair_id in pair_ids:
         write_ifg_artifact(
             stack.config.work_dir / "ifg" / f"ml_{looks[0]}x{looks[1]}" / pair_id,
@@ -136,7 +171,10 @@ def _stack_with_named_pairs(
             looks=looks,
             filter_name="none",
             filter_parameters={},
-            source_manifest_digests={"primary": _DIGEST_A, "secondary": _DIGEST_B},
+            source_manifest_digests={
+                "primary": scene_ids[pair_id[:8]],
+                "secondary": scene_ids[pair_id[9:]],
+            },
             complex_ifg=np.ones(shape, dtype=np.complex64),
             coherence=np.ones(shape, dtype=np.float32),
             valid_mask=np.ones(shape, dtype=bool),
@@ -168,7 +206,12 @@ def _write_ion(
         degradation_reason=None,
         runtime_fingerprint=_DIGEST_A,
         devices=("cpu",),
-        source_manifest_digests={"primary": _DIGEST_A, "secondary": _DIGEST_B},
+        source_manifest_digests=open_product(
+            stack.config.work_dir
+            / "ifg"
+            / f"ml_{stack.config.multilook.range}x{stack.config.multilook.azimuth}"
+            / pair_id
+        ).inputs,
         ionosphere_phase=np.full(shape, screen, dtype=np.float32),
         nondispersive_phase=np.zeros(shape, dtype=np.float32),
         weight=np.ones(shape, dtype=np.float32),
@@ -194,14 +237,18 @@ def test_apply_ionosphere_correction_writes_complex_ion_without_unwrap(
 
 def test_one_ion_estimate_corrects_two_target_looks(tmp_path: Path) -> None:
     """A native ion product is reused across compatible consumer multilooks."""
-    stack = _stack_with_ifg(tmp_path, looks=(1, 1), shape=(4, 4), phase=0.0, amplitude=1.0)
+    stack = _stack_with_ifg(
+        tmp_path, looks=(1, 1), shape=(4, 4), phase=0.0, amplitude=1.0
+    )
     write_ifg_artifact(
         stack.config.work_dir / "ifg" / "ml_2x2" / _PAIR_ID,
         pair=_PAIR,
         looks=(2, 2),
         filter_name="none",
         filter_parameters={},
-        source_manifest_digests={"primary": _DIGEST_A, "secondary": _DIGEST_B},
+        source_manifest_digests=open_product(
+            stack.config.work_dir / "ifg" / "ml_1x1" / _PAIR_ID
+        ).inputs,
         complex_ifg=np.ones((2, 2), dtype=np.complex64),
         coherence=np.ones((2, 2), dtype=np.float32),
         valid_mask=np.ones((2, 2), dtype=bool),
@@ -214,8 +261,12 @@ def test_one_ion_estimate_corrects_two_target_looks(tmp_path: Path) -> None:
     assert second[_PAIR_ID].parent.name == _PAIR_ID
     assert first[_PAIR_ID] != second[_PAIR_ID]
     ion_root = ion_dir(stack.config.work_dir, _PAIR_ID, (2, 2))
-    assert open_product(first[_PAIR_ID]).inputs["ion"] == open_product(ion_root).write_id
-    assert open_product(second[_PAIR_ID]).inputs["ion"] == open_product(ion_root).write_id
+    assert (
+        open_product(first[_PAIR_ID]).inputs["ion"] == open_product(ion_root).write_id
+    )
+    assert (
+        open_product(second[_PAIR_ID]).inputs["ion"] == open_product(ion_root).write_id
+    )
 
 
 def test_unwrap_source_complex_ion_does_not_require_ordinary_unwrap(
@@ -248,16 +299,17 @@ def test_invert_phase_selector_records_consumed_branch(tmp_path: Path) -> None:
         stack.config.work_dir / "ifg" / "ml_1x1" / _PAIR_ID / "unwrap_ion"
     )
     assert item.inputs[_PAIR_ID] == unwrap_ion.write_id
-    network_result = stack._legacy_network.invert(phase="unwrapped_ion")
-    assert open_product(stack.config.work_dir / "timeseries").inputs[
-        _PAIR_ID
-    ] == unwrap_ion.write_id
+    leaf_result = stack.interferograms.default.unwrapped_ion.invert_timeseries()
+    assert (
+        leaf_result.metadata["source_versions"][0]["unwrap_write_id"]
+        == unwrap_ion.write_id
+    )
     assert not np.allclose(
         np.nan_to_num(ordinary.phase_cumulative_rad),
         np.nan_to_num(corrected.phase_cumulative_rad),
     )
     np.testing.assert_allclose(
-        np.nan_to_num(network_result.phase_cumulative_rad),
+        np.nan_to_num(leaf_result.phase_cumulative_rad.compute()),
         np.nan_to_num(corrected.phase_cumulative_rad),
     )
 
@@ -272,8 +324,6 @@ def test_named_branch_does_not_fall_back_to_ordinary(tmp_path: Path) -> None:
         stack.invert_timeseries(phase="unwrapped_ion")
     with pytest.raises(TypeError, match="ionosphere_corrected"):
         stack.invert_timeseries(ionosphere_corrected=True)
-    with pytest.raises(TypeError, match="ionosphere_corrected"):
-        stack._legacy_network.invert(ionosphere_corrected=True)
 
 
 def test_status_reports_pair_owned_ion_branches(tmp_path: Path) -> None:
@@ -315,16 +365,14 @@ def test_collection_item_still_rejects_corrupt_original_ifg(tmp_path: Path) -> N
         stack._interferogram_provider().item(_PAIR_ID)
 
 
-def test_corrected_only_network_admits_explicit_unwrapped_ion(tmp_path: Path) -> None:
-    """Corrected-only workspaces expose Network.invert(phase='unwrapped_ion')."""
+def test_corrected_only_dataset_admits_explicit_unwrapped_ion(tmp_path: Path) -> None:
+    """Corrected-only workspaces invert the explicit corrected branch."""
     stack = _stack_with_ifg(tmp_path)
     _write_ion(stack, looks=(1, 1), shape=(2, 2))
     stack.apply_ionosphere_correction(ion_multilook=(1, 1))
     stack.unwrap(_IdentityUnwrapper(), source="complex_ion")
     assert stack.analysis_ready
-    assert stack._legacy_network is not None
-    network = Network(stack.config.work_dir)
-    result = network.invert(phase="unwrapped_ion")
+    result = stack.invert_timeseries(phase="unwrapped_ion")
     item = open_product(stack.config.work_dir / "timeseries")
     unwrap_ion = open_product(
         stack.config.work_dir / "ifg" / "ml_1x1" / _PAIR_ID / "unwrap_ion"
@@ -332,8 +380,8 @@ def test_corrected_only_network_admits_explicit_unwrapped_ion(tmp_path: Path) ->
     assert item.properties["faninsar:phase_source"] == "unwrapped_ion"
     assert item.inputs[_PAIR_ID] == unwrap_ion.write_id
     assert result is not None
-    with pytest.raises(RuntimeError, match="cannot be opened for inversion"):
-        network.invert()
+    with pytest.raises(InvalidProcessingStateError, match="unwrap"):
+        stack.invert_timeseries()
 
 
 def test_mixed_pair_unwrap_branches_do_not_admit_or_mix(tmp_path: Path) -> None:
@@ -364,9 +412,10 @@ def test_mixed_pair_unwrap_branches_do_not_admit_or_mix(tmp_path: Path) -> None:
         ).write_id,
         source="complex_ion",
     )
-    stack._refresh_network()
     assert not stack.analysis_ready
-    assert stack._legacy_network is None
+    for phase in ("unwrapped", "unwrapped_ion"):
+        with pytest.raises(InvalidProcessingStateError):
+            stack.invert_timeseries(phase=phase)
     np.testing.assert_allclose(
         stack._interferogram_provider().open(_PAIR_ID, "unwrapped").values, 1.0
     )
@@ -379,88 +428,67 @@ def test_mixed_pair_unwrap_branches_do_not_admit_or_mix(tmp_path: Path) -> None:
         stack._interferogram_provider().open(_PAIR_B_ID, "unwrapped")
 
 
-def test_network_nsbas_routes_selected_unwrapped_ion(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """NSBAS invert consumes the selected unwrap_ion matrix and provenance."""
+def test_dataset_nsbas_routes_selected_unwrapped_ion(tmp_path: Path) -> None:
+    """NSBAS consumes each explicitly selected branch and its provenance."""
     stack = _stack_with_ifg(tmp_path)
     _write_ion(stack, looks=(1, 1), shape=(2, 2))
     stack.apply_ionosphere_correction(ion_multilook=(1, 1))
     pair_root = stack.config.work_dir / "ifg" / "ml_1x1" / _PAIR_ID
     ifg_id = open_product(pair_root).write_id
-    write_unwrapped_artifact(
-        pair_root,
-        unwrapped_phase=np.full((2, 2), 11.0, dtype=np.float32),
-        connected_components=np.zeros((2, 2), dtype=np.int64),
-        method="identity",
-        method_parameters={},
-        ifg_manifest_digest=ifg_id,
-        source="complex",
-    )
-    write_unwrapped_artifact(
-        pair_root,
-        unwrapped_phase=np.full((2, 2), 22.0, dtype=np.float32),
-        connected_components=np.zeros((2, 2), dtype=np.int64),
-        method="identity",
-        method_parameters={},
-        ifg_manifest_digest=ifg_id,
-        source="complex_ion",
-    )
-    stack._refresh_network()
-    captured: dict[str, object] = {}
-
-    def fake_nsbas(received: object, *, model: object, **_kwargs: object) -> tuple:
-        captured["matrix"] = np.asarray(received.unwrapped_matrix())  # type: ignore[attr-defined]
-        captured["model"] = model
-        n_pixels = int(captured["matrix"].shape[1])  # type: ignore[union-attr]
-        n_pairs = len(received.pairs)  # type: ignore[attr-defined]
-        n_dates = len(received.pairs.dates)  # type: ignore[attr-defined]
-        return (
-            np.zeros((n_dates - 1, n_pixels), dtype=np.float64),
-            None,
-            np.zeros((n_pairs, n_pixels), dtype=np.float64),
-            None,
+    for source, value in (("complex", 11.0), ("complex_ion", 22.0)):
+        write_unwrapped_artifact(
+            pair_root,
+            unwrapped_phase=np.full((2, 2), value, dtype=np.float32),
+            connected_components=np.zeros((2, 2), dtype=np.int64),
+            method="identity",
+            method_parameters={},
+            ifg_manifest_digest=ifg_id,
+            source=source,
+        )
+    model = LinearModel(pd.DatetimeIndex(stack.pairs.dates.astype("datetime64[ns]")))
+    leaf = stack.interferograms.default
+    for variable, root, value in (
+        ("unwrapped_phase", "unwrap", 11.0),
+        ("unwrapped_ion", "unwrap_ion", 22.0),
+    ):
+        result = leaf[variable].invert_timeseries(model=model)
+        assert result.metadata["method"] == "nsbas"
+        assert (
+            result.metadata["source_versions"][0]["unwrap_write_id"]
+            == open_product(pair_root / root).write_id
+        )
+        np.testing.assert_allclose(
+            result.phase_cumulative_rad.compute()[1], value, atol=1e-3
         )
 
-    monkeypatch.setattr(import_module("faninsar.timeseries.invert"), "invert", fake_nsbas)
-    model = LinearModel(pd.DatetimeIndex(stack.pairs.dates.astype("datetime64[ns]")))
-    result = stack._legacy_network.invert(phase="unwrapped_ion", model=model)
-    np.testing.assert_allclose(captured["matrix"], 22.0)
-    assert isinstance(captured["model"], LinearModel)
-    item = open_product(stack.config.work_dir / "timeseries")
-    unwrap_ion = open_product(pair_root / "unwrap_ion")
-    assert item.properties["faninsar:phase_source"] == "unwrapped_ion"
-    assert item.inputs[_PAIR_ID] == unwrap_ion.write_id
-    assert result.metadata["method"] == "nsbas"
 
-    captured.clear()
-    ordinary = stack._legacy_network.invert(phase="unwrapped", model=model)
-    np.testing.assert_allclose(captured["matrix"], 11.0)
-    ordinary_item = open_product(stack.config.work_dir / "timeseries")
-    unwrap = open_product(pair_root / "unwrap")
-    assert ordinary_item.properties["faninsar:phase_source"] == "unwrapped"
-    assert ordinary_item.inputs[_PAIR_ID] == unwrap.write_id
-    assert ordinary.metadata["method"] == "nsbas"
-
-
-def test_network_nsbas_unwrapped_ion_uses_existing_linear_model(
-    tmp_path: Path,
-) -> None:
+def test_dataset_nsbas_unwrapped_ion_uses_existing_linear_model(tmp_path: Path) -> None:
     """Corrected NSBAS input selection reaches the existing LinearModel solver."""
     stack = _stack_with_ifg(tmp_path)
     _write_ion(stack, looks=(1, 1), shape=(2, 2))
     stack.apply_ionosphere_correction(ion_multilook=(1, 1))
     stack.unwrap(_IdentityUnwrapper(), source="complex_ion")
     model = LinearModel(pd.DatetimeIndex(stack.pairs.dates.astype("datetime64[ns]")))
-    result = stack._legacy_network.invert(phase="unwrapped_ion", model=model)
-    item = open_product(stack.config.work_dir / "timeseries")
+    result = Stack.open(
+        stack.config.work_dir
+    ).interferograms.default.unwrapped_ion.invert_timeseries(model=model)
     unwrap_ion = open_product(
         stack.config.work_dir / "ifg" / "ml_1x1" / _PAIR_ID / "unwrap_ion"
     )
-    assert item.properties["faninsar:phase_source"] == "unwrapped_ion"
-    assert item.inputs[_PAIR_ID] == unwrap_ion.write_id
+    assert (
+        result.metadata["source_versions"][0]["unwrap_write_id"] == unwrap_ion.write_id
+    )
     assert result.metadata["method"] == "nsbas"
-    assert result.phase_cumulative_rad.shape[0] == 2
+    expected = result.phase_cumulative_rad.compute()
+    assert expected.shape[0] == 2
+    assert np.isfinite(expected).all()
+    np.testing.assert_allclose(expected[1], 0.2, atol=1e-4)
+    stack.add_timeseries("ion_nsbas", result.to_dataset())
+    reopened = Stack.open(stack.config.work_dir).timeseries["ion_nsbas"]
+    np.testing.assert_allclose(reopened.cumulative_phase.values, expected)
+    assert (
+        reopened.attrs["source_versions"][0]["unwrap_write_id"] == unwrap_ion.write_id
+    )
 
 
 def _rewrite_ifg_write_id(root: Path) -> None:
@@ -485,17 +513,17 @@ def test_missing_optional_unwrap_layer_handles_raise_file_not_found(
     """Absent unwrap siblings raise FileNotFoundError on explicit layer handles."""
     ifg = _pair_layers(_stack_with_ifg(tmp_path))
     with pytest.raises(FileNotFoundError, match="unwrapped result"):
-        ifg.unwrapped_phase
+        _ = ifg.unwrapped_phase
     with pytest.raises(FileNotFoundError, match="unwrapped result"):
-        ifg.connected_components
+        _ = ifg.connected_components
     with pytest.raises(FileNotFoundError, match="unwrapped result"):
-        ifg.unwrapped_ion
+        _ = ifg.unwrapped_ion
     with pytest.raises(FileNotFoundError, match="unwrapped result"):
-        ifg.connected_components_ion
+        _ = ifg.connected_components_ion
     with pytest.raises(FileNotFoundError, match="complex_ion"):
-        ifg.complex_ion
+        _ = ifg.complex_ion
     with pytest.raises(FileNotFoundError, match="complex_ion"):
-        ifg.wrapped_ion
+        _ = ifg.wrapped_ion
 
 
 def test_stale_unwrap_layer_handles_raise_invalid_state(tmp_path: Path) -> None:
@@ -506,9 +534,9 @@ def test_stale_unwrap_layer_handles_raise_invalid_state(tmp_path: Path) -> None:
     _rewrite_ifg_write_id(root)
     ifg = _pair_layers(stack)
     with pytest.raises(InvalidProcessingStateError):
-        ifg.unwrapped_phase
+        _ = ifg.unwrapped_phase
     with pytest.raises(InvalidProcessingStateError):
-        ifg.connected_components
+        _ = ifg.connected_components
 
 
 def test_stale_unwrap_ion_layer_handle_raises_invalid_state(tmp_path: Path) -> None:
@@ -518,8 +546,10 @@ def test_stale_unwrap_ion_layer_handle_raises_invalid_state(tmp_path: Path) -> N
     stack.apply_ionosphere_correction(ion_multilook=(1, 1))
     stack.unwrap(_IdentityUnwrapper(), source="complex_ion")
     _rewrite_ifg_write_id(stack.config.work_dir / "ifg" / "ml_1x1" / _PAIR_ID)
+    with pytest.raises(InvalidProcessingStateError):
+        stack.invert_timeseries(phase="unwrapped_ion")
     ifg = _pair_layers(stack)
     with pytest.raises(InvalidProcessingStateError):
-        ifg.unwrapped_ion
+        _ = ifg.unwrapped_ion
     with pytest.raises(InvalidProcessingStateError):
-        ifg.connected_components_ion
+        _ = ifg.connected_components_ion

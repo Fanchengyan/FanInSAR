@@ -1,4 +1,4 @@
-"""Explicit, lazily discovered Network reader registry."""
+"""Explicit, lazily discovered interferogram reader registry."""
 
 from __future__ import annotations
 
@@ -51,7 +51,7 @@ def _entry_points() -> tuple[Any, ...]:
 
 
 class ReaderRegistry:
-    """Registry for explicitly selected Network reader classes.
+    """Registry for explicitly selected interferogram reader classes.
 
     Parameters
     ----------

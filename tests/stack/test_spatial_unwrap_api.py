@@ -11,7 +11,7 @@ import pytest
 import torch
 
 from faninsar import Pairs
-from faninsar.io.storage.ifg_store import write_ifg_artifact
+from faninsar.io.storage.ifg_store import InterferogramArtifactStore, write_ifg_artifact
 from faninsar.missions.s1 import S1Stack
 from faninsar.processing.errors import InvalidProcessingStateError
 from faninsar.processing.runtime import device as device_runtime
@@ -192,38 +192,12 @@ def test_stack_unwrap_connects_directly_to_time_series_analysis(tmp_path: Path) 
     assert result.phase_cumulative_rad.shape == (2, 2, 3)
 
 
-def test_stack_network_inverts_without_publish_or_reopen(tmp_path: Path) -> None:
-    """A live Stack Network view can run SBAS directly after unwrapping."""
+def test_stack_exposes_committed_interferograms(tmp_path: Path) -> None:
+    """An analysis-ready Stack provides its unwrapped Dataset."""
     stack = _stack_with_ifg(tmp_path)
-
     stack.unwrap(_IdentityUnwrapper())
-
-    network = stack._legacy_network
-    assert network is not None
-    result = network.invert()
-
-    assert result.pair_ids == ("20240101_20240113",)
-    assert result.phase_cumulative_rad.shape == (2, 2, 3)
-
-
-def test_stack_network_exposes_its_interferogram_collection(tmp_path: Path) -> None:
-    """An analysis-ready Stack provides readable Network interferograms."""
-    stack = _stack_with_ifg(tmp_path)
-
-    stack.unwrap(_IdentityUnwrapper())
-    network = stack._legacy_network
-
-    assert network is not None
-    assert network.interferograms.pairs.to_names().tolist() == ["20240101_20240113"]
-    spatial = network.interferograms.spatial_metadata
-    assert spatial["domain"] == "radar"
-    assert spatial["shape"] == [2, 3]
-    assert len(spatial["grid_identity"]) == 64
-    assert "crs" not in spatial
-    assert "transform" not in spatial
-    unwrapped = network.interferograms.open_stack("unw_phase")
-    assert unwrapped.shape == (1, 2, 3)
-    np.testing.assert_allclose(unwrapped.values[0], 0.2)
+    store = InterferogramArtifactStore.open(stack.ifg_dirs[0])
+    np.testing.assert_allclose(store.read_unwrapped_layer("unwrapped_phase"), 0.2)
 
 
 def test_stack_unwrap_public_signature_has_no_temporal_controls() -> None:
@@ -306,8 +280,8 @@ def test_stack_unwrap_rejects_other_method_without_overwrite(tmp_path: Path) -> 
         stack.unwrap(_CountingUnwrapper(offset=1.0))
 
     stack.unwrap(_CountingUnwrapper(offset=1.0), overwrite=True)
-    unwrapped = stack._legacy_network.interferograms.open_stack("unw_phase")
-    np.testing.assert_allclose(unwrapped.values[0], 1.2)
+    store = InterferogramArtifactStore.open(stack.ifg_dirs[0])
+    np.testing.assert_allclose(store.read_unwrapped_layer("unwrapped_phase"), 1.2)
 
 
 def test_replaced_ifg_blocks_analysis_until_unwrap_reruns(tmp_path: Path) -> None:
@@ -330,12 +304,12 @@ def test_replaced_ifg_blocks_analysis_until_unwrap_reruns(tmp_path: Path) -> Non
 
     stack._refresh_network()
     assert not stack.analysis_ready
-    assert stack._legacy_network is None
     assert not (root / "unwrap" / "item.json").is_file()
     stack.unwrap(_IdentityUnwrapper())
     assert stack.analysis_ready
     np.testing.assert_allclose(
-        stack._legacy_network.interferograms.open_stack("unw_phase").values[0], 0.4
+        InterferogramArtifactStore.open(root).read_unwrapped_layer("unwrapped_phase"),
+        0.4,
     )
 
 

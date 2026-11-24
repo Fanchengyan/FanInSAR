@@ -507,7 +507,7 @@ def _typed(snapshot: ProductSnapshot, family: str) -> xr.Dataset:
     else:
         from faninsar.timeseries.dataset import TimeSeriesDataset
 
-        leaf = TimeSeriesDataset(dataset)
+        leaf = TimeSeriesDataset(dataset, attrs=dict(dataset.attrs))
     leaf._faninsar_binding = (snapshot, family, dict(leaf._variables))
     return leaf
 

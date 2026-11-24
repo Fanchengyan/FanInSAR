@@ -287,7 +287,29 @@ def test_water_recipe_detection_and_geometry_graceful_fallback(
     assert water_mask_names(stack) == ("water",)
     # Without provider access the materialization fails closed and the
     # Network geometry stays unset rather than fabricating a water mask.
-    assert stack._network_geometry_view() is None
+    assert stack.export_water_geometry() is None
+
+
+def test_export_water_geometry_writes_cog_and_metadata(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Explicit export writes the water raster and its geometry record."""
+    import json
+
+    import rasterio
+
+    plan = MaskPlan({"water": Mask.from_water(provider="auto")})
+    stack = _stack(tmp_path, mask_plan=plan)
+    plane = np.zeros((10, 10), dtype=bool)
+    plane[:5] = True
+    monkeypatch.setattr(stack, "_mask_domain_plane", lambda *args, **kwargs: plane)
+
+    directory = stack.export_water_geometry()
+    assert directory == stack.config.work_dir / "geometry"
+    with rasterio.open(directory / "water_mask.cog.tif") as source:
+        np.testing.assert_array_equal(source.read(1), plane.astype(np.uint8))
+    metadata = json.loads((directory / "geometry.json").read_text())
+    assert metadata["assets"]["water_mask"]["href"] == "water_mask.cog.tif"
 
 
 def test_stage_consumption_persists_mask_products(tmp_path: Path) -> None:

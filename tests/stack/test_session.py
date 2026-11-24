@@ -789,14 +789,6 @@ def test_live_stack_network_view_exposes_committed_ifg_pairs(
 
     stack.unwrap(SpatialIRLS())
 
-    network = stack._legacy_network
-    assert network is not None
-    assert network.interferograms is not None
-    assert network.interferograms.pairs.to_names().tolist() == [
-        "20240101_20240113",
-        "20240113_20240125",
-        "20240101_20240125",
-    ]
     assert stack.network_product_index is not None
     ifg_products = [
         product
@@ -810,9 +802,13 @@ def test_live_stack_network_view_exposes_committed_ifg_pairs(
         for product in ifg_products
     )
     assert all(Path(product.asset_location).is_dir() for product in ifg_products)
-    opened = network.interferograms.open_stack("complex")
-    assert opened.shape == (3, 3, 4)
-    np.testing.assert_allclose(opened.values, np.stack([np.exp(1j * phase)] * 3))
+    stores = stack._pair_artifact_stores(looks=(1, 1))
+    try:
+        opened = np.stack([store.read().complex for store in stores])
+        np.testing.assert_allclose(opened, np.stack([np.exp(1j * phase)] * 3))
+    finally:
+        for store in stores:
+            store.close()
 
 
 def test_network_analysis_binds_timeseries_product_to_unwrap_write_ids(
@@ -838,7 +834,12 @@ def test_network_analysis_binds_timeseries_product_to_unwrap_write_ids(
     item = open_product(stack.config.work_dir / "timeseries")
     assert item.properties["faninsar:phase_source"] == "unwrapped"
     assert set(item.inputs) == set(phases)
-    assert item.inputs == stack._legacy_network.interferograms.unwrap_write_ids()
+    assert item.inputs == {
+        pair_id: open_product(
+            stack.config.work_dir / "ifg" / "ml_1x1" / pair_id / "unwrap"
+        ).write_id
+        for pair_id in phases
+    }
     subset = Pairs.from_names(["20240101_20240113", "20240113_20240125"])
     subset_result = stack.analyze_time_series(pairs=subset)
     assert subset_result.pair_ids == tuple(subset.to_names().tolist())
@@ -881,7 +882,6 @@ def test_replacing_an_ifg_blocks_analysis_until_unwrap_reruns(tmp_path: Path) ->
 
     stack._refresh_network()
     assert not stack.analysis_ready
-    assert stack._legacy_network is None
     with pytest.raises(ValueError, match="unavailable"):
         stack.analyze_time_series()
 

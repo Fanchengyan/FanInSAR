@@ -124,37 +124,24 @@ def test_phase_only_and_conflicting_grid() -> None:
         ).to_dataset()
 
 
-def test_detached_nsbas_does_not_infer_validity_from_reference_epoch(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """An NSBAS zero reference is not proof that any pixel is valid."""
-    from importlib import import_module
+def test_nsbas_invalid_pixel_is_not_valid_at_reference_epoch() -> None:
+    """A zero reference cannot make an unsupported NSBAS pixel valid."""
+    from faninsar import InterferogramDataset
+    from faninsar.timeseries import LinearModel
 
-    from faninsar import Pairs
-    from faninsar.network._legacy_network import _Network as Network
-    from faninsar.processing.interferometry.contracts import InterferogramStack
-
-    pairs = Pairs.from_names(["20200101_20200102", "20200102_20200103"])
-    stack = InterferogramStack.from_unwrapped(
-        "test", pairs, np.array([[1.0, np.nan], [2.0, np.nan]])
+    phase = xr.DataArray(
+        np.array([[[1.0, np.nan]], [[2.0, np.nan]]]),
+        dims=("pairs", "y", "x"),
+        coords={"pairs": ["20200101_20200102", "20200102_20200103"]},
+        attrs={"units": "rad", "faninsar:role": "unwrapped_phase"},
     )
-    monkeypatch.setattr(
-        import_module("faninsar.timeseries.invert"),
-        "invert",
-        lambda *_args, **_kwargs: (
-            np.array([[1.0, np.nan], [2.0, np.nan]]),
-            None,
-            np.zeros((2, 2)),
-            None,
-        ),
+    leaf = InterferogramDataset.from_dataset(
+        xr.Dataset({"unwrapped_phase": phase}),
+        supports={"unwrapped_phase": xr.ones_like(phase, dtype=bool)},
     )
-    network = Network.__new__(Network)
-    monkeypatch.setattr(Network, "_persist_result", lambda _self, result, **_: result)
-    result = network._run_nsbas(stack, model=None)
-    view = result.to_dataset()
-    assert view.cumulative_phase.values[0, 1] == 0
-    assert view.attrs["validity_status"] == "unknown"
-    assert "valid_mask" not in view
+    view = leaf.invert_timeseries(model=LinearModel).to_dataset().compute()
+    assert np.isnan(view.cumulative_phase.values[:, 0, 1]).all()
+    assert not view.valid_mask.values[0, 1]
 
 
 def test_millimetres_remain_lazy_and_match_result_view() -> None:

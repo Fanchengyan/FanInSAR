@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 import xarray as xr
@@ -61,6 +63,20 @@ def test_manual_timeseries_and_units(tmp_path):
     leaf = stack.timeseries.trial
     np.testing.assert_array_equal(leaf.los_displacement.values, [1, 2])
     assert leaf.los_displacement.attrs["units"] == "mm"
+
+
+def test_named_timeseries_preserves_dataset_metadata(tmp_path: Path) -> None:
+    """Dataset metadata survives publication, reopening, and snapshot forks."""
+    stack = _stack_with_ifg(tmp_path)
+    attrs = {"source_versions": [{"pair": "a_b", "version": "123"}], "reference": None}
+    data = xr.Dataset({"phase": ("dates", [1.0, 2.0])}, attrs=attrs)
+    first = stack.add_timeseries("first", data)
+    assert first.attrs == attrs
+    fork = stack.add_timeseries("fork", first)
+    reopened = ProductGroup(stack.timeseries._root, "timeseries", lambda: None)
+    assert reopened["first"].attrs == attrs
+    assert reopened["fork"].attrs == attrs
+    assert fork.attrs == attrs
 
 
 def test_corrected_product_normal_workflow(tmp_path):
