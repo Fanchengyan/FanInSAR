@@ -11,7 +11,7 @@ from xarray.core.indexes import PandasIndex
 from xarray.core.indexing import IndexSelResult
 
 from faninsar.core.pair import Pairs, normalize_pair_selection
-from faninsar.core.sar_tools import Look, coerce_looks, normalize_look_selection
+from faninsar.core.sar_tools import Look, Looks, normalize_look_selection
 from faninsar.logging import setup_logger
 
 logger = setup_logger(__name__)
@@ -159,12 +159,37 @@ class BoundPairs(Pairs, xr.Index):
         return self._copy()
 
 
-class BoundLooks(xr.Index):
+class BoundLooks(Looks, xr.Index):
     """Index range-first look identities without aligning physical grids."""
 
+    __slots__ = ("_frozen", "_scalar")
+
     def __init__(self, values: Any, scalar: bool = False) -> None:
-        self.values = tuple(coerce_looks(value) for value in values)
-        self.scalar = scalar
+        object.__setattr__(self, "_frozen", False)
+        Looks.__init__(self, values)
+        object.__setattr__(self, "_scalar", scalar)
+        object.__setattr__(self, "_frozen", True)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if getattr(self, "_frozen", False):
+            logger.error("cannot mutate a bound look index")
+            message = "bound looks are read-only"
+            raise TypeError(message)
+        object.__setattr__(self, name, value)
+
+    def __hash__(self) -> int:
+        """Hash immutable identities consistently with collection equality."""
+        return hash(self._values)
+
+    @property
+    def values(self) -> tuple[Look, ...]:
+        """Return immutable ordered look identities."""
+        return self._values
+
+    @property
+    def scalar(self) -> bool:
+        """Return whether the coordinate has scalar shape."""
+        return self._scalar
 
     @classmethod
     def from_variables(cls, variables: Any, *, options: Any) -> BoundLooks:
@@ -254,7 +279,7 @@ class BoundLooks(xr.Index):
 
     def _copy(self, deep: bool = True, memo: Any = None) -> BoundLooks:
         del deep, memo
-        return type(self)(self.values, self.scalar)
+        return self
 
     def __copy__(self) -> BoundLooks:
         return self._copy()

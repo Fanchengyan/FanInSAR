@@ -1244,7 +1244,7 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
         if name == "interferograms" and inputs is not None:
             looks = coerce_looks(self.config.multilook)
             view = f"ml_{looks.range}x{looks.azimuth}"
-            patterns.append(f"ifg/bursts/{view}/*/*/item.json")
+            patterns.append("ifg/bursts/ml_*/*/*/item.json")
             topology += (view, tuple(inputs.pairs.to_names()))
         records = []
         for pattern in patterns:
@@ -1257,10 +1257,13 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
                     continue
                 records.append((path, stat.st_ino, stat.st_mtime_ns, stat.st_size))
         if name == "interferograms" and inputs is not None:
-            merged_root = root / "ifg" / view
             merged_records = []
-            try:
-                with os.scandir(merged_root) as entries:
+            for merged_root in sorted((root / "ifg").glob("ml_*")):
+                try:
+                    entries = os.scandir(merged_root)
+                except (FileNotFoundError, NotADirectoryError):
+                    continue
+                with entries:
                     for entry in entries:
                         try:
                             is_directory = entry.is_dir()
@@ -1277,8 +1280,6 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
                             merged_records.append(
                                 (path, stat.st_ino, stat.st_mtime_ns, stat.st_size)
                             )
-            except (FileNotFoundError, NotADirectoryError):
-                pass
             records.extend(sorted(merged_records))
         named = self.config.work_dir / "named_products" / name / "heads"
         if named.is_dir():
@@ -1311,12 +1312,15 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
                     ):
                         continue
                     try:
-                        collection = (
-                            self._scene_collection()
-                            if name == "scenes"
-                            else self._interferogram_collection()
-                        )
-                        dataset = collection.as_dataset()
+                        group = self._product_group(name)
+                        if name == "interferograms":
+                            dataset = group._default_leaf()
+                        else:
+                            dataset = self._scene_collection().as_dataset()
+                            if "default" in group._names() or (
+                                dataset.data_vars and all(dataset.sizes.values())
+                            ):
+                                dataset = group.default
                         if self._product_node_stamp(name) != stamp:
                             reject_invalid_state(
                                 f"{name} changed during inspection; retry the read"
@@ -1332,18 +1336,21 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
                         )
                     stamps[name] = stamp
                     group_children = {}
-                    group = self._product_group(name)
-                    if "default" in group._names() or (
-                        dataset.data_vars and all(dataset.sizes.values())
+                    if (
+                        dataset is not None
+                        and dataset.attrs.get("representation") != "unavailable"
+                        and (
+                            name == "interferograms"
+                            or (dataset.data_vars and all(dataset.sizes.values()))
+                        )
                     ):
-                        dataset = group.default
-                    if dataset.data_vars and all(dataset.sizes.values()):
                         group_children["default"] = xr.DataTree(dataset)
                     for product_name in group:
                         group_children[product_name] = xr.DataTree(group[product_name])
                     group_data = (
                         dataset
-                        if dataset.attrs.get("representation") == "unavailable"
+                        if dataset is not None
+                        and dataset.attrs.get("representation") == "unavailable"
                         else None
                     )
                     children[name] = xr.DataTree(group_data, children=group_children)
@@ -2280,14 +2287,27 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
         coordinates while ``reference`` stays the Stack registration identity.
         Use ``.fis`` for FanInSAR source-aware operations.
         """
-        from faninsar.network.readers._indexed import InterferogramDataset
+        from faninsar.network.readers._indexed import (
+            InterferogramDataset,
+            _catalog_leaf,
+            build_stack_look_inventory,
+        )
         from faninsar.network.readers._product_indexes import bind_look_index
 
-        dataset = self._interferogram_collection().as_dataset()
         provider = self._interferogram_provider()
-        if (
-            not dataset.data_vars or any(size == 0 for size in dataset.sizes.values())
-        ) and not provider.available_looks:
+        available = provider.available_looks
+        if len(available) > 1:
+            return build_stack_look_inventory(self, provider, available=available)
+        if len(available) == 1:
+            look = available[0]
+            leaf = _catalog_leaf(self, provider.sel(looks=look))
+            return InterferogramDataset.from_dataset(
+                bind_look_index(leaf, [look], scalar=True),
+                source=getattr(leaf, "_faninsar_source", None),
+                supports=getattr(leaf, "_faninsar_supports", {}),
+            )
+        dataset = self._interferogram_collection().as_dataset()
+        if not dataset.data_vars or any(size == 0 for size in dataset.sizes.values()):
             return None
         view = InterferogramDataset.from_dataset(
             bind_look_index(dataset, [provider.looks], scalar=True),

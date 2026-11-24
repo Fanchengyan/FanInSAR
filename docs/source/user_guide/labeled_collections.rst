@@ -36,7 +36,11 @@ raises an error. Named products can also use dot access when their names are
 valid and do not collide with group methods.
 
 Look factors are range-first: ``(5, 1)`` means five range looks and one
-azimuth look. Select one physical grid before reading raster values. A list of
+azimuth look. With multiple committed grids, the default interferogram Dataset
+and Stack tree show a ``looks`` dimension containing the actual grid labels and
+per-grid availability. The grids can have different shapes, so the inventory
+contains metadata rather than a combined raster. Select one physical grid
+before reading raster values. A list of
 look tuples selects an ordered inventory, not a regridded raster. Selection does
 not resample, and a selected or detached view cannot expand its source support.
 For cropping, select the desired grid first, then use ``isel(y=..., x=...)``.

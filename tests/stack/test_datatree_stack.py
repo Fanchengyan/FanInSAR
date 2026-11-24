@@ -4,11 +4,10 @@
 
 from __future__ import annotations
 
-from html import escape
-
 import copy
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
+from html import escape
 from threading import Event
 from typing import TYPE_CHECKING
 
@@ -18,6 +17,8 @@ import xarray as xr
 from dask.base import is_dask_collection
 
 from faninsar import Pairs
+from faninsar.core import Look
+from faninsar.io.storage.ifg_store import write_ifg_artifact
 from faninsar.missions.nisar import NISARStack
 from faninsar.missions.s1 import S1Stack
 from faninsar.network.layers import ProductLayer
@@ -26,6 +27,7 @@ from faninsar.stack import Stack, StackConfig
 from faninsar.stack.catalog import SceneCatalog
 from faninsar.stack.identity import save_stack_identity
 from tests.missions.nisar.test_provider import _stack as _nisar_fixture
+from tests.stack.test_indexed_stack import _stack_with_ifg
 from tests.support.scene_stores import write_test_scene
 
 if TYPE_CHECKING:
@@ -36,6 +38,45 @@ if TYPE_CHECKING:
 
 DATES = ("20240101", "20240113")
 PAIR = "_".join(DATES)
+
+
+def test_tree_refreshes_when_another_look_is_committed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Display new independently gridded products without reading rasters."""
+    stack = _stack_with_ifg(tmp_path)
+    stack.config.multilook = Look(9, 9)
+    assert "looks" not in stack["/interferograms/default"].sizes
+    reference = stack.reference_scene
+    secondary = stack._scene_provider()._raw_stores()[DATES[1]]
+    write_ifg_artifact(
+        stack.config.work_dir / "ifg" / "ml_2x2" / PAIR,
+        pair=DATES,
+        looks=(2, 2),
+        grid_identity=reference.grid_identity,
+        filter_name="none",
+        filter_parameters={},
+        source_manifest_digests={
+            "primary": reference.write_id,
+            "secondary": secondary.write_id,
+        },
+        complex_ifg=np.full((6, 8), 2, dtype=np.complex64),
+        valid_mask=np.ones((6, 8), dtype=bool),
+    )
+
+    def fail_read(*_args: object, **_kwargs: object) -> None:
+        message = "Display must not read raster data"
+        raise AssertionError(message)
+
+    monkeypatch.setattr(ProductLayer, "read", fail_read)
+    direct = stack.interferograms.default
+    leaf = stack["/interferograms/default"].dataset
+    assert direct.sizes["looks"] == leaf.sizes["looks"] == 2
+    assert leaf.xindexes["looks"].values == (Look(1, 1), Look(2, 2))
+    assert "complex" not in leaf.data_vars
+    assert "looks" in repr(direct)
+    assert "looks" in repr(stack)
+    assert "looks" in stack._repr_html_()
 
 
 def _safe_paths(tmp_path: Path) -> list[Path]:
@@ -115,12 +156,14 @@ def test_configured_stack_can_show_an_empty_tree(tmp_path: Path) -> None:
         _ = reopened.interferograms.default
     for width in (35, 40, 80):
         for max_rows in (4, 12):
-            with xr.set_options(display_width=width, display_max_rows=max_rows):
-                with reopened._display_current_products():
-                    assert (
-                        repr(reopened).partition("\n")[2]
-                        == xr.DataTree.__repr__(reopened).partition("\n")[2]
-                    )
+            with (
+                xr.set_options(display_width=width, display_max_rows=max_rows),
+                reopened._display_current_products(),
+            ):
+                assert (
+                    repr(reopened).partition("\n")[2]
+                    == xr.DataTree.__repr__(reopened).partition("\n")[2]
+                )
     assert not reopened["/scenes"].children
     assert not reopened["/interferograms"].children
 
@@ -177,13 +220,15 @@ def test_s1_tree_and_typed_leaves_compute_only_on_request(
     assert is_dask_collection(stack.interferograms.default.wrapped_phase.data)
     for width in (35, 40, 80):
         for max_rows in (4, 12):
-            with xr.set_options(display_width=width, display_max_rows=max_rows):
-                with stack._display_current_products():
-                    text = repr(stack)
-                    assert "Group: /scenes/default" in text
-                    assert "Group: /interferograms/default" in text
-                    assert "Group: /timeseries" in text
-                    assert PAIR in text
+            with (
+                xr.set_options(display_width=width, display_max_rows=max_rows),
+                stack._display_current_products(),
+            ):
+                text = repr(stack)
+                assert "Group: /scenes/default" in text
+                assert "Group: /interferograms/default" in text
+                assert "Group: /timeseries" in text
+                assert PAIR in text
     for display in (repr(stack), stack._repr_html_()):
         assert "scenes" in display
         assert "interferograms" in display

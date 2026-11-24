@@ -60,7 +60,7 @@ class Look:
 
     @property
     def nlooks(self) -> int:
-        """Return the nominal number of independent looks."""
+        """Return the nominal product of the look factors."""
         return self.range * self.azimuth
 
     def __iter__(self) -> Iterator[int]:

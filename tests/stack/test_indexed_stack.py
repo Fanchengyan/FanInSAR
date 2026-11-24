@@ -328,7 +328,7 @@ def test_stack_interferograms_switch_committed_looks(tmp_path: Path) -> None:
         )
     (stack.config.work_dir / "ifg" / "ml_9x9").mkdir()
     view = stack.interferograms.default
-    assert view.looks == Look(1, 1)
+    assert list(view.looks) == [Look(2, 3), Look(4, 2)]
     assert view.available_looks == [Look(2, 3), Look(4, 2)]
     first = view.sel(looks=(2, 3))
     assert first.looks == Look(2, 3)
@@ -370,5 +370,5 @@ def test_stack_interferograms_switch_committed_looks(tmp_path: Path) -> None:
         view.isel(looks=[0, 0])
     with pytest.raises(ValueError, match="unique"):
         view.sel(looks=[(2, 3), (2, 3)])
-    with pytest.raises(ValueError, match=".+"):
+    with pytest.raises(ValueError, match=r".+"):
         first.isel(looks=0)

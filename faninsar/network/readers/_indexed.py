@@ -4927,11 +4927,9 @@ class InterferogramDataset(_ProductDataset):
     @property
     def looks(self) -> Look | Looks:
         """Return the scalar look or the ordered inventory identities."""
-        from faninsar.core.sar_tools import Looks
-
         index = self.xindexes.get("looks")
         if isinstance(index, BoundLooks):
-            return index.values[0] if index.scalar else Looks(index.values)
+            return index.values[0] if index.scalar else index
         return self._looks_provider().looks
 
     @property
@@ -5018,6 +5016,11 @@ class InterferogramDataset(_ProductDataset):
             }
         )
         raw = _plain_dataset(self)
+        spatial = {
+            key: combined.pop(key)
+            for key in list(combined)
+            if key not in raw.dims and key not in raw.coords
+        }
         selected = getattr(raw, operation)(combined, **options)
         look_coord = selected.coords.get("looks")
         if look_coord is None:
@@ -5042,11 +5045,17 @@ class InterferogramDataset(_ProductDataset):
 
             source = getattr(leaf, "_faninsar_source", None)
             supports = getattr(leaf, "_faninsar_supports", {})
-            return InterferogramDataset.from_dataset(
+            result = InterferogramDataset.from_dataset(
                 bind_look_index(leaf, [look], scalar=True),
                 source=source,
                 supports=supports,
             )
+            if spatial:
+                result = getattr(result, operation)(spatial, **options)
+            return result
+        if spatial:
+            # A multi-grid inventory has no shared spatial coordinate.
+            getattr(raw, operation)(spatial, **options)
         result = InterferogramDataset.from_dataset(selected)
         requested = [coerce_looks(value) for value in look_coord.values.tolist()]
         if len(set(requested)) != len(requested):
@@ -5231,11 +5240,14 @@ def _catalog_leaf(
 
 
 def build_stack_look_inventory(
-    stack: Stack, provider: StackInterferogramCollection
+    stack: Stack,
+    provider: StackInterferogramCollection,
+    *,
+    available: list[Look] | None = None,
 ) -> InterferogramDataset:
     """Discover committed independent grids and construct their inventory."""
     leaves = {}
-    for look in provider.available_looks:
+    for look in provider.available_looks if available is None else available:
         selected = provider.sel(looks=look)
         leaves[look] = _catalog_leaf(stack, selected)
     return build_look_inventory(leaves)

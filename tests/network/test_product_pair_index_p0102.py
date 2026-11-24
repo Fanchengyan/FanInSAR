@@ -175,10 +175,20 @@ def test_look_index_and_codec(tmp_path: Path) -> None:
         if "looks" in dataset.xindexes:
             dataset = dataset.drop_indexes("looks")
         dataset = dataset.set_xindex("looks", BoundLooks)
+        bound = dataset.xindexes["looks"]
+        assert isinstance(bound, Looks)
+        assert isinstance(bound, xr.Index)
+        assert bound == Looks(values)
+        assert hash(bound) == hash(BoundLooks(values, scalar))
+        with pytest.raises(TypeError, match="read-only"):
+            bound._values = ()
+        with pytest.raises(TypeError, match="read-only"):
+            bound.scalar = False
         if values:
             selected = dataset.sel(looks=(5, 1))
             assert selected.coords["looks"].ndim == 0
             assert selected.sel(looks=Look(5, 1)).coords["looks"].item() == (5, 1)
+            assert isinstance(selected.xindexes["looks"], Looks)
         path = tmp_path / "looks.nc"
         encoded = encode_product_indexes(dataset)
         assert encoded.coords["_faninsar_look_range"].dtype.kind == "i"
@@ -187,6 +197,30 @@ def test_look_index_and_codec(tmp_path: Path) -> None:
             decoded = decode_product_indexes(stored.load())
         assert decoded.xindexes["looks"].values == index.values
         assert decoded.coords["looks"].ndim == int(not scalar)
+
+
+def test_look_index_alignment_concat_and_selection() -> None:
+    """Bound collections retain labels and values across xarray operations."""
+    from faninsar.network.readers._product_indexes import bind_look_index
+
+    dataset = bind_look_index(
+        xr.Dataset({"v": ("looks", [1, 2, 3])}), [(5, 1), (10, 2), (20, 4)]
+    )
+    for selector in ([(20, 4), (5, 1)], Looks([Look(20, 4), Look(5, 1)])):
+        selected = dataset.sel(looks=selector)
+        assert selected.xindexes["looks"] == Looks([(20, 4), (5, 1)])
+        assert selected.v.values.tolist() == [3, 1]
+    assert dataset.sel(looks=[5, 1]).v.item() == 1
+    left, right = xr.align(
+        dataset.isel(looks=[0, 1]), dataset.isel(looks=[1, 2]), join="outer"
+    )
+    np.testing.assert_equal(left.v.values, [1, 2, np.nan])
+    np.testing.assert_equal(right.v.values, [np.nan, 2, 3])
+    combined = xr.concat(
+        [dataset.isel(looks=[2]), dataset.isel(looks=[0, 1])], dim="looks"
+    )
+    assert combined.xindexes["looks"] == Looks([(20, 4), (5, 1), (10, 2)])
+    assert combined.v.values.tolist() == [3, 1, 2]
 
 
 def test_look_inventory_preserves_grid_scope_and_availability() -> None:
@@ -200,16 +234,25 @@ def test_look_inventory_preserves_grid_scope_and_availability() -> None:
         xr.Dataset({"v": ("pairs", [20, 30])}, coords={"pairs": [B, C]})
     )
     inventory = build_look_inventory({(5, 1): first, (10, 2): second})
+    assert inventory.looks is inventory.xindexes["looks"]
+    assert isinstance(inventory.looks, Looks)
+    assert inventory.coords["looks"].xindexes["looks"] is inventory.looks
     assert inventory.available("v").values.tolist() == [
         [True, True, False],
         [False, True, True],
     ]
     ordered = inventory.sel(looks=[(10, 2), (5, 1)])
+    assert ordered.looks is ordered.xindexes["looks"]
+    assert ordered.looks == Looks([(10, 2), (5, 1)])
     assert ordered.coords["looks"].values.tolist() == [(10, 2), (5, 1)]
     assert inventory.sel(looks=[]).sizes["looks"] == 0
     singleton = inventory.isel(looks=[1])
+    assert singleton.looks is singleton.xindexes["looks"]
     assert singleton.sizes["looks"] == 1
     scalar = singleton.sel(looks=(10, 2))
+    assert scalar.looks == Look(10, 2)
+    assert isinstance(scalar.xindexes["looks"], Looks)
+    assert list(scalar.xindexes["looks"]) == [scalar.looks]
     assert "looks" not in scalar.dims
     assert scalar.sel(looks=(10, 2)).v.values.tolist() == [20, 30]
     with pytest.raises(ValueError, match=".+"):
