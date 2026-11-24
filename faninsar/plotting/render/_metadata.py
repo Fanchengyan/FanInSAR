@@ -272,8 +272,25 @@ def _index_items(index: object, settings: DisplaySettings) -> list[str] | None:
     return items
 
 
+def _bound_pair_items(index: object, settings: DisplaySettings) -> list[str] | None:
+    """Read a bounded preview from the immutable, owned pair-name buffer."""
+    from faninsar.network.readers._product_indexes import BoundPairs
+
+    if type(index) is not BoundPairs:
+        return None
+    names = index.names
+    count = min(len(names), settings.max_preview)
+    items = [_scalar(names[i], settings.max_string) for i in range(count)]
+    if len(names) > count:
+        items.append("...")
+    return items
+
+
 def _index_summary(index: object, names: list[str], settings: DisplaySettings) -> str:
     """Describe a known index without invoking arbitrary representations."""
+    pair_items = _bound_pair_items(index, settings)
+    if pair_items is not None:
+        return f"BoundPairs ({', '.join(names)}): [{', '.join(pair_items)}]"
     if type(index) not in (xr.indexes.PandasIndex, xr.indexes.PandasMultiIndex):
         return type(index).__name__
     values = index.to_pandas_index()
@@ -308,6 +325,10 @@ def _variable(
     index: object = None,
 ) -> DisplayVariable:
     preview, details = _preview(variable, settings)
+    pair_items = _bound_pair_items(index, settings)
+    if pair_items is not None:
+        preview = " ".join(pair_items)
+        details = "array([" + ", ".join(pair_items) + "])"
     if type(index) in (xr.indexes.PandasIndex, xr.indexes.PandasMultiIndex):
         values = index.to_pandas_index()
         if type(values) is pd.MultiIndex:

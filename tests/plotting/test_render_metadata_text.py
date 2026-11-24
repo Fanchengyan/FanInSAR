@@ -292,3 +292,27 @@ def test_attribute_metadata_is_complete_with_text_row_limits() -> None:
     assert "Attributes: (4/20)" in text
     assert "attribute_0" in text and "attribute_19" in text
     assert "attribute_10" not in text
+
+
+def test_bound_pair_preview_is_bounded_without_pandas_projection(monkeypatch) -> None:
+    """Pair labels remain visible without projecting or formatting the full graph."""
+    from faninsar.network.readers._product_indexes import BoundPairs
+    from faninsar.plotting.render._metadata import (
+        DisplaySettings,
+        _index_summary,
+        _variable,
+    )
+
+    index = BoundPairs(["20200101_20200113", "20200113_20200125", "20200125_20200206"])
+    variable = index.create_variables()["pairs"]
+
+    def fail_projection(_self):
+        raise AssertionError("display must not project the full pair index")
+
+    monkeypatch.setattr(BoundPairs, "to_pandas_index", fail_projection)
+    settings = DisplaySettings(max_preview=2)
+    preview = _variable("pairs", variable, settings, index=index).preview
+    summary = _index_summary(index, ["pairs"], settings)
+    assert "20200101_20200113" in preview and "20200113_20200125" in preview
+    assert "20200125_20200206" not in preview and preview.endswith("...")
+    assert "20200101_20200113" in summary and "20200125_20200206" not in summary

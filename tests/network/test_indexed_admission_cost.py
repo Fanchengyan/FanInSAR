@@ -156,7 +156,7 @@ def test_public_ifg_metadata_parses_planned_network_once(
         provider._pair_store("20240101_20990101")
 
     # An immutable view keeps its own plan snapshot after Stack.pairs changes.
-    stack.pairs = Pairs.from_names([PAIR_NAMES[-1]])
+    stack.set_plan(pairs=Pairs.from_names([PAIR_NAMES[-1]]))
     assert provider.pairs.to_names().tolist() == list(PAIR_NAMES)
     assert narrowed.pairs.to_names().tolist() == [PAIR_NAMES[0]]
 
