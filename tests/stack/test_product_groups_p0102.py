@@ -78,3 +78,103 @@ def test_corrected_product_normal_workflow(tmp_path):
     result = unwrapped.invert_timeseries()
     output = stack.add_timeseries("corrected", result.to_dataset())
     assert output.identical(stack.timeseries["corrected"])
+
+
+def test_named_multigrid_snapshot_roundtrip(tmp_path):
+    """Every grid of a named inventory survives publication and reopening."""
+    stack = _stack_with_ifg(tmp_path)
+    trial = stack.scenes.default.form_interferograms(multilook=[(1, 1), (2, 2)])
+    saved = stack.add_interferograms("multi", trial)
+    assert saved.sel(looks=(1, 1)).sizes["y"] == 12
+    assert saved.sel(looks=(2, 2)).sizes["y"] == 6
+    fresh = ProductGroup(stack.interferograms._root, "interferograms", lambda: None)[
+        "multi"
+    ]
+    np.testing.assert_allclose(
+        fresh.sel(looks=(2, 2)).complex.values,
+        trial.sel(looks=(2, 2)).complex.values,
+        equal_nan=True,
+    )
+    assert fresh.sel(looks=(1, 1)).valid_mask.dtype == bool
+
+
+def test_default_variable_bootstraps_one_immutable_version(tmp_path):
+    """Editing a full default leaves its original handle and source unchanged."""
+    from faninsar import VariableRole
+
+    stack = _stack_with_ifg(tmp_path)
+    original = stack.scenes.default
+    corrected = original.add_variable(
+        "corrected", original.phase, role=VariableRole.PHASE
+    )
+    assert "corrected" not in original
+    assert "corrected" in stack.scenes.default
+    assert corrected.form_interferograms(phase="corrected").complex.size
+    with pytest.raises(RuntimeError, match="conflict"):
+        original.add_variable("stale", original.phase, role=VariableRole.PHASE)
+    reopened = ProductGroup(stack.scenes._root, "scenes", lambda: None)
+    assert "corrected" in reopened.default
+    assert reopened.default.form_interferograms(phase="corrected").complex.size
+
+
+def test_default_manual_variable_commit_and_failure(tmp_path):
+    """Default bootstrap only becomes visible after complete coverage."""
+    from faninsar import VariableRole
+
+    stack = _stack_with_ifg(tmp_path)
+    source = stack.scenes.default
+    with pytest.raises(ValueError, match="Incomplete coverage"):
+        with source.add_variable(
+            "phase_manual", like=source.phase, role=VariableRole.PHASE
+        ):
+            pass
+    assert "phase_manual" not in stack.scenes.default
+    with source.add_variable(
+        "phase_manual", like=source.phase, role=VariableRole.PHASE
+    ) as dst:
+        for region in dst.regions():
+            dst[region] = source.phase.data[region]
+    assert stack.scenes.default.form_interferograms(phase="phase_manual").complex.size
+
+
+def test_reopened_crop_uses_original_pixel_origin(tmp_path):
+    """Cropping a saved physical grid retains its global multilook origin."""
+    stack = _stack_with_ifg(tmp_path)
+    stack.add_scenes("saved", stack.scenes.default)
+    reopened = ProductGroup(stack.scenes._root, "scenes", lambda: None)["saved"]
+    crop = reopened.isel(y=slice(1, 9))
+    with pytest.raises(ValueError, match="aligned"):
+        crop.form_interferograms(multilook=(1, 2))
+    aligned = reopened.isel(y=slice(2, 10)).form_interferograms(multilook=(1, 2))
+    full = reopened.form_interferograms(multilook=(1, 2))
+    np.testing.assert_allclose(
+        aligned.complex.values, full.complex.isel(y=slice(1, 5)).values, equal_nan=True
+    )
+    assert aligned.complex.attrs["grid_identity"] != full.complex.attrs["grid_identity"]
+
+
+def test_scoped_multigrid_roundtrip_keeps_selection(tmp_path):
+    """Selected look order and scalar pair shape survive a named version."""
+    stack = _stack_with_ifg(tmp_path)
+    trial = stack.scenes.default.form_interferograms(multilook=[(1, 1), (2, 2)])
+    scoped = trial.sel(looks=[(2, 2), (1, 1)], pairs="20240101_20240113")
+    saved = stack.add_interferograms("scoped", scoped)
+    assert "pairs" not in saved.dims
+    assert saved.pairs.names.tolist() == ["20240101_20240113"]
+    assert [tuple(look) for look in saved.xindexes["looks"].values] == [(2, 2), (1, 1)]
+    assert "pairs" not in saved.sel(looks=(2, 2)).dims
+
+
+def test_empty_named_inventory_reopens(tmp_path):
+    """An explicit empty selection stays empty without inventing grids."""
+    stack = _stack_with_ifg(tmp_path)
+    trial = stack.scenes.default.form_interferograms(multilook=[(1, 1), (2, 2)])
+    empty = trial.sel(looks=[])
+    saved = stack.add_interferograms("empty", empty)
+    assert saved.sizes["looks"] == 0
+    assert (
+        ProductGroup(stack.interferograms._root, "interferograms", lambda: None)[
+            "empty"
+        ].sizes["looks"]
+        == 0
+    )

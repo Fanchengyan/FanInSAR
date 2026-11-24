@@ -1330,9 +1330,11 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
                         )
                     stamps[name] = stamp
                     group_children = {}
+                    group = self._product_group(name)
+                    if "default" in group._names():
+                        dataset = group.default
                     if dataset.data_vars and all(dataset.sizes.values()):
                         group_children["default"] = xr.DataTree(dataset)
-                    group = self._product_group(name)
                     for product_name in group:
                         group_children[product_name] = xr.DataTree(group[product_name])
                     group_data = (
@@ -1342,10 +1344,14 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
                     )
                     children[name] = xr.DataTree(group_data, children=group_children)
                 timeseries_children = {}
-                current_timeseries = self._default_timeseries()
+                timeseries_group = self._product_group("timeseries")
+                current_timeseries = (
+                    timeseries_group.default
+                    if "default" in timeseries_group._names()
+                    else self._default_timeseries()
+                )
                 if current_timeseries is not None:
                     timeseries_children["default"] = xr.DataTree(current_timeseries)
-                timeseries_group = self._product_group("timeseries")
                 for product_name in timeseries_group:
                     timeseries_children[product_name] = xr.DataTree(
                         timeseries_group[product_name]

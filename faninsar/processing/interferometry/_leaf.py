@@ -209,11 +209,59 @@ def form_leaf(
             if np.datetime64(Pair.from_name(name).primary, "ns") in available_dates
             and np.datetime64(Pair.from_name(name).secondary, "ns") in available_dates
         ]
+    if pairs is None and source is None and "faninsar:source_pairs" in array.attrs:
+        available_dates = set(dates)
+        pairs = [
+            name
+            for name in array.attrs["faninsar:source_pairs"]
+            if np.datetime64(Pair.from_name(name).primary, "ns") in available_dates
+            and np.datetime64(Pair.from_name(name).secondary, "ns") in available_dates
+        ]
     labels = _pairs(pairs, np.sort(dates))
     looks, scalar = _look_inputs(multilook)
     leaves = {}
     for look in looks:
         origin = (0, 0)
+        if source is None and "faninsar:lineage" in array.attrs:
+            recorded_origin = array.attrs.get("faninsar:spatial_origin")
+            if (
+                not isinstance(recorded_origin, (tuple, list))
+                or len(recorded_origin) != 2
+                or any(
+                    not isinstance(value, int) or isinstance(value, bool) or value < 0
+                    for value in recorded_origin
+                )
+            ):
+                reject(
+                    "persisted source lacks a valid physical origin",
+                    ValueError,
+                    logger=logger,
+                )
+            offsets = []
+            for axis in ("y", "x"):
+                values = np.asarray(raw.coords[axis].values)
+                base = array.attrs.get(f"faninsar:base_{axis}")
+                step = array.attrs.get(f"faninsar:step_{axis}")
+                if base is None or step is None or step == 0 or len(values) == 0:
+                    reject(
+                        "persisted source lacks coordinate spacing evidence",
+                        ValueError,
+                        logger=logger,
+                    )
+                positions = (values - base) / step
+                rounded = np.rint(positions)
+                if (
+                    not np.allclose(positions, rounded, rtol=0, atol=1e-6)
+                    or np.any(np.diff(rounded) != 1)
+                    or rounded[0] < 0
+                ):
+                    reject(
+                        "formation requires a contiguous physical grid",
+                        ValueError,
+                        logger=logger,
+                    )
+                offsets.append(int(rounded[0]))
+            origin = tuple(a + b for a, b in zip(recorded_origin, offsets, strict=True))
         if source is not None:
             frame_coords = source._frame.pixel_coords()
             positions = []
@@ -283,15 +331,26 @@ def form_leaf(
             k: v for k, v in array.attrs.items() if k not in ("faninsar:role", "units")
         }
         common["faninsar:phase_convention"] = "primary_minus_secondary"
-        if source is not None:
+        if source is not None or "faninsar:lineage" in array.attrs:
             import hashlib
 
-            frame = source._frame
-            common["domain"] = frame.domain
-            common["faninsar:source_grid_identity"] = frame.grid_identity
-            if frame.grid_identity:
+            frame = source._frame if source is not None else None
+            domain = frame.domain if frame is not None else array.attrs.get("domain")
+            grid_identity = (
+                frame.grid_identity
+                if frame is not None
+                else array.attrs.get("grid_identity")
+            )
+            crs = frame.crs if frame is not None else array.attrs.get("crs")
+            source_transform = (
+                frame.transform if frame is not None else array.attrs.get("transform")
+            )
+            common["domain"] = domain
+            common["faninsar:source_grid_identity"] = grid_identity
+            common.pop("grid_identity", None)
+            if grid_identity:
                 grid_definition = (
-                    frame.grid_identity,
+                    grid_identity,
                     origin,
                     tuple(result.sizes[d] for d in ("y", "x")),
                     tuple(look),
@@ -299,15 +358,15 @@ def form_leaf(
                 common["grid_identity"] = hashlib.sha256(
                     repr(grid_definition).encode()
                 ).hexdigest()
-            if frame.domain == "geo" and frame.crs and frame.transform:
+            if domain == "geo" and crs and source_transform:
                 from affine import Affine
 
                 transform = (
-                    Affine(*frame.transform[:6])
+                    Affine(*source_transform[:6])
                     * Affine.translation(origin[1], origin[0])
                     * Affine.scale(look.range, look.azimuth)
                 )
-                common["crs"] = frame.crs
+                common["crs"] = crs
                 common["transform"] = tuple(transform)[:6]
         for name, role_name in (
             ("complex", "complex"),
