@@ -302,7 +302,8 @@ def geocode_dataset(dataset: xr.Dataset, *, grid: GridSpec | None = None) -> xr.
 
     """
     from faninsar.network.readers._indexed import (
-        _ProductDataset,
+        InterferogramDataset,
+        SceneDataset,
         _qualified_labels,
         _source_view,
     )
@@ -351,5 +352,9 @@ def geocode_dataset(dataset: xr.Dataset, *, grid: GridSpec | None = None) -> xr.
             if name not in qualifications
         }
     )
-    result = xr.Dataset(variables, attrs=dict(dataset.attrs))
-    return _ProductDataset.from_dataset(result, source=None, supports=supports)
+    attrs = dict(dataset.attrs)
+    attrs["domain"] = "geo"
+    attrs["_faninsar_detached_geocoded"] = True
+    result = xr.Dataset(variables, attrs=attrs)
+    family = SceneDataset if isinstance(dataset, SceneDataset) else InterferogramDataset
+    return family.from_dataset(result, source=None, supports=supports)

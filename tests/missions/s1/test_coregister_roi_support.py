@@ -338,10 +338,9 @@ def test_radar_reference_publication_excludes_hole_and_canvas_fill(
     assert not bool(mask[_CANVAS_INVALID])
     assert (tmp_path / REFERENCE / "manifest.safe").is_file()
     gdf = context.product.footprint
-    assert (context.product.root / "footprint.geojson").is_file()
-    assert len(gdf) == 1
-    assert gdf.iloc[0]["tag"] == "f0_IW1_b0"
-    assert gdf.iloc[0]["geometry"].bounds == (10.01, 45.02, 10.08, 45.06)
+    # The synthetic input has no qualified orbit for a four-corner solve.
+    assert not (context.product.root / "footprint.geojson").is_file()
+    assert gdf.empty
 
 
 def _prepare_hole_reference(tmp_path: Path) -> S1ReferenceContext:

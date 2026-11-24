@@ -23,7 +23,8 @@ def test_role_validation_and_circular_mean() -> None:
     assert phase.role == VariableRole.PHASE
     assert abs(float(phase.circular_mean("dates"))) == pytest.approx(np.pi)
     opposite = InSARDataArray.from_array(
-        xr.DataArray([0.0, np.pi], dims="dates", attrs=values.attrs)
+        xr.DataArray([0.0, np.pi], dims="dates", attrs=values.attrs),
+        support=xr.DataArray([True, True], dims="dates"),
     )
     assert np.isnan(float(opposite.circular_mean("dates")))
     assert (phase + 1).role is None

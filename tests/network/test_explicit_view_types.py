@@ -25,7 +25,18 @@ if TYPE_CHECKING:
 
 def test_types_follow_selection_and_current_values(tmp_path: Path) -> None:
     """Supported operations classify their result without loading samples."""
-    array = _scene_stack(tmp_path).scenes.amplitude
+    from faninsar.network.readers._indexed import (
+        BurstRadarSceneDataset,
+        RadarSceneDataset,
+    )
+
+    dataset = _scene_stack(tmp_path).scenes
+    assert isinstance(dataset, BurstRadarSceneDataset)
+    merged_dataset = dataset.merge_bursts()
+    assert isinstance(merged_dataset, RadarSceneDataset)
+    assert not hasattr(type(merged_dataset), "merge_bursts")
+    assert not hasattr(dataset.isel(x=0, y=0), "merge_bursts")
+    array = dataset.amplitude
     assert isinstance(array, BurstRadarDataArray)
     assert isinstance(array, RadarDataArray)
     assert isinstance(array, BurstMixin)
@@ -123,6 +134,43 @@ def test_geocode_returns_geographic_type(
     assert type(result) is GeoDataArray
     assert result.data.name == array.data.name
     assert not hasattr(result, "geocode")
+
+
+def test_geocode_dataset_retains_family_and_geographic_grid(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Geocoding yields a geographic family view, not a burst radar view."""
+    from affine import Affine
+
+    from faninsar.network.readers import _geocode_views
+    from faninsar.network.readers._indexed import GeoSceneDataset
+
+    dataset = _scene_stack(tmp_path).scenes.isel(dates=0)
+    stack = dataset._faninsar_source._stack
+    monkeypatch.setattr(stack, "_geocode_destination_grid", lambda grid: grid)
+    monkeypatch.setattr(_geocode_views, "_qualification", lambda *_args: ())
+
+    def build(
+        view: InSARDataArray, *_args: object
+    ) -> tuple[xr.DataArray, xr.DataArray]:
+        output = xr.DataArray(
+            view.data,
+            dims=view.dims,
+            coords=view.coords,
+            name=view.name,
+            attrs=view.attrs,
+        )
+        output = output.rio.write_crs("EPSG:4326").rio.write_transform(
+            Affine(1, 0, 0, 0, -1, 8)
+        )
+        return output, view.valid_mask
+
+    monkeypatch.setattr(_geocode_views, "_build", build)
+    result = dataset.geocode()
+    assert isinstance(result, GeoSceneDataset)
+    assert result.geogrid.crs.to_epsg() == 4326
+    assert not hasattr(type(result), "merge_bursts")
+    assert not hasattr(type(result), "geocode")
 
 
 def test_unbound_constructors_cannot_execute_science() -> None:
@@ -231,7 +279,16 @@ def test_committed_geographic_bursts_preserve_grid_and_export(
     publish_merge_layout(
         stack.config.work_dir / "layout" / str(stack.reference), layout, overwrite=True
     )
-    array = stack.scenes.amplitude.isel(dates=0)
+    from faninsar.network.readers._indexed import BurstGeoSceneDataset, GeoSceneDataset
+
+    dataset = stack.scenes
+    assert isinstance(dataset, BurstGeoSceneDataset)
+    assert dataset.geogrid.crs.to_epsg() == 32632
+    merged_dataset = dataset.merge_bursts()
+    assert isinstance(merged_dataset, GeoSceneDataset)
+    assert not hasattr(type(merged_dataset), "merge_bursts")
+    assert merged_dataset.geogrid.crs.to_epsg() == 32632
+    array = dataset.amplitude.isel(dates=0)
     assert isinstance(array, BurstGeoDataArray)
     assert array.rio.crs.to_epsg() == 32632
     assert array.rio.transform(recalc=False) == transform

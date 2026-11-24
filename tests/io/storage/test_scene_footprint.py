@@ -19,6 +19,8 @@ from faninsar.missions.s1.coregister import _stage_reference_footprint
 if TYPE_CHECKING:
     from pathlib import Path
 
+    import pytest
+
 _RING = (
     (101.0, 38.0),
     (101.5, 38.0),
@@ -122,12 +124,26 @@ def _unit(*, footprint: object, absolute_burst_id: int | None = 111) -> SimpleNa
     return SimpleNamespace(
         tag="f0_IW1_b0",
         swath="IW1",
-        scene=SimpleNamespace(burst=burst),
+        scene=SimpleNamespace(burst=burst, swath=SimpleNamespace(bursts=[])),
     )
 
 
-def test_stage_reference_footprint_writes_geojson(tmp_path: Path) -> None:
-    """Reference publication copies XML burst rings into footprint.geojson."""
+def test_stage_reference_footprint_writes_geojson(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reference publication records four-corner geometry and its method."""
+    from shapely.geometry import Polygon
+
+    from faninsar.missions.s1 import scene_bursts
+
+    monkeypatch.setattr(scene_bursts, "_model_for_swath", lambda _: object())
+    monkeypatch.setattr(
+        scene_bursts, "_burst_radar_corners", lambda *_: (np.zeros(4), np.zeros(4))
+    )
+    monkeypatch.setattr(scene_bursts, "_group_key", lambda *_: ())
+    monkeypatch.setattr(
+        scene_bursts, "_polygons_from_groups", lambda *_: [Polygon(_RING)]
+    )
     with _writer(tmp_path / "scene") as writer:
         writer.add_unit(
             tag="f0_IW1_b0",
@@ -146,10 +162,11 @@ def test_stage_reference_footprint_writes_geojson(tmp_path: Path) -> None:
     assert row["burst_id"] == "IW1-111"
     assert int(row["absolute_burst_id"]) == 111
     assert row["geometry"].bounds == (100.8, 37.5, 102.0, 38.0)
+    assert row["geometry_method"] == "rdr2geo_four_corners"
 
 
 def test_stage_reference_footprint_skips_invalid_rings(tmp_path: Path) -> None:
-    """A non-ring burst.footprint does not publish a GeoJSON asset."""
+    """Missing orbit geometry cannot be replaced by an annotation bbox."""
     with _writer(tmp_path / "scene") as writer:
         writer.add_unit(
             tag="f0_IW1_b0",

@@ -2599,7 +2599,10 @@ def _stage_reference_footprint(
     entries = list(units.items())
     solves = []
     for index, (_, unit) in enumerate(entries):
-        swath, burst = unit.scene.swath, unit.scene.burst
+        swath = getattr(unit.scene, "swath", None)
+        burst = getattr(unit.scene, "burst", None)
+        if swath is None or burst is None:
+            continue
         model = _model_for_swath(swath)
         if model is None:
             continue

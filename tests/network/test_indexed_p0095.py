@@ -410,24 +410,24 @@ def test_display_is_native_xarray(
     monkeypatch.setattr(ProductLayer, "read", _forbidden)
     monkeypatch.setattr(_indexed, "_array_support", _forbidden)
     text = repr(view)
-    assert "faninsar.SceneDataset" in text
+    assert "faninsar.BurstRadarSceneDataset" in text
     assert "Data variables:" in text
     with xr.set_options(display_default_indexes=True):
         html = view._repr_html_()
-    assert "faninsar.SceneDataset" in html
+    assert "faninsar.BurstRadarSceneDataset" in html
     for section in ("Dimensions", "Coordinates", "Data variables", "Indexes"):
         assert section in html
     assert "Raster" not in html
     with xr.set_options(display_style="text"):
         markup = view._repr_html_()
     assert markup == f"<pre>{escape(repr(view))}</pre>"
-    assert "faninsar.SceneDataset" in markup
+    assert "faninsar.BurstRadarSceneDataset" in markup
 
     ifg_root = tmp_path / "ifg"
     ifg_root.mkdir()
     ifgs = _stack_with_ifg(ifg_root).interferograms
-    assert "faninsar.InterferogramDataset" in repr(ifgs)
-    assert "faninsar.InterferogramDataset" in ifgs._repr_html_()
+    assert "faninsar.RadarInterferogramDataset" in repr(ifgs)
+    assert "faninsar.RadarInterferogramDataset" in ifgs._repr_html_()
 
 
 def test_legacy_scenes_document_missing_physical_acquisitions(

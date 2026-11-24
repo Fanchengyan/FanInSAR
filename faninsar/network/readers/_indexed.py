@@ -66,16 +66,27 @@ if TYPE_CHECKING:
     from faninsar.stack.session import Stack
 
 __all__ = [
+    "BurstDataset",
     "BurstGeoDataArray",
+    "BurstGeoInterferogramDataset",
+    "BurstGeoSceneDataset",
     "BurstMixin",
     "BurstRadarDataArray",
+    "BurstRadarInterferogramDataset",
+    "BurstRadarSceneDataset",
     "GeoDataArray",
+    "GeoDataset",
+    "GeoInterferogramDataset",
+    "GeoSceneDataset",
     "InSARDataArray",
     "IndexedCollection",
     "IndexedInterferogramCollection",
     "IndexedSceneCollection",
     "InterferogramDataset",
     "RadarDataArray",
+    "RadarDataset",
+    "RadarInterferogramDataset",
+    "RadarSceneDataset",
     "SceneDataset",
 ]
 
@@ -3059,6 +3070,8 @@ def _equivalent_slice(positions: np.ndarray) -> slice | None:
 
 def _source_view(dataset: xr.Dataset) -> IndexedCollection | None:
     """Recover a reader binding from native values, not Dataset attributes."""
+    if dataset.attrs.get("_faninsar_detached_geocoded"):
+        return None
     bound = getattr(dataset, "_faninsar_source", None)
     if isinstance(bound, IndexedCollection) and _matches_view(bound._dataset, dataset):
         return bound
@@ -3860,7 +3873,21 @@ class InSARDataArray(FanInSARDisplayMixin, xr.DataArray):
     def role(self) -> VariableRole | None:
         """Return the validated role, or None for an unqualified variable."""
         role = self.attrs.get("faninsar:role")
-        return None if role is None else validate_variable_role(self, role)
+        support = getattr(self, "_faninsar_support", None)
+        if role is None or support is None or support.dtype.kind != "b":
+            return None
+        if support.dims != self.dims or support.shape != self.shape:
+            return None
+        if any(
+            dim in self.coords
+            and (
+                dim not in support.coords
+                or not self.coords[dim].variable.equals(support.coords[dim].variable)
+            )
+            for dim in self.dims
+        ):
+            return None
+        return validate_variable_role(self, role)
 
     def circular_mean(
         self, dim: str | list[str] | None = None, *, min_resultant: float = 1e-7
@@ -4320,7 +4347,7 @@ class _ProductDataset(FanInSARDisplayMixin, xr.Dataset):
         )
         result._faninsar_source = source
         result._faninsar_supports = dict(supports or {})
-        return result
+        return cast("Self", _classify_dataset(result))
 
     @overload
     def __getitem__(
@@ -4423,7 +4450,7 @@ class _ProductDataset(FanInSARDisplayMixin, xr.Dataset):
             method=method,
             tolerance=tolerance,
         )
-        return selected
+        return cast("Self", _classify_dataset(selected))
 
     def isel(
         self,
@@ -4465,13 +4492,7 @@ class _ProductDataset(FanInSARDisplayMixin, xr.Dataset):
             drop=drop,
             missing_dims=missing_dims,
         )
-        return selected
-
-    def geocode(self, *, grid: Any = None) -> Self:
-        """Geocode selected spatial variables to the requested grid."""
-        from faninsar.network.readers._geocode_views import geocode_dataset
-
-        return geocode_dataset(self, grid=grid)
+        return cast("Self", _classify_dataset(selected))
 
     def to_xarray(self) -> xr.Dataset:
         """Return a native base Dataset over the same lazy values."""
@@ -4484,6 +4505,8 @@ class _ProductDataset(FanInSARDisplayMixin, xr.Dataset):
         supports: dict[str, xr.DataArray] = {}
         source = _source_view(self) or getattr(self, "_faninsar_source", None)
         for name in raw.data_vars:
+            raw[name].attrs = dict(raw[name].attrs)
+            raw[name].attrs.pop("faninsar:role", None)
             if name not in self.data_vars:
                 source = None
                 continue
@@ -4523,31 +4546,6 @@ class _ProductDataset(FanInSARDisplayMixin, xr.Dataset):
             selected = _plain_dataset(raw)
             source = source._from_selected(selected, selected)
         return type(self).from_dataset(raw, source=source, supports=supports)
-
-    def merge_bursts(self) -> xr.Dataset:
-        """Merge current selected variables through the committed layout."""
-        source = _source_view(self) or getattr(self, "_faninsar_source", None)
-        if source is None or not _qualified_labels(self, source):
-            reject_invalid_state("burst merge requires a qualified physical source")
-        if source._burst_axis_size() == 0:
-            return self
-        unchanged = _source_view(self)
-        if unchanged is not None:
-            merged_source = unchanged.merge_bursts()
-            merged_source._attrs["_faninsar_merged_bursts"] = True
-            return merged_source.as_dataset()
-        variables: dict[str, xr.DataArray] = {}
-        supports: dict[str, xr.DataArray] = {}
-        for name in self.data_vars:
-            merged = self[name].merge_bursts()
-            variables[str(name)] = merged
-            supports[str(name)] = merged.valid_mask
-        merged_source = source.merge_bursts()
-        merged_source._attrs["_faninsar_merged_bursts"] = True
-        attrs = dict(self.attrs)
-        attrs["representation"] = "merged"
-        dataset = xr.Dataset(variables, attrs=attrs)
-        return type(self).from_dataset(dataset, source=merged_source, supports=supports)
 
     def to_cog(
         self,
@@ -4951,3 +4949,183 @@ def selected_look_leaves(
         coerce_looks(value): inventory.sel(looks=coerce_looks(value))
         for value in inventory.coords["looks"].values.tolist()
     }
+
+
+class RadarDataset:
+    """Mixin for physically qualified radar product Datasets."""
+
+    __slots__ = ()
+
+    def geocode(self, *, grid: Any = None) -> Self:
+        """Geocode selected spatial variables to the requested grid."""
+        from faninsar.network.readers._geocode_views import geocode_dataset
+
+        return geocode_dataset(self, grid=grid)
+
+
+class GeoDataset:
+    """Mixin for physically qualified geographic product Datasets."""
+
+    __slots__ = ()
+
+    @property
+    def geogrid(self) -> Any:
+        """Return the selected geographic grid without reading raster samples."""
+        for name in self.data_vars:
+            array = self[name]
+            if isinstance(array, GeoDataArray):
+                return array.geogrid
+        reject_invalid_state("geographic grid is unavailable for this selection")
+        return None
+
+
+class BurstDataset:
+    """Mixin for a physically qualified burst Dataset."""
+
+    __slots__ = ()
+
+    def merge_bursts(self) -> xr.Dataset:
+        """Merge current selected variables through the committed layout."""
+        source = _source_view(self) or getattr(self, "_faninsar_source", None)
+        if source is None or not _qualified_labels(self, source):
+            reject_invalid_state("burst merge requires a qualified physical source")
+        if source._burst_axis_size() == 0:
+            return self
+        unchanged = _source_view(self)
+        if unchanged is not None:
+            merged_source = unchanged.merge_bursts()
+            merged_source._attrs["_faninsar_merged_bursts"] = True
+            return merged_source.as_dataset()
+        variables: dict[str, xr.DataArray] = {}
+        supports: dict[str, xr.DataArray] = {}
+        for name in self.data_vars:
+            merged = self[name].merge_bursts()
+            variables[str(name)] = merged
+            supports[str(name)] = merged.valid_mask
+        merged_source = source.merge_bursts()
+        merged_source._attrs["_faninsar_merged_bursts"] = True
+        attrs = dict(self.attrs)
+        attrs["representation"] = "merged"
+        dataset = xr.Dataset(variables, attrs=attrs)
+        return type(self).from_dataset(dataset, source=merged_source, supports=supports)
+
+
+class RadarSceneDataset(RadarDataset, SceneDataset):
+    """A radar scene Dataset."""
+
+    __slots__ = ()
+
+
+class GeoSceneDataset(GeoDataset, SceneDataset):
+    """A geographic scene Dataset."""
+
+    __slots__ = ()
+
+
+class BurstRadarSceneDataset(BurstDataset, RadarSceneDataset):
+    """A radar scene Dataset with a qualified burst layout."""
+
+    __slots__ = ()
+
+
+class BurstGeoSceneDataset(BurstDataset, GeoSceneDataset):
+    """A geographic scene Dataset with a qualified burst layout."""
+
+    __slots__ = ()
+
+
+class RadarInterferogramDataset(RadarDataset, InterferogramDataset):
+    """A radar interferogram Dataset."""
+
+    __slots__ = ()
+
+
+class GeoInterferogramDataset(GeoDataset, InterferogramDataset):
+    """A geographic interferogram Dataset."""
+
+    __slots__ = ()
+
+
+class BurstRadarInterferogramDataset(BurstDataset, RadarInterferogramDataset):
+    """A radar interferogram Dataset with a qualified burst layout."""
+
+    __slots__ = ()
+
+
+class BurstGeoInterferogramDataset(BurstDataset, GeoInterferogramDataset):
+    """A geographic interferogram Dataset with a qualified burst layout."""
+
+    __slots__ = ()
+
+
+def _classify_dataset(dataset: _ProductDataset) -> _ProductDataset:
+    """Classify a product from its selected source and physical evidence."""
+    source = getattr(dataset, "_faninsar_source", None) or _source_view(dataset)
+    family = SceneDataset if isinstance(dataset, SceneDataset) else InterferogramDataset
+    target: type[_ProductDataset] = family
+    if (
+        source is not None
+        and {"y", "x"}.issubset(dataset.dims)
+        and all(dataset.sizes.values())
+        and _qualified_labels(dataset, source)
+        and _orthogonal_selection(dataset)
+    ):
+        radar = source._frame.domain == "radar" and source._frame.crs is None
+        geo = (
+            source._frame.domain != "radar"
+            and source._frame.crs is not None
+            and source._frame.transform is not None
+        )
+        if geo:
+            spatial = [
+                str(name)
+                for name, variable in dataset.data_vars.items()
+                if {"y", "x"}.issubset(variable.dims)
+            ]
+            geo = bool(spatial) and all(
+                isinstance(dataset[name], GeoDataArray) for name in spatial
+            )
+        burst = _has_scientific_capability(dataset, "merge_bursts")
+        if family is SceneDataset:
+            target = (
+                (BurstRadarSceneDataset if burst else RadarSceneDataset)
+                if radar
+                else (
+                    (BurstGeoSceneDataset if burst else GeoSceneDataset)
+                    if geo
+                    else family
+                )
+            )
+        else:
+            target = (
+                (BurstRadarInterferogramDataset if burst else RadarInterferogramDataset)
+                if radar
+                else (
+                    (BurstGeoInterferogramDataset if burst else GeoInterferogramDataset)
+                    if geo
+                    else family
+                )
+            )
+    elif source is None and {"y", "x"}.issubset(dataset.dims):
+        spatial = [
+            str(name)
+            for name, variable in dataset.data_vars.items()
+            if {"y", "x"}.issubset(variable.dims)
+        ]
+        if spatial and all(isinstance(dataset[name], GeoDataArray) for name in spatial):
+            target = (
+                GeoSceneDataset if family is SceneDataset else GeoInterferogramDataset
+            )
+    if type(dataset) is target:
+        return dataset
+    result = target._construct_direct(
+        dict(dataset._variables),
+        set(dataset._coord_names),
+        dims=dict(dataset.sizes),
+        attrs=dict(dataset.attrs),
+        indexes=dict(dataset._indexes),
+        encoding=dict(dataset.encoding),
+    )
+    result._faninsar_source = source
+    result._faninsar_supports = getattr(dataset, "_faninsar_supports", {})
+    return result
