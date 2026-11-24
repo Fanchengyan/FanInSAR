@@ -44,6 +44,8 @@ class PinnedCollection(IndexedCollection):
         result._pinned_layout = self._pinned_layout
         result._pinned_lineage = self._pinned_lineage
         result._pinned_pairs = self._pinned_pairs
+        result._pinned_dataset = self._pinned_dataset
+        result._pinned_supports = self._pinned_supports
         return result
 
     def _from_selected(
@@ -53,6 +55,8 @@ class PinnedCollection(IndexedCollection):
         result._pinned_layout = self._pinned_layout
         result._pinned_lineage = self._pinned_lineage
         result._pinned_pairs = self._pinned_pairs
+        result._pinned_dataset = self._pinned_dataset
+        result._pinned_supports = self._pinned_supports
         return result
 
     def _validate_merge_sources(self) -> None:
@@ -270,6 +274,10 @@ def restore(
         result._pinned_layout = layout
         result._pinned_lineage = evidence.get("lineage")
         result._pinned_pairs = evidence.get("source_pairs")
+        from faninsar.stack.product_groups import _unpack_supports
+
+        result._pinned_dataset = dataset
+        _, result._pinned_supports = _unpack_supports(raw)
     except (KeyError, TypeError, ValueError) as error:
         reject_invalid_state(f"invalid stored physical evidence: {error}")
     else:

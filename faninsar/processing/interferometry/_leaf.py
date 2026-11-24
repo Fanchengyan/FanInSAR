@@ -101,11 +101,26 @@ def _pinned_amplitude(array: xr.DataArray) -> xr.DataArray | None:
         _array_support,
         _coordinate_selections,
         _indexed_arrays,
+        _qualified_labels,
     )
+    from faninsar.network.readers._pinned_physical import PinnedCollection
 
     source = getattr(array, "_faninsar_source", None)
     if source is None:
         return None
+    if isinstance(source, PinnedCollection) and _qualified_labels(array, source):
+        original = source._pinned_dataset
+        support = source._pinned_supports.get("amplitude")
+        if "amplitude" in original and support is not None:
+            siblings = xr.Dataset(
+                {"amplitude": original["amplitude"], "support": support}
+            )
+            for selected in _coordinate_selections(siblings, array.to_dataset()):
+                candidate = selected["amplitude"]
+                if candidate.dims == array.dims and candidate.shape == array.shape:
+                    return InSARDataArray.from_array(
+                        candidate, source=source, support=selected["support"]
+                    )
     for adapter in _indexed_arrays(array.data):
         owner = adapter._collection._owner
         if owner is None or "amplitude" not in owner._dataset:
@@ -136,6 +151,13 @@ def form_leaf(
     if role not in (VariableRole.COMPLEX, VariableRole.PHASE):
         reject("formation requires a complex or phase role", ValueError, logger=logger)
     support = _supported(array, VariableRole(role))
+    scene_convention = array.attrs.get("faninsar:phase_convention")
+    if scene_convention not in (None, "slc"):
+        reject(
+            "scene phase convention must describe an SLC, not a pair convention",
+            ValueError,
+            logger=logger,
+        )
     raw = _plain(array)
     if role == VariableRole.PHASE:
         if amplitude is None:
@@ -209,14 +231,22 @@ def form_leaf(
             if np.datetime64(Pair.from_name(name).primary, "ns") in available_dates
             and np.datetime64(Pair.from_name(name).secondary, "ns") in available_dates
         ]
-    if pairs is None and source is None and "faninsar:source_pairs" in array.attrs:
-        available_dates = set(dates)
-        pairs = [
-            name
-            for name in array.attrs["faninsar:source_pairs"]
-            if np.datetime64(Pair.from_name(name).primary, "ns") in available_dates
-            and np.datetime64(Pair.from_name(name).secondary, "ns") in available_dates
-        ]
+    if pairs is None and stack is None and source is not None:
+        from faninsar.network.readers._indexed import _qualified_labels
+        from faninsar.network.readers._pinned_physical import PinnedCollection
+
+        if isinstance(source, PinnedCollection) and _qualified_labels(array, source):
+            pinned_pairs = getattr(source, "_pinned_pairs", None)
+            if pinned_pairs is not None:
+                available_dates = set(dates)
+                pairs = [
+                    name
+                    for name in pinned_pairs
+                    if np.datetime64(Pair.from_name(name).primary, "ns")
+                    in available_dates
+                    and np.datetime64(Pair.from_name(name).secondary, "ns")
+                    in available_dates
+                ]
     labels = _pairs(pairs, np.sort(dates))
     looks, scalar = _look_inputs(multilook)
     leaves = {}

@@ -122,3 +122,132 @@ def test_selection_mask_and_invalid_inputs() -> None:
     amp.attrs["channel"] = "other"
     with pytest.raises(ValueError, match="channel"):
         phase.form_interferograms(amplitude=amp)
+
+
+def test_detached_pair_metadata_is_not_a_plan() -> None:
+    """An unbound attribute cannot authorize an implicit scientific graph."""
+    dates = np.array(["2020-01-01", "2020-01-02", "2020-01-03"], dtype="datetime64[ns]")
+    raw = xr.DataArray(
+        da.ones((3, 4, 4), chunks=(1, 4, 4), dtype=np.complex64),
+        dims=("dates", "y", "x"),
+        coords={"dates": dates, "y": range(4), "x": range(4)},
+        attrs={
+            "faninsar:role": "complex",
+            "faninsar:source_pairs": ["20200101_20200103"],
+        },
+    )
+    leaf = SceneDataset.from_dataset(
+        xr.Dataset({"slc": raw}), supports={"slc": xr.ones_like(raw, dtype=bool)}
+    )
+    with pytest.raises(ValueError, match="requires pairs"):
+        leaf.form_interferograms()
+    result = leaf.form_interferograms(pairs=["20200101_20200103"])
+    assert result.pairs.names.tolist() == ["20200101_20200103"]
+
+
+@pytest.mark.parametrize(
+    "convention", ["secondary_minus_primary", "primary_minus_secondary"]
+)
+def test_pair_convention_is_not_a_scene_convention(convention: str) -> None:
+    """Do not silently reinterpret an IFG sign as scene phase orientation."""
+    scene = scenes()
+    scene.phase_corrected.attrs["faninsar:phase_convention"] = convention
+    with pytest.raises(ValueError, match="scene.*phase convention"):
+        scene.phase_corrected.form_interferograms(amplitude=scene.amplitude)
+
+
+def test_nonzero_corrected_screen_persists_and_reopens(tmp_path: object) -> None:
+    """A qualified actual correction survives a named version and uses its plan."""
+    from pathlib import Path
+
+    from faninsar import VariableRole
+    from faninsar.stack.product_groups import ProductGroup
+    from tests.stack.test_indexed_stack import _stack_with_ifg
+
+    stack = _stack_with_ifg(Path(tmp_path))
+    original = stack.add_scenes("saved", stack.scenes.default)
+    screen = xr.DataArray(
+        [0.0, 0.25],
+        dims="dates",
+        coords={"dates": original.dates},
+        attrs={"units": "rad"},
+    )
+    updated = original.add_variable(
+        "corrected", original.phase - screen, role=VariableRole.PHASE
+    )
+    assert "corrected" not in original
+    fresh = ProductGroup(stack.scenes._root, "scenes", lambda: None)["saved"]
+    assert "corrected" in updated
+    raw = fresh.slc.form_interferograms().complex.compute()
+    corrected = fresh.form_interferograms(phase="corrected").complex.compute()
+    np.testing.assert_allclose(raw, 2 - 1j, atol=1e-6, equal_nan=True)
+    np.testing.assert_allclose(
+        corrected, (2 - 1j) * np.exp(0.25j), atol=1e-6, equal_nan=True
+    )
+    assert np.isfinite(corrected).any()
+    selected = fresh.corrected.isel(y=slice(2, 8), x=slice(2, 8))
+    selected_result = selected.form_interferograms().complex.compute()
+    np.testing.assert_allclose(selected_result, (2 - 1j) * np.exp(0.25j), atol=1e-6)
+    looked = fresh.form_interferograms(phase="corrected", multilook=(2, 2))
+    unw = looked.unwrap(method="irls", irls_kwargs={"device": "cpu"})
+    phase = unw.unwrapped_phase.compute().values
+    expected_phase = np.angle((2 - 1j) * np.exp(0.25j))
+    np.testing.assert_allclose(phase, expected_phase, atol=1e-5)
+    cumulative = unw.invert_timeseries().phase_cumulative_rad.compute()
+    np.testing.assert_allclose(cumulative[1], expected_phase, atol=1e-5)
+
+
+def test_formation_look_inventory_and_selected_support() -> None:
+    """Scalar and vector look requests return independent grids and real masks."""
+    from faninsar import Look, Looks
+
+    scene = scenes()
+    single = scene.form_interferograms(multilook=Look(1, 1))
+    vector = scene.form_interferograms(multilook=Looks([(1, 1)]))
+    multi = scene.form_interferograms(multilook=[(1, 1), (2, 2)])
+    assert "looks" not in single.dims
+    assert vector.sizes["looks"] == 1
+    assert multi.sizes["looks"] == 2
+    fine = multi.sel(looks=(1, 1))
+    coarse = multi.sel(looks=(2, 2))
+    assert fine.sizes["y"] == fine.sizes["x"] == 8
+    assert coarse.sizes["y"] == coarse.sizes["x"] == 4
+    assert np.isnan(fine.coherence.compute()).all()
+    assert np.isfinite(coarse.coherence.compute()).all()
+    assert not fine.valid_mask.compute().values[0, 0, 0]
+    assert coarse.valid_mask.compute().values[0, 0, 0]
+    cropped = fine.isel(y=slice(1, 4), x=slice(1, 4))
+    np.testing.assert_allclose(cropped.complex.compute(), 6 * np.exp(-0.4j), atol=1e-6)
+    assert cropped.valid_mask.compute().values.all()
+
+
+def test_bound_and_pinned_plan_survive_selection_and_reopen(tmp_path: object) -> None:
+    """Only qualified selected Stack and immutable named plans supply pairs."""
+    from pathlib import Path
+
+    from faninsar.stack.product_groups import ProductGroup
+    from tests.network.test_stack_reader_baseline import _stack_with_scene_baselines
+
+    stack = _stack_with_scene_baselines(Path(tmp_path))
+    stack.set_plan(pairs=["20240101_20240125", "20240113_20240125"])
+    scene = stack.scenes.default
+    selected = scene.sel(dates=["2024-01-13", "2024-01-25"])
+    assert selected.form_interferograms().pairs.names.tolist() == ["20240113_20240125"]
+    named = stack.add_scenes("saved", scene)
+    stack.set_plan(pairs=["20240101_20240113"])
+    fresh = ProductGroup(stack.scenes._root, "scenes", lambda: None)["saved"]
+    assert set(fresh.form_interferograms().pairs.names) == {
+        "20240101_20240125",
+        "20240113_20240125",
+    }
+    assert set(named.slc.form_interferograms().pairs.names) == {
+        "20240101_20240125",
+        "20240113_20240125",
+    }
+    assert fresh.sel(
+        dates=["2024-01-13", "2024-01-25"]
+    ).form_interferograms().pairs.names.tolist() == ["20240113_20240125"]
+    assert fresh.form_interferograms(
+        pairs=["20240101_20240113"]
+    ).pairs.names.tolist() == ["20240101_20240113"]
+    assert stack.pairs.names.tolist() == ["20240101_20240113"]
