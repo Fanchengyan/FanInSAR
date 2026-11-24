@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from faninsar.core.sar_tools import Looks, coerce_looks
+from faninsar.core.sar_tools import Look, coerce_looks
 from faninsar.logging import setup_logger
 from faninsar.processing.errors import reject_invalid_state
 
@@ -34,7 +34,7 @@ __all__ = ["GeocodedRaster", "Geocoder"]
 
 logger = setup_logger(__name__)
 
-_UNIT_LOOKS: Looks = Looks(1, 1)
+_UNIT_LOOKS: Look = Look(1, 1)
 
 _DEFAULT_CACHE_NAMESPACE = "geocoder"
 
@@ -237,7 +237,7 @@ class Geocoder:
         rows: slice | tuple[int, int] | None = None,
         *,
         window: tuple[int, int, int, int] | None = None,
-        looks: Looks | tuple[int, int] = _UNIT_LOOKS,
+        looks: Look | tuple[int, int] = _UNIT_LOOKS,
     ) -> RadarCoordinates:
         """Return radar source coordinates for one destination frame.
 
@@ -250,7 +250,7 @@ class Geocoder:
             Absolute ``(row0, row1, col0, col1)`` sub-window of the
             destination grid; must lie inside :attr:`lut`. Mutually exclusive
             with ``rows``.
-        looks : Looks or tuple of int, optional
+        looks : Look or tuple of int, optional
             Range-first ``(range, azimuth)`` positive look factors of the
             destination layer. ``(1, 1)`` yields one coordinate per window
             pixel; other factors yield one coordinate per look block, taken at
@@ -297,7 +297,7 @@ class Geocoder:
         *,
         kind: GeocodeKind,
         window: tuple[int, int, int, int] | None = None,
-        looks: Looks | tuple[int, int] = _UNIT_LOOKS,
+        looks: Look | tuple[int, int] = _UNIT_LOOKS,
         mask: np.ndarray | object | None = None,
         polygon_dilate_px: int = 0,
         correction: Callable[[RadarCoordinates], RadarCoordinates] | None = None,
@@ -319,7 +319,7 @@ class Geocoder:
             Physical kind selecting the resampling kernel.
         window : tuple[int, int, int, int], optional
             Absolute destination window as in :meth:`coordinates`.
-        looks : Looks or tuple of int, optional
+        looks : Look or tuple of int, optional
             Range-first destination look factors as in :meth:`coordinates`.
         mask : numpy.ndarray or shapely geometry, optional
             Application-time validity restriction. A boolean array must match
@@ -450,7 +450,7 @@ class Geocoder:
         self,
         origin: tuple[int, int],
         frame_shape: tuple[int, int],
-        looks: Looks,
+        looks: Look,
     ) -> GridSpec:
         """Return the pixel-centre-aligned grid of the produced frame."""
         from affine import Affine
@@ -481,7 +481,7 @@ class Geocoder:
         mask: np.ndarray | object | None,
         destination_grid: GridSpec,
         origin: tuple[int, int],
-        looks: Looks,
+        looks: Look,
         polygon_dilate_px: int,
     ) -> np.ndarray | None:
         """Return the boolean application-time mask, or ``None``."""

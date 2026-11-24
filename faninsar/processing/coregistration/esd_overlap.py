@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from faninsar.core.sar_tools import Looks, coerce_looks
+from faninsar.core.sar_tools import Look, coerce_looks
 from faninsar.logging import setup_logger
 from faninsar.processing.coregistration.tops.deramp import (
     TOPSCarrierModel,
@@ -31,7 +31,7 @@ logger = setup_logger(__name__)
 
 _RESPONSE_EPS_PX = 0.5
 _MIN_ABS_RESPONSE_RAD_PX = 1e-3
-_DEFAULT_OVERLAP_LOOKS: Looks = Looks(15, 5)
+_DEFAULT_OVERLAP_LOOKS: Look = Look(15, 5)
 
 __all__ = [
     "OverlapESDAggregate",
@@ -140,7 +140,7 @@ class OverlapESDInput:
     """Burst index of the bottom overlap member, copied onto the record."""
 
 
-def _boxcar_mean(arr: np.ndarray, looks: Looks) -> np.ndarray:
+def _boxcar_mean(arr: np.ndarray, looks: Look) -> np.ndarray:
     """Return the non-overlapping boxcar mean of a 2-D array."""
     rg_looks, az_looks = looks
     height, width = arr.shape
@@ -160,7 +160,7 @@ def _boxcar_mean(arr: np.ndarray, looks: Looks) -> np.ndarray:
 def _multilooked_ifg_coherence(
     reference: np.ndarray,
     secondary: np.ndarray,
-    looks: Looks,
+    looks: Look,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Return the multilooked complex IFG and its MLE coherence."""
     ifg = reference * np.conjugate(secondary)
@@ -359,7 +359,7 @@ def estimate_overlap_esd(
     data: OverlapESDInput,
     *,
     coherence_threshold: float = 0.85,
-    multilook: Looks | tuple[int, int] = _DEFAULT_OVERLAP_LOOKS,
+    multilook: Look | tuple[int, int] = _DEFAULT_OVERLAP_LOOKS,
 ) -> OverlapESDRecord | None:
     """Estimate one overlap's residual azimuth shift from original-domain DD.
 
@@ -375,7 +375,7 @@ def estimate_overlap_esd(
         coordinates, and geometry-only offset crops.
     coherence_threshold : float, optional
         Minimum per-cell coherence of **both** overlap IFGs. Default 0.85.
-    multilook : Looks or tuple of int, optional
+    multilook : Look or tuple of int, optional
         Range-first ``(range, azimuth)`` looks. Default ``(15, 5)``
         (ISCE2-aligned).
 

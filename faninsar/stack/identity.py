@@ -39,7 +39,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn
 
-from faninsar.core.sar_tools import Looks, coerce_looks
+from faninsar.core.sar_tools import Look, coerce_looks
 from faninsar.logging import reject, setup_logger
 from faninsar.processing.errors import InvalidProcessingStateError, reject_invalid_state
 from faninsar.stack.layout import (
@@ -160,7 +160,7 @@ def encode_value(  # noqa: PLR0911
             if identity_dir is None
             else encode_identity_path(value, identity_dir)
         )
-    if isinstance(value, Looks):
+    if isinstance(value, Look):
         return encode_value(
             (int(value.range), int(value.azimuth)), identity_dir=identity_dir
         )
@@ -690,7 +690,7 @@ def _request_reference(stack: Stack) -> str | None:
     return None if value is None else str(value)
 
 
-def _encode_multilook(value: Looks | tuple[int, int]) -> object:
+def _encode_multilook(value: Look | tuple[int, int]) -> object:
     """Encode ``science.multilook`` as the range-first ``[range, azimuth]`` pair."""
     looks = coerce_looks(value)
     return encode_value((int(looks.range), int(looks.azimuth)))

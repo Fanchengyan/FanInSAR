@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pytest
 
-from faninsar.core import Looks, Pairs
+from faninsar.core import Look, Pairs
 from faninsar.io.storage.scene_store import write_scene
 from faninsar.network.layers import InterferogramLayers
 from faninsar.network.readers.stack import StackInterferogramCollection
@@ -122,7 +122,7 @@ def test_available_looks_lists_committed_views(tmp_path: Path) -> None:
     stack, _p1, _p10 = _stack_two_multilooks(tmp_path)
     collection = StackInterferogramCollection(stack)
 
-    assert collection.available_looks == [Looks(1, 1), Looks(10, 4)]
+    assert collection.available_looks == [Look(1, 1), Look(10, 4)]
 
 
 def test_available_looks_empty_when_no_products(tmp_path: Path) -> None:
@@ -138,13 +138,13 @@ def test_sel_looks_switches_the_read_view(tmp_path: Path) -> None:
     stack, _p1, phase_10x4 = _stack_two_multilooks(tmp_path)
     collection = StackInterferogramCollection(stack)
 
-    assert collection.looks == Looks(1, 1)
+    assert collection.looks == Look(1, 1)
     view = collection.sel(looks=(10, 4))
     assert isinstance(view, StackInterferogramCollection)
-    assert view.looks == Looks(10, 4)
+    assert view.looks == Look(10, 4)
     assert view.root.name == "ml_10x4"
     # Original view is untouched.
-    assert collection.looks == Looks(1, 1)
+    assert collection.looks == Look(1, 1)
     assert collection.root.name == "ml_1x1"
 
     np.testing.assert_allclose(
@@ -215,7 +215,7 @@ def test_sel_pairs_then_looks_composes(tmp_path: Path) -> None:
     subset = Pairs.from_names([TARGET, THIRD])
     view = collection.sel(pairs=subset).sel(looks=(10, 4))
 
-    assert view.looks == Looks(10, 4)
+    assert view.looks == Look(10, 4)
     assert view.pairs == subset
     np.testing.assert_allclose(
         view.open(TARGET, "complex").values,
@@ -334,7 +334,7 @@ def test_default_view_unchanged(tmp_path: Path) -> None:
     stack, _p1, _p10 = _stack_two_multilooks(tmp_path)
     collection = StackInterferogramCollection(stack)
 
-    assert collection.looks == Looks(1, 1)
+    assert collection.looks == Look(1, 1)
     assert collection.root.name == "ml_1x1"
     assert collection.pairs.to_names().tolist() == list(PLANNED)
     np.testing.assert_allclose(
@@ -350,10 +350,10 @@ def test_sel_returns_independent_views(tmp_path: Path) -> None:
 
     v1 = collection.sel(looks=(10, 4))
     v2 = collection.sel(pairs=Pairs.from_names([TARGET]))
-    assert v1.looks == Looks(10, 4)
-    assert v2.looks == Looks(1, 1)
+    assert v1.looks == Look(10, 4)
+    assert v2.looks == Look(1, 1)
     assert v2.pairs.to_names().tolist() == [TARGET]
-    assert collection.looks == Looks(1, 1)
+    assert collection.looks == Look(1, 1)
     assert collection.pairs.to_names().tolist() == list(PLANNED)
 
 
@@ -401,6 +401,6 @@ def test_available_looks_requires_markers_and_includes_bursts(tmp_path: Path) ->
         path.mkdir(parents=True)
         (path / "item.json").write_text("{}")
     assert StackInterferogramCollection(stack).available_looks == [
-        Looks(2, 3),
-        Looks(4, 2),
+        Look(2, 3),
+        Look(4, 2),
     ]

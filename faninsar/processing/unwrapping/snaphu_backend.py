@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 
-from faninsar.core.sar_tools import Looks, coerce_looks
+from faninsar.core.sar_tools import Look, coerce_looks
 from faninsar.logging import reject, setup_logger
 from faninsar.processing.errors import ProcessingContractError, reject_invalid_state
 from faninsar.processing.runtime.capabilities import snaphu_capability
@@ -115,7 +115,7 @@ def _as_tile_pair(value: object, *, name: str) -> tuple[int, int]:
 def _resolve_nlooks(
     config: SnaphuConfig,
     *,
-    looks: Looks | None,
+    looks: Look | None,
     nlooks_divisor: float | None,
 ) -> float:
     """Return the SNAPHU ``nlooks`` argument for one invocation."""
@@ -134,7 +134,7 @@ def _resolve_nlooks(
 def _nlooks_diagnostics(
     config: SnaphuConfig,
     *,
-    looks: Looks | tuple[int, int] | None,
+    looks: Look | tuple[int, int] | None,
     nlooks_divisor: float | None,
     nlooks: float,
 ) -> dict[str, Any]:
@@ -180,7 +180,7 @@ def _resolve_snaphu_config(
     config: SnaphuConfig,
     *,
     shape: tuple[int, int],
-    looks: Looks | tuple[int, int] | None = None,
+    looks: Look | tuple[int, int] | None = None,
     nlooks_divisor: float | None = None,
     process_limit: int | None = None,
 ) -> SnaphuConfig:

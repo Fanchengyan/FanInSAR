@@ -6,13 +6,13 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from faninsar.core.sar_tools import Looks, coerce_looks
+from faninsar.core.sar_tools import Look, coerce_looks
 from faninsar.logging import reject, setup_logger
 from faninsar.processing.errors import reject_invalid_state
 
 logger = setup_logger(__name__)
 
-_UNIT_LOOKS: Looks = Looks(1, 1)
+_UNIT_LOOKS: Look = Look(1, 1)
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,7 +124,7 @@ def _legacy_form_interferogram(
     primary: np.ndarray,
     secondary: np.ndarray,
     *,
-    multilook: Looks | tuple[int, int] = _UNIT_LOOKS,
+    multilook: Look | tuple[int, int] = _UNIT_LOOKS,
     coherence_window: tuple[int, int] | None = (5, 5),
     dead_pixel_amp_threshold: float = DEAD_PIXEL_AMP_THRESHOLD,
 ) -> InterferogramProduct:
@@ -149,7 +149,7 @@ def _legacy_form_interferogram(
     ----------
     primary, secondary : numpy.ndarray
         Coregistered complex arrays on the same grid.
-    multilook : Looks or tuple of int, optional
+    multilook : Look or tuple of int, optional
         Range-first ``(range_looks, azimuth_looks)`` non-overlapping boxcar
         looks. The output is downsampled by these factors (true multilook),
         not merely smoothed.
@@ -243,7 +243,7 @@ def _legacy_form_interferogram(
     coherence = np.abs(ifg) / denom
     coherence = np.clip(coherence, 0.0, 1.0).astype(np.float32)
     amplitude = np.abs(ifg).astype(np.float32)
-    # Looks with zero power on either input are not data — mark NaN so
+    # Look with zero power on either input are not data — mark NaN so
     # downstream plots/metrics do not paint phase=0 as a solid black edge.
     invalid = (power_pri <= 0.0) | (power_sec <= 0.0) | ~np.isfinite(power_pri)
     if np.any(invalid):
@@ -298,7 +298,7 @@ def _sliding_coherence(
     return output
 
 
-def _block_finite_mean(array: np.ndarray, looks: Looks) -> np.ndarray:
+def _block_finite_mean(array: np.ndarray, looks: Look) -> np.ndarray:
     """Average finite values over non-overlapping blocks, dropping tails."""
     height, width = array.shape
     rg_looks, az_looks = looks
@@ -354,7 +354,7 @@ def _complete_look_bounds(
     native_origin: tuple[int, int],
     input_shape: tuple[int, int],
     output_window: tuple[int, int, int, int],
-    looks: Looks,
+    looks: Look,
 ) -> tuple[int, int, int, int]:
     """Return ``(first_i, last_i, first_j, last_j)`` for complete global looks."""
     rg_looks, az_looks = looks
@@ -393,12 +393,12 @@ def form_interferogram_from_fields(
     *,
     native_origin: tuple[int, int],
     output_window: tuple[int, int, int, int],
-    multilook: Looks | tuple[int, int] = _UNIT_LOOKS,
+    multilook: Look | tuple[int, int] = _UNIT_LOOKS,
     coherence_window: tuple[int, int] | None = None,
 ) -> InterferogramProduct:
     """Form an IFG from selected native cross-products and endpoint powers.
 
-    Looks are aligned to global native origin ``(0, 0)``. Direct MLE
+    Look are aligned to global native origin ``(0, 0)``. Direct MLE
     (``coherence_window is None``) averages valid samples in each complete
     look and requires two jointly valid samples for coherence. Optional
     sliding MLE computes native-window ratios first, then finite-only look
@@ -416,7 +416,7 @@ def form_interferogram_from_fields(
     output_window : tuple of int
         Half-open global native window ``(r0, r1, c0, c1)`` whose complete
         looks are returned.
-    multilook : Looks or tuple of int, optional
+    multilook : Look or tuple of int, optional
         Range-first ``(range, azimuth)`` look factors.
     coherence_window : tuple of int or None, optional
         Odd native sliding support, or ``None`` for direct block MLE.
@@ -545,7 +545,7 @@ def form_interferogram(
     primary: np.ndarray,
     secondary: np.ndarray,
     *,
-    multilook: Looks | tuple[int, int] = _UNIT_LOOKS,
+    multilook: Look | tuple[int, int] = _UNIT_LOOKS,
     coherence_window: tuple[int, int] | None = None,
     dead_pixel_amp_threshold: float = DEAD_PIXEL_AMP_THRESHOLD,
 ) -> InterferogramProduct:
@@ -556,7 +556,7 @@ def form_interferogram(
     then reduced by finite-only blocks. ``None`` computes direct MLE per
     output block. Multilook blocks start at ``(0, 0)`` and use ``floor``
     dimensions: a trailing partial look block is dropped, matching ISCE2
-    ``mroipac.looks.Looks`` and the geocode ``layer_frame_shape`` contract.
+    ``mroipac.looks.Look`` and the geocode ``layer_frame_shape`` contract.
     """
     coherence_window = validate_coherence_window(coherence_window)
     if primary.shape != secondary.shape or primary.ndim != 2:

@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 from scipy.ndimage import map_coordinates
 
-from faninsar.core.sar_tools import Looks, coerce_looks
+from faninsar.core.sar_tools import Look, coerce_looks
 from faninsar.logging import setup_logger
 from faninsar.processing.errors import reject_invalid_state
 from faninsar.processing.runtime.torch_kernels import resolve_torch_device
@@ -27,7 +27,7 @@ __all__ = ["RadarCoordinates"]
 
 logger = setup_logger(__name__)
 
-_UNIT_LOOKS: Looks = Looks(1, 1)
+_UNIT_LOOKS: Look = Look(1, 1)
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,7 +125,7 @@ class RadarCoordinates:
         self,
         *,
         origin: tuple[int, int] = (0, 0),
-        looks: Looks | tuple[int, int] = _UNIT_LOOKS,
+        looks: Look | tuple[int, int] = _UNIT_LOOKS,
     ) -> RadarCoordinates:
         """Map full-radar coordinates into a cropped, multilooked layer frame.
 
@@ -141,7 +141,7 @@ class RadarCoordinates:
         origin : tuple[int, int], optional
             ``(row, column)`` origin of the cropped window in the full
             radar raster.
-        looks : Looks or tuple of int, optional
+        looks : Look or tuple of int, optional
             Range-first ``(range, azimuth)`` positive look factors of the
             layer.
 

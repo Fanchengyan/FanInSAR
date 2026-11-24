@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Self
 
-from faninsar.core.sar_tools import Looks, coerce_looks
+from faninsar.core.sar_tools import Look, coerce_looks
 from faninsar.logging import reject
 
 
@@ -221,7 +221,7 @@ def _built_in_filter_work(
 def estimate_formation_resources(
     *,
     shape: tuple[int, int],
-    multilook: Looks | tuple[int, int],
+    multilook: Look | tuple[int, int],
     coherence_window: tuple[int, int] | None,
     phase_filter: object | None,
 ) -> ResourceEstimate:
@@ -231,7 +231,7 @@ def estimate_formation_resources(
     ----------
     shape : tuple[int, int]
         Full-resolution ``(azimuth, range)`` scene grid.
-    multilook : Looks or tuple of int
+    multilook : Look or tuple of int
         Range-first ``(range, azimuth)`` positive output look factors.
     coherence_window : tuple[int, int] or None
         Centered first-stage coherence support, or direct output-block MLE.

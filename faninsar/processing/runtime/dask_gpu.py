@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from faninsar.core.sar_tools import Looks, coerce_looks
+from faninsar.core.sar_tools import Look, coerce_looks
 from faninsar.logging import reject, setup_logger
 
 if TYPE_CHECKING:
@@ -507,7 +507,7 @@ def _schedule_multilook_interferogram(
     primary: np.ndarray,
     secondary: np.ndarray,
     *,
-    multilook: Looks | tuple[int, int],
+    multilook: Look | tuple[int, int],
     dead_pixel_amp_threshold: float = 0.0,
     coherence_window: tuple[int, int] | None = None,
     device: str = "auto",
@@ -838,7 +838,7 @@ def run_multilook_interferogram(
     primary: np.ndarray,
     secondary: np.ndarray,
     *,
-    multilook: Looks | tuple[int, int],
+    multilook: Look | tuple[int, int],
     dead_pixel_amp_threshold: float = 0.0,
     coherence_window: tuple[int, int] | None = None,
     device: str = "auto",

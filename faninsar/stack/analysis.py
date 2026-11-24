@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any, Literal
 import numpy as np
 import torch
 
-from faninsar.core.sar_tools import Looks, coerce_looks
+from faninsar.core.sar_tools import Look, coerce_looks
 from faninsar.io.storage.ifg_store import (
     COMPLEX_ION_KIND,
     complex_ion_root,
@@ -106,7 +106,7 @@ def _resolved_ion_snaphu(
     *,
     snaphu_config: SnaphuConfig | None,
     grid_shape: tuple[int, int],
-    looks: Looks | tuple[int, int],
+    looks: Look | tuple[int, int],
 ) -> tuple[Any, dict[str, Any]]:
     """Resolve one effective SNAPHU config for the ion subband grid."""
     from faninsar.processing.unwrapping.snaphu_backend import (
@@ -138,7 +138,7 @@ def estimate_ionosphere(
     config: IonosphereEstimationConfig,
     range_sampling_rate_hz: float,
     pairs: Any | None = None,
-    ion_multilook: Looks | tuple[int, int] | None = None,
+    ion_multilook: Look | tuple[int, int] | None = None,
     low_offset_hz: float | None = None,
     high_offset_hz: float | None = None,
     valid_mask: np.ndarray | None = None,
@@ -173,7 +173,7 @@ def estimate_ionosphere(
         Range sampling rate of the persisted radar-grid scenes.
     pairs : Pairs, optional
         Pair network to process. Defaults to the configured network.
-    ion_multilook : Looks or tuple[int, int], optional
+    ion_multilook : Look or tuple[int, int], optional
         Range-first look factors of the ion grid: range looks apply to
         columns and azimuth looks to rows. Defaults to the configured Stack
         multilook.
@@ -445,8 +445,8 @@ def estimate_ionosphere(
 def apply_ionosphere_correction(
     stack: Stack,
     *,
-    ion_multilook: Looks | tuple[int, int],
-    multilook: Looks | tuple[int, int] | None = None,
+    ion_multilook: Look | tuple[int, int],
+    multilook: Look | tuple[int, int] | None = None,
     allow_degraded: bool = False,
     overwrite: bool = False,
 ) -> dict[str, Path]:
@@ -465,10 +465,10 @@ def apply_ionosphere_correction(
     ----------
     stack : Stack
         Session whose planned Pairs carry current IFG products.
-    ion_multilook : Looks or tuple[int, int]
+    ion_multilook : Look or tuple[int, int]
         Range-first look factors of the ion products to consume. Their
         native-pixel placement is mapped onto each target IFG grid.
-    multilook : Looks or tuple[int, int], optional
+    multilook : Look or tuple[int, int], optional
         Range-first IFG product view to correct. Defaults to the configured
         multilook.
     allow_degraded : bool, optional
@@ -563,7 +563,7 @@ def apply_ionosphere_correction(
 def invert_ionosphere_dates(
     stack: Stack,
     *,
-    ion_multilook: Looks | tuple[int, int],
+    ion_multilook: Look | tuple[int, int],
     reference_date: str | None = None,
     excluded_dates: tuple[str, ...] | list[str] = (),
     excluded_pairs: tuple[str, ...] | list[str] = (),
@@ -584,7 +584,7 @@ def invert_ionosphere_dates(
     ----------
     stack : Stack
         Session whose pairs carry committed ion products.
-    ion_multilook : Looks or tuple[int, int]
+    ion_multilook : Look or tuple[int, int]
         Range-first look factors of the ion products to consume.
     reference_date : str, optional
         Date whose screen is pinned to zero; defaults to the earliest

@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from faninsar.core.sar_tools import Looks, coerce_looks
+from faninsar.core.sar_tools import Look, coerce_looks
 from faninsar.data.reference import (
     ReferencePixelMap,
     applied_reference_record,
@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 
 logger = setup_logger(__name__)
 
-_UNIT_LOOKS = Looks(1, 1)
+_UNIT_LOOKS = Look(1, 1)
 
 
 def native_layer_origin(
@@ -36,7 +36,7 @@ def native_layer_origin(
     row_origin: int = 0,
     col_origin: int = 0,
     look_origin: tuple[int, int] = (0, 0),
-    looks: Looks | tuple[int, int] = _UNIT_LOOKS,
+    looks: Look | tuple[int, int] = _UNIT_LOOKS,
 ) -> tuple[int, int]:
     """Return the native index of layer pixel ``(0, 0)``'s first sample.
 
@@ -91,7 +91,7 @@ def origin_from_layer(layer: ProductLayer) -> tuple[int, int]:
         and isinstance(raw_azimuth_looks, int)
         and not isinstance(raw_azimuth_looks, bool)
     ):
-        looks = Looks(range=raw_range_looks, azimuth=raw_azimuth_looks)
+        looks = Look(range=raw_range_looks, azimuth=raw_azimuth_looks)
     raw_look_origin = properties.get("faninsar:look_origin", (0, 0))
     look_origin = (int(raw_look_origin[0]), int(raw_look_origin[1]))
     return native_layer_origin(
@@ -108,7 +108,7 @@ def map_radar_points(
     geometry: object,
     dem: object | None,
     origin: tuple[int, int],
-    looks: Looks | tuple[int, int],
+    looks: Look | tuple[int, int],
     shape: tuple[int, int],
     device: str = "cpu",
 ) -> ReferencePixelMap:
@@ -129,7 +129,7 @@ def map_radar_points(
         Reference radar geometry.
     dem : DEM or None
         Sampler exposing ``sample(latitude_deg, longitude_deg)``.
-    origin, looks : tuple[int, int] and Looks or tuple[int, int]
+    origin, looks : tuple[int, int] and Look or tuple[int, int]
         Full-radar origin of the layer and range-first looks: range looks
         apply to columns and azimuth looks to rows.
     shape : tuple[int, int]
@@ -297,7 +297,7 @@ def map_points_for_layer(
         and isinstance(raw_azimuth_looks, int)
         and not isinstance(raw_azimuth_looks, bool)
     ):
-        looks = Looks(range=raw_range_looks, azimuth=raw_azimuth_looks)
+        looks = Look(range=raw_range_looks, azimuth=raw_azimuth_looks)
     return mapper(
         points,
         origin=origin_from_layer(layer),

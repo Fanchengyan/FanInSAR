@@ -12,7 +12,7 @@ import pytest
 import xarray as xr
 
 from faninsar import Pairs
-from faninsar.core import Looks
+from faninsar.core import Look
 from faninsar.io.storage.ifg_store import write_ifg_artifact
 from faninsar.io.storage.scene_store import write_scene
 from faninsar.stack import StackConfig
@@ -331,14 +331,14 @@ def test_stack_interferograms_switch_committed_looks(tmp_path: Path) -> None:
         )
     (stack.config.work_dir / "ifg" / "ml_9x9").mkdir()
     view = stack.interferograms
-    assert view.looks == Looks(1, 1)
-    assert view.available_looks == [Looks(2, 3), Looks(4, 2)]
+    assert view.looks == Look(1, 1)
+    assert view.available_looks == [Look(2, 3), Look(4, 2)]
     first = view.sel(looks=(2, 3))
-    assert first.looks == Looks(2, 3)
+    assert first.looks == Look(2, 3)
     assert first.sizes == {"pairs": 1, "y": 4, "x": 8}
     np.testing.assert_array_equal(first.complex.values, 2)
     second = first.sel({"looks": (4, 2), "pairs": "20240101_20240113"})
-    assert second.looks == Looks(4, 2)
+    assert second.looks == Look(4, 2)
     assert second.sizes == {"y": 6, "x": 4}
     np.testing.assert_array_equal(second.complex.values, 4)
     cropped = view.sel(

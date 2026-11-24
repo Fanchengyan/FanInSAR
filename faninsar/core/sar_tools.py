@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import operator
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -11,7 +12,7 @@ import numpy as np
 from faninsar.core.sar_property import Frequency, Wavelength
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Sequence
+    from collections.abc import Iterator
 
     from numpy.typing import NDArray
 
@@ -19,7 +20,7 @@ if TYPE_CHECKING:
 
 
 @dataclass(frozen=True, slots=True)
-class Looks:
+class Look:
     """Range-first multilook factors for one radar product.
 
     A look factor is an integer block size in one radar axis. Range looks
@@ -35,7 +36,7 @@ class Looks:
 
     Examples
     --------
-    >>> looks = Looks(10, 2)
+    >>> looks = Look(10, 2)
     >>> looks.range, looks.azimuth, looks.nlooks
     (10, 2, 20)
     >>> tuple(looks)
@@ -50,10 +51,10 @@ class Looks:
         """Reject non-integer and non-positive look factors."""
         for name, value in (("range", self.range), ("azimuth", self.azimuth)):
             if isinstance(value, bool) or not isinstance(value, int):
-                message = f"Looks.{name} must be an integer; got {value!r}"
+                message = f"Look.{name} must be an integer; got {value!r}"
                 raise TypeError(message)
             if value < 1:
-                message = f"Looks.{name} must be at least 1; got {value!r}"
+                message = f"Look.{name} must be at least 1; got {value!r}"
                 raise ValueError(message)
 
     @property
@@ -66,17 +67,52 @@ class Looks:
         return iter((self.range, self.azimuth))
 
 
-def coerce_looks(value: Looks | Sequence[int]) -> Looks:
-    """Return ``value`` as a range-first :class:`Looks`.
+class Looks(Sequence[Look]):
+    """An ordered collection of range-first look identities.
 
     Parameters
     ----------
-    value : Looks or sequence of int
+    values : sequence of Look or tuple of int
+        Individual look factors in range-first order.
+
+    """
+
+    __slots__ = ("_values",)
+    __hash__ = None
+
+    def __init__(self, values: Sequence[Look | Sequence[int]]) -> None:
+        """Normalize the provided look identities."""
+        self._values = tuple(coerce_looks(value) for value in values)
+
+    def __len__(self) -> int:
+        """Return the collection length."""
+        return len(self._values)
+
+    def __getitem__(self, index: int | slice) -> Look | Looks:
+        """Select a look or collection slice."""
+        value = self._values[index]
+        return Looks(value) if isinstance(index, slice) else value
+
+    def __repr__(self) -> str:
+        """Return the collection representation."""
+        return f"Looks({list(self._values)!r})"
+
+    def __eq__(self, other: object) -> bool:
+        """Compare ordered look identities."""
+        return isinstance(other, Looks) and self._values == other._values
+
+
+def coerce_looks(value: Look | Sequence[int]) -> Look:
+    """Return ``value`` as a range-first :class:`Look`.
+
+    Parameters
+    ----------
+    value : Look or sequence of int
         A ready value or a two-element ``(range, azimuth)`` sequence.
 
     Returns
     -------
-    Looks
+    Look
         The normalized range-first look factors.
 
     Raises
@@ -85,12 +121,12 @@ def coerce_looks(value: Looks | Sequence[int]) -> Looks:
         If ``value`` is not a two-element sequence of integers.
 
     """
-    if isinstance(value, Looks):
+    if isinstance(value, Look):
         return value
     try:
         range_looks, azimuth_looks = value
     except (TypeError, ValueError) as error:
-        message = f"multilook must be a Looks or a (range, azimuth) pair; got {value!r}"
+        message = f"multilook must be a Look or a (range, azimuth) pair; got {value!r}"
         raise TypeError(message) from error
     factors = []
     for name, factor in (
@@ -105,12 +141,12 @@ def coerce_looks(value: Looks | Sequence[int]) -> Looks:
         except TypeError as error:
             message = f"multilook {name} factor must be an integer; got {factor!r}"
             raise TypeError(message) from error
-    return Looks(factors[0], factors[1])
+    return Look(factors[0], factors[1])
 
 
 def multi_look(
     arr_in: np.ndarray,
-    looks: Looks | Sequence[int],
+    looks: Look | Sequence[int],
 ) -> np.ndarray:
     """Multi-look an array by averaging blocks.
 
@@ -119,7 +155,7 @@ def multi_look(
     arr_in : numpy.ndarray
         Input array to be multi-looked. Can be 2D (rows, cols) or
         nD (..., rows, cols).
-    looks : Looks or sequence of int
+    looks : Look or sequence of int
         Range-first ``(range_looks, azimuth_looks)`` factors. Range looks
         apply to columns and azimuth looks apply to rows.
 
@@ -136,7 +172,7 @@ def multi_look(
     Examples
     --------
     >>> data = np.ones((4, 4))
-    >>> multi_look(data, Looks(2, 2))
+    >>> multi_look(data, Look(2, 2))
     array([[1.]])
 
     """

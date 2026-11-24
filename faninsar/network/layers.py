@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 
-from faninsar.core.sar_tools import Looks, coerce_looks
+from faninsar.core.sar_tools import Look, coerce_looks
 from faninsar.io.storage.product import Product, open_product
 from faninsar.logging import reject, setup_logger
 from faninsar.network.products import ASSET_KIND_GEOCODE_KERNELS, AssetKind
@@ -59,7 +59,7 @@ def _ifg_export_request(
     product: Product,
     *,
     name: str,
-    looks: Looks,
+    looks: Look,
 ) -> Any:
     """Return the COG destination label for one IFG-family layer."""
     from faninsar.io.cog import ExportRequest
@@ -334,7 +334,7 @@ def _layer_native_origin(layer: ProductLayer) -> tuple[int, int]:
     raw_range_looks = properties.get("faninsar:range_looks")
     raw_azimuth_looks = properties.get("faninsar:azimuth_looks")
     if raw_range_looks is not None and raw_azimuth_looks is not None:
-        looks = Looks(int(raw_range_looks), int(raw_azimuth_looks))
+        looks = Look(int(raw_range_looks), int(raw_azimuth_looks))
     raw_look_origin = properties.get("faninsar:look_origin", (0, 0))
     look_origin = (int(raw_look_origin[0]), int(raw_look_origin[1]))
     row_origin = int(properties.get("faninsar:row_origin", layer.origin[0]))
@@ -403,7 +403,7 @@ def _map_layer_reference_points(
     raw_range_looks = properties.get("faninsar:range_looks")
     raw_azimuth_looks = properties.get("faninsar:azimuth_looks")
     if raw_range_looks is not None and raw_azimuth_looks is not None:
-        looks = Looks(int(raw_range_looks), int(raw_azimuth_looks))
+        looks = Look(int(raw_range_looks), int(raw_azimuth_looks))
     return (
         mapper(
             points,
@@ -589,9 +589,9 @@ class ProductLayer:
         hand-built handle.
     full_radar_shape, origin : tuple[int, int]
         Full radar frame and the layer's ``(row, col)`` sampling origin.
-    multilook : Looks or tuple[int, int]
+    multilook : Look or tuple[int, int]
         Range-first ``(range, azimuth)`` look factors, normalized to
-        :class:`~faninsar.core.sar_tools.Looks`.
+        :class:`~faninsar.core.sar_tools.Look`.
     crs : str or None
         Map CRS for geographic products, otherwise ``None``.
 
@@ -613,7 +613,7 @@ class ProductLayer:
     name: str
     asset_kind: AssetKind | None
     full_radar_shape: tuple[int, int]
-    multilook: Looks | tuple[int, int] = field(default_factory=lambda: Looks(1, 1))
+    multilook: Look | tuple[int, int] = field(default_factory=lambda: Look(1, 1))
     origin: tuple[int, int] = (0, 0)
     crs: str | None = None
     extent: tuple[int, int] | None = None
@@ -630,7 +630,7 @@ class ProductLayer:
     _burst_products: tuple[Product, ...] = field(default=(), repr=False, compare=False)
 
     def __post_init__(self) -> None:
-        """Normalize the look factors to range-first :class:`Looks`."""
+        """Normalize the look factors to range-first :class:`Look`."""
         object.__setattr__(self, "multilook", coerce_looks(self.multilook))
 
     @property
@@ -2022,10 +2022,10 @@ class InterferogramLayers:
         Committed interferogram product.
     full_radar_shape : tuple[int, int]
         Authoritative full frame from the Stack Reference.
-    multilook : Looks or tuple[int, int]
+    multilook : Look or tuple[int, int]
         Range-first look factors; a two-sequence is read as
         ``(range, azimuth)`` and normalized to
-        :class:`~faninsar.core.sar_tools.Looks`.
+        :class:`~faninsar.core.sar_tools.Look`.
     crs : str or None, optional
         Map CRS when this is already a geographic product.
 
@@ -2033,7 +2033,7 @@ class InterferogramLayers:
 
     _product: Product = field(repr=False)
     full_radar_shape: tuple[int, int]
-    multilook: Looks | tuple[int, int]
+    multilook: Look | tuple[int, int]
     crs: str | None = None
     _upstream: tuple[Product, ...] = field(default=(), repr=False)
     _session: GeocodeSession | None = field(default=None, repr=False, compare=False)
@@ -2045,7 +2045,7 @@ class InterferogramLayers:
     _burst_products: tuple[Product, ...] = field(default=(), repr=False, compare=False)
 
     def __post_init__(self) -> None:
-        """Normalize the look factors to range-first :class:`Looks`."""
+        """Normalize the look factors to range-first :class:`Look`."""
         object.__setattr__(self, "multilook", coerce_looks(self.multilook))
 
     @property

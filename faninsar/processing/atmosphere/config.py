@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Literal
 
-from faninsar.core.sar_tools import Looks, coerce_looks
+from faninsar.core.sar_tools import Look, coerce_looks
 from faninsar.logging import reject
 
 JumpAlignmentStrategy = Literal["isce3_global_jump", "alosstack_pixel_rounded"]
@@ -58,7 +58,7 @@ class IonosphereEstimationConfig:
         Coherence-power exponent for the weighted surface fit in the
         ``"guided_split"`` lane.  ``cor ** cor_order_adj`` mirrors the
         alosStack ``corOrderAdj`` parameter (default 20).
-    looks : Looks or tuple of int, optional
+    looks : Look or tuple of int, optional
         Nominal range-first ``(range, azimuth)`` multilook factors applied
         before estimation; recorded in manifests only, applied by callers.
     coherence_threshold : float, optional
@@ -94,7 +94,7 @@ class IonosphereEstimationConfig:
     alignment_strategy: JumpAlignmentStrategy = "isce3_global_jump"
     solve_core: SolveCore = "isce3"
     cor_order_adj: int = 20
-    looks: Looks | tuple[int, int] = field(default=Looks(16, 16))
+    looks: Look | tuple[int, int] = field(default=Look(16, 16))
     coherence_threshold: float = 0.5
     window_function: str = "tukey"
     window_shape: float = 0.25

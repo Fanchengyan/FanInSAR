@@ -1,0 +1,329 @@
+"""Domain indexes and their explicit storage codec for product datasets."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import numpy as np
+import pandas as pd
+import xarray as xr
+from xarray.core.indexes import PandasIndex
+from xarray.core.indexing import IndexSelResult
+
+from faninsar.core.pair import Pair, Pairs
+from faninsar.core.sar_tools import Look, coerce_looks
+from faninsar.logging import setup_logger
+
+logger = setup_logger(__name__)
+
+
+class BoundPairs(Pairs, xr.Index):
+    """Read-only scientific pair collection bound to an xarray coordinate."""
+
+    __slots__ = ("_frozen", "_pd", "_scalar")
+
+    def __init__(self, names: Any, scalar: bool = False) -> None:
+        object.__setattr__(self, "_frozen", False)
+        parsed = Pairs.from_names(list(names))
+        Pairs.__init__(self, parsed.values, sort=False)
+        for name in ("_values", "_dates", "_edge_index", "_names"):
+            value = getattr(self, name)
+            object.__setattr__(
+                self,
+                name,
+                np.frombuffer(value.tobytes(), dtype=value.dtype).reshape(value.shape),
+            )
+        object.__setattr__(
+            self, "_pd", PandasIndex(pd.Index(self.names, name="pairs"), "pairs")
+        )
+        object.__setattr__(self, "_scalar", scalar)
+        object.__setattr__(self, "_frozen", True)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if getattr(self, "_frozen", False):
+            logger.error("cannot mutate a bound pair index")
+            message = "bound pairs are read-only"
+            raise TypeError(message)
+        object.__setattr__(self, name, value)
+
+    def sort(self, *args: Any, **kwargs: Any) -> Any:
+        """Reject in-place sorting of the bound index."""
+        if kwargs.get("inplace", args[2] if len(args) > 2 else True):
+            logger.error("cannot sort a bound pair index in place")
+            message = "bound pairs are read-only"
+            raise TypeError(message)
+        return Pairs(self.values, sort=False).sort(*args, **kwargs)
+
+    @classmethod
+    def from_variables(cls, variables: Any, *, options: Any) -> BoundPairs:
+        """Construct from the pair coordinate."""
+        del options
+        variable = variables["pairs"]
+        return cls(np.atleast_1d(variable.values).tolist(), variable.ndim == 0)
+
+    def create_variables(self, variables: Any = None) -> dict[str, xr.Variable]:
+        """Create the scalar or dimensioned pair coordinate."""
+        del variables
+        values = self.names[0] if self._scalar else self.names
+        return {"pairs": xr.Variable(() if self._scalar else ("pairs",), values)}
+
+    def to_pandas_index(self) -> pd.Index:
+        """Return the pandas projection."""
+        return self._pd.to_pandas_index().copy()
+
+    def isel(self, indexers: Any) -> BoundPairs:
+        """Return the index for selected positions."""
+        if "pairs" not in indexers:
+            return self
+        index = indexers["pairs"]
+        if hasattr(index, "data") and not isinstance(index, np.ndarray):
+            index = index.data
+        result = np.asarray(self.names[index])
+        return type(self)(np.atleast_1d(result), result.ndim == 0)
+
+    def sel(
+        self, labels: Any, method: Any = None, tolerance: Any = None
+    ) -> IndexSelResult:
+        """Resolve literal or domain pair labels to canonical ordered positions."""
+        if method is not None or tolerance is not None:
+            message = "pair selection supports exact labels only"
+            logger.error(message)
+            raise ValueError(message)
+        selector = labels["pairs"]
+        scalar = isinstance(selector, str | Pair)
+        if isinstance(selector, Pairs):
+            requested = selector.names.tolist()
+        elif scalar:
+            requested = [selector]
+        else:
+            requested = list(selector)
+        names = []
+        for label in requested:
+            if isinstance(label, Pair):
+                name = label.name
+            elif isinstance(label, str):
+                name = Pair.from_name(label).name
+                if name != label:
+                    message = f"pair label must be canonical: {label!r}"
+                    logger.error(message)
+                    raise ValueError(message)
+            else:
+                message = f"invalid pair label: {label!r}"
+                logger.error(message)
+                raise TypeError(message)
+            names.append(name)
+        if self._scalar:
+            if scalar and names == [self.names[0]]:
+                return IndexSelResult({})
+            raise KeyError(selector)
+        positions = []
+        for name in names:
+            matches = np.flatnonzero(self.names == name).tolist()
+            if not matches:
+                raise KeyError(name)
+            positions.extend(matches)
+        positions.sort(key=lambda i: (self.names[i], i))
+        if scalar and len(positions) == 1:
+            return IndexSelResult({"pairs": positions[0]})
+        return IndexSelResult({"pairs": np.asarray(positions, dtype=np.intp)})
+
+    def equals(self, other: Any, *, exclude: Any = None) -> bool:
+        """Compare index values and dimensionality."""
+        del exclude
+        return (
+            isinstance(other, BoundPairs)
+            and self._scalar == other._scalar
+            and self._pd.equals(other._pd)
+        )
+
+    def join(self, other: BoundPairs, how: str = "inner") -> BoundPairs:
+        """Join pair indexes using pandas alignment semantics."""
+        return type(self)(self._pd.join(other._pd, how).index)
+
+    def reindex_like(self, other: BoundPairs) -> Any:
+        """Resolve positions for xarray alignment."""
+        return self._pd.reindex_like(other._pd)
+
+    @classmethod
+    def concat(cls, indexes: Any, dim: str, positions: Any = None) -> BoundPairs:
+        """Concatenate pair indexes."""
+        return cls(
+            PandasIndex.concat([index._pd for index in indexes], dim, positions).index
+        )
+
+    def _copy(self, deep: bool = True, memo: Any = None) -> BoundPairs:
+        del deep, memo
+        return type(self)(self.names, self._scalar)
+
+    def __copy__(self) -> BoundPairs:
+        return self._copy()
+
+    def __deepcopy__(self, memo: Any) -> BoundPairs:
+        return self._copy()
+
+
+class BoundLooks(xr.Index):
+    """Index range-first look identities without aligning physical grids."""
+
+    def __init__(self, values: Any, scalar: bool = False) -> None:
+        self.values = tuple(coerce_looks(value) for value in values)
+        self.scalar = scalar
+
+    @classmethod
+    def from_variables(cls, variables: Any, *, options: Any) -> BoundLooks:
+        """Build the index from a tuple-valued coordinate."""
+        del options
+        variable = variables["looks"]
+        values = (
+            [variable.values.item()] if variable.ndim == 0 else variable.values.tolist()
+        )
+        return cls(values, variable.ndim == 0)
+
+    def create_variables(self, variables: Any = None) -> dict[str, xr.Variable]:
+        """Create a scalar or vector coordinate of look tuples."""
+        del variables
+        values = np.empty(len(self.values), dtype=object)
+        values[:] = [tuple(value) for value in self.values]
+        if self.scalar:
+            scalar = np.empty((), dtype=object)
+            scalar[()] = values[0]
+            return {"looks": xr.Variable((), scalar)}
+        return {"looks": xr.Variable(("looks",), values)}
+
+    def to_pandas_index(self) -> pd.Index:
+        """Project to a pandas index of tuple identities."""
+        return pd.Index(
+            [tuple(value) for value in self.values], tupleize_cols=False, name="looks"
+        )
+
+    def isel(self, indexers: Any) -> BoundLooks:
+        """Select positional identities."""
+        if "looks" not in indexers:
+            return self
+        selected = np.arange(len(self.values))[indexers["looks"]]
+        return type(self)(
+            [self.values[i] for i in np.atleast_1d(selected)], np.ndim(selected) == 0
+        )
+
+    def sel(
+        self, labels: Any, method: Any = None, tolerance: Any = None
+    ) -> IndexSelResult:
+        """Resolve scalar or vector look labels in requested order."""
+        if method is not None or tolerance is not None:
+            message = "look selection supports exact labels only"
+            logger.error(message)
+            raise ValueError(message)
+        value = labels["looks"]
+        scalar = isinstance(value, Look) or (
+            isinstance(value, tuple | list)
+            and len(value) == 2
+            and all(isinstance(v, int | np.integer) for v in value)
+        )
+        selected = (
+            [coerce_looks(value)] if scalar else [coerce_looks(item) for item in value]
+        )
+        positions = []
+        for look in selected:
+            if look not in self.values:
+                logger.error("look is unavailable: %s", look)
+                raise KeyError(look)
+            positions.append(self.values.index(look))
+        if self.scalar:
+            if scalar and positions == [0]:
+                return IndexSelResult({})
+            raise KeyError(value)
+        return IndexSelResult(
+            {"looks": positions[0] if scalar else np.asarray(positions, dtype=np.intp)}
+        )
+
+    def equals(self, other: Any, *, exclude: Any = None) -> bool:
+        """Compare look values and dimensionality."""
+        del exclude
+        return (
+            isinstance(other, BoundLooks)
+            and self.values == other.values
+            and self.scalar == other.scalar
+        )
+
+    def _copy(self, deep: bool = True, memo: Any = None) -> BoundLooks:
+        del deep, memo
+        return type(self)(self.values, self.scalar)
+
+    def __copy__(self) -> BoundLooks:
+        return self._copy()
+
+    def __deepcopy__(self, memo: Any) -> BoundLooks:
+        return self._copy(memo=memo)
+
+
+def encode_product_indexes(dataset: xr.Dataset) -> xr.Dataset:
+    """Encode product indexes as storage-native coordinates."""
+    result = dataset
+    if isinstance(result.xindexes.get("pairs"), BoundPairs):
+        result = result.drop_indexes("pairs")
+    looks = result.xindexes.get("looks")
+    if isinstance(looks, BoundLooks):
+        result = result.drop_indexes("looks").drop_vars("looks")
+        dims = () if looks.scalar else ("looks",)
+        range_values = np.array([value.range for value in looks.values], dtype=np.int64)
+        azimuth_values = np.array(
+            [value.azimuth for value in looks.values], dtype=np.int64
+        )
+        if looks.scalar:
+            range_values, azimuth_values = range_values[0], azimuth_values[0]
+        result = result.assign_coords(
+            _faninsar_look_range=(dims, range_values),
+            _faninsar_look_azimuth=(dims, azimuth_values),
+        )
+    return result
+
+
+def decode_product_indexes(dataset: xr.Dataset) -> xr.Dataset:
+    """Rebind stored pair and look coordinates to scientific indexes."""
+    if (
+        "_faninsar_look_range" in dataset.coords
+        and "_faninsar_look_azimuth" in dataset.coords
+    ):
+        ranges = dataset.coords["_faninsar_look_range"]
+        azimuths = dataset.coords["_faninsar_look_azimuth"]
+        scalar = ranges.ndim == 0
+        values = [
+            Look(int(r), int(a))
+            for r, a in zip(
+                np.atleast_1d(ranges.values),
+                np.atleast_1d(azimuths.values),
+                strict=True,
+            )
+        ]
+        index = BoundLooks(values, scalar)
+        dataset = dataset.drop_vars(["_faninsar_look_range", "_faninsar_look_azimuth"])
+        dataset = dataset.assign_coords(index.create_variables())
+        if "looks" in dataset.xindexes:
+            dataset = dataset.drop_indexes("looks")
+        dataset = dataset.set_xindex("looks", BoundLooks)
+    if "pairs" not in dataset.coords or isinstance(
+        dataset.xindexes.get("pairs"), BoundPairs
+    ):
+        return dataset
+    if "pairs" in dataset.xindexes:
+        dataset = dataset.drop_indexes("pairs")
+    return dataset.set_xindex("pairs", BoundPairs)
+
+
+def canonical_pair_positions(
+    obj: xr.Dataset | xr.DataArray, indexers: dict[Any, Any]
+) -> dict[Any, Any]:
+    """Order vector pair positions by acquisition time, retaining repetitions."""
+    if "pairs" not in indexers or "pairs" not in obj.dims:
+        return indexers
+    selector = indexers["pairs"]
+    if np.isscalar(selector):
+        return indexers
+    positions = np.arange(obj.sizes["pairs"])[selector]
+    if np.ndim(positions) != 1:
+        return indexers
+    labels = np.asarray(obj.coords["pairs"].values)[positions]
+    order = np.argsort(labels, kind="stable")
+    result = dict(indexers)
+    result["pairs"] = np.asarray(positions)[order]
+    return result

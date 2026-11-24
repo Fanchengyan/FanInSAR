@@ -36,6 +36,12 @@ import xarray as xr
 
 from faninsar.logging import setup_logger
 from faninsar.network.products import AssetKind
+from faninsar.network.readers._product_indexes import (
+    BoundLooks,
+    BoundPairs,
+    canonical_pair_positions,
+    decode_product_indexes,
+)
 from faninsar.plotting.render._xarray_display import (
     FanInSARDisplayMixin,
     display_model,
@@ -47,7 +53,7 @@ from faninsar.processing.errors import reject_invalid_state
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
 
-    from faninsar.core import Looks
+    from faninsar.core import Look
     from faninsar.core.acquisition import Acquisitions
     from faninsar.data._adapters.xarray import FanInSARDatasetAccessor
     from faninsar.io.cog import CogExportReport
@@ -3670,6 +3676,14 @@ class InSARDataArray(FanInSARDisplayMixin, xr.DataArray):
     ) -> InSARDataArray:
         source = getattr(self, "_faninsar_source", None)
         support = getattr(self, "_faninsar_support", None)
+        if operation == "isel":
+            combined = dict(indexers or {})
+            combined.update(
+                {k: v for k, v in kwargs.items() if k not in {"drop", "missing_dims"}}
+            )
+            combined = canonical_pair_positions(self, combined)
+            indexers = combined
+            kwargs = {k: v for k, v in kwargs.items() if k in {"drop", "missing_dims"}}
         method = getattr(super(), operation)
         result = method(indexers, **kwargs)
         probe_kwargs = dict(kwargs)
@@ -3705,7 +3719,9 @@ class InSARDataArray(FanInSARDisplayMixin, xr.DataArray):
                 for k, v in kwargs.items()
                 if k in {"drop", "method", "tolerance", "missing_dims"}
             }
-            result._faninsar_support = getattr(support, operation)(combined, **options)
+            result._faninsar_support = _select_support(
+                self, support, operation, combined, options
+            )
         return _classify_array(result)
 
     @overload
@@ -4071,6 +4087,30 @@ def _classify_array(array: InSARDataArray) -> InSARDataArray:
 _ProductDataArray = InSARDataArray
 
 
+def _select_support(
+    owner: xr.Dataset | xr.DataArray,
+    support: xr.DataArray,
+    operation: str,
+    indexers: Mapping[Any, Any],
+    options: Mapping[str, Any],
+) -> xr.DataArray:
+    """Apply the same resolved pair rows to independent support arrays."""
+    combined = {
+        key: value
+        for key, value in indexers.items()
+        if key in support.dims or key in support.coords
+    }
+    if operation == "sel" and "pairs" in combined:
+        index = owner.xindexes.get("pairs")
+        if isinstance(index, BoundPairs):
+            position = index.sel({"pairs": combined.pop("pairs")}).dim_indexers.get(
+                "pairs"
+            )
+            if position is not None:
+                support = support.isel(pairs=position, drop=options.get("drop", False))
+    return getattr(support, operation)(combined, **options)
+
+
 def _select_supports(
     dataset: _ProductDataset,
     operation: str,
@@ -4082,14 +4122,7 @@ def _select_supports(
     combined = dict(indexers or {})
     combined.update(extra)
     return {
-        name: getattr(support, operation)(
-            {
-                key: value
-                for key, value in combined.items()
-                if key in support.dims or key in support.coords
-            },
-            **options,
-        )
+        name: _select_support(dataset, support, operation, combined, options)
         for name, support in getattr(dataset, "_faninsar_supports", {}).items()
     }
 
@@ -4211,7 +4244,16 @@ class _ProductDataset(FanInSARDisplayMixin, xr.Dataset):
 
         """
         copied = dataset.copy(deep=True)
-        result = cls(copied.data_vars, copied.coords, attrs=copied.attrs)
+        if cls.__name__ == "InterferogramDataset":
+            copied = decode_product_indexes(copied)
+        result = cls._construct_direct(
+            copied._variables,
+            copied._coord_names,
+            copied._dims,
+            copied._attrs,
+            copied._indexes,
+            copied._encoding,
+        )
         result._faninsar_source = source
         result._faninsar_supports = dict(supports or {})
         return result
@@ -4329,6 +4371,10 @@ class _ProductDataset(FanInSARDisplayMixin, xr.Dataset):
         """Select positions with xarray semantics and retain scalar evidence."""
         _reject_retired_aliases(indexers or {})
         _reject_retired_aliases(indexers_kwargs)
+        combined = dict(indexers or {})
+        combined.update(indexers_kwargs)
+        indexers = canonical_pair_positions(self, combined)
+        indexers_kwargs = {}
         source = getattr(self, "_faninsar_source", None)
         if source is None:
             source = _source_view(self)
@@ -4544,12 +4590,17 @@ class InterferogramDataset(_ProductDataset):
         return provider
 
     @property
-    def looks(self) -> Looks:
+    def pairs(self) -> BoundPairs:
+        """Return the selected scientific pair index."""
+        return self.xindexes["pairs"]
+
+    @property
+    def looks(self) -> Look:
         """Return the range-first looks of this view."""
         return self._looks_provider().looks
 
     @property
-    def available_looks(self) -> list[Looks]:
+    def available_looks(self) -> list[Look]:
         """Return all committed range-first look views of the Stack."""
         return self._looks_provider().available_looks
 
@@ -4563,7 +4614,7 @@ class InterferogramDataset(_ProductDataset):
     ) -> Self:
         """Select labels, optionally choosing a committed independent looks grid.
 
-        Looks switching requires an unsliced Stack view; other selectors can be
+        Look switching requires an unsliced Stack view; other selectors can be
         composed in the same call and retain native xarray selection semantics.
         """
         from xarray.core.utils import either_dict_or_kwargs
@@ -4577,6 +4628,8 @@ class InterferogramDataset(_ProductDataset):
                 drop=drop,
                 **indexers_kwargs,
             )
+        if isinstance(self.xindexes.get("looks"), BoundLooks):
+            return super().sel(combined, method=method, tolerance=tolerance, drop=drop)
         combined = dict(combined)
         looks = combined.pop("looks")
         provider = getattr(self, "_faninsar_looks_provider", None)
@@ -4612,7 +4665,6 @@ class InterferogramDataset(_ProductDataset):
         return cast("Self", result)
 
     if TYPE_CHECKING:
-        pairs: xr.DataArray
         bursts: xr.DataArray
         complex: InSARDataArray
         amplitude: InSARDataArray

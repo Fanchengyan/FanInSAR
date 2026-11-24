@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any, Literal, NotRequired, TypedDict
 
 import numpy as np
 
-from faninsar.core.sar_tools import Looks, coerce_looks
+from faninsar.core.sar_tools import Look, coerce_looks
 from faninsar.data.query import BoundingBox, Polygons
 from faninsar.logging import reject, setup_logger
 from faninsar.missions.s1 import (
@@ -94,7 +94,7 @@ logger = setup_logger(__name__)
 
 DEM_BOUNDS_BUFFER_M = 2000.0
 #: Production default range-first look factors for a pair interferogram.
-_PRODUCTION_PAIR_LOOKS = Looks(range=20, azimuth=4)
+_PRODUCTION_PAIR_LOOKS = Look(range=20, azimuth=4)
 
 
 def _sync_admitted_device(device: object) -> None:
@@ -744,7 +744,7 @@ class ProductionPairState:
     dem_id: str = ""
     coreg_executor: str = "torch"
     coreg_device: str = "auto"
-    multilook: Looks | None = None
+    multilook: Look | None = None
     goldstein_alpha: float = 0.5
     unwrap_method: str = "snaphu"
     geo_grid_meta: dict[str, Any] | None = None
@@ -2298,7 +2298,7 @@ def stage_coregister(
 def stage_interferogram(
     state: ProductionPairState,
     *,
-    multilook: Looks | tuple[int, int] = _PRODUCTION_PAIR_LOOKS,
+    multilook: Look | tuple[int, int] = _PRODUCTION_PAIR_LOOKS,
     goldstein_alpha: float = 0.5,
     dead_pixel_amp_threshold: float = 0.0,
     coherence_window: tuple[int, int] | None = None,
@@ -2311,7 +2311,7 @@ def stage_interferogram(
     ----------
     state : ProductionPairState
         Pair state after coregistration.
-    multilook : Looks or tuple[int, int], optional
+    multilook : Look or tuple[int, int], optional
         Range-first ``(range, azimuth)`` non-overlapping look factors. A
         two-sequence is read as ``(range, azimuth)``.
     goldstein_alpha : float, optional
@@ -2798,7 +2798,7 @@ def stage_write(
     except (TypeError, AttributeError):
         temporal_days = float("nan")
     recorded_looks = (
-        coerce_looks(state.multilook) if state.multilook is not None else Looks(1, 1)
+        coerce_looks(state.multilook) if state.multilook is not None else Look(1, 1)
     )
     meta: dict[str, Any] = {
         "unwrap_method": state.unwrap_method,
@@ -3096,7 +3096,7 @@ def _geo_grid_meta(geo_grid: GeoGridSpec | None) -> dict[str, Any] | None:
 
 def _multilooked_geo_grid(
     grid: GeoGridSpec,
-    looks: Looks | tuple[int, int],
+    looks: Look | tuple[int, int],
 ) -> GeoGridSpec:
     """Return the pixel-centre-aligned product grid after block multilooking.
 
@@ -3131,7 +3131,7 @@ def _multilooked_geo_grid(
 
 def _multilook_real_field(
     field: np.ndarray,
-    looks: Looks | tuple[int, int],
+    looks: Look | tuple[int, int],
 ) -> np.ndarray:
     """Average a real geographic field over the SLC multilook blocks."""
     resolved = coerce_looks(looks)
@@ -3153,7 +3153,7 @@ def _finalize_geo_products(
     state: ProductionPairState,
     *,
     geo_grid: GeoGridSpec,
-    multilook: Looks | tuple[int, int],
+    multilook: Look | tuple[int, int],
     geo_height_m: float,
 ) -> ProductionPairState:
     """Assemble the multilooked geographic product grid from unwrapped phase.

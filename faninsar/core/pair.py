@@ -944,6 +944,10 @@ class Pairs:
             Data type of the matrix. Default is None.
 
         """
+        if len(np.unique(self.names)) != len(self):
+            logger.error("SBAS graph contains duplicate pair edges")
+            message = "SBAS graph requires unique pair edges"
+            raise ValueError(message)
         n_dates = len(self.dates)
         if n_dates == 0:
             return np.zeros((0, 0), dtype=dtype)

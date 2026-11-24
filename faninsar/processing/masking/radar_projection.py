@@ -38,7 +38,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from faninsar.core.sar_tools import Looks, coerce_looks
+from faninsar.core.sar_tools import Look, coerce_looks
 from faninsar.logging import reject
 
 if TYPE_CHECKING:
@@ -51,7 +51,7 @@ __all__ = [
     "radar_projection_cache_key",
 ]
 
-_UNIT_LOOKS: Looks = Looks(1, 1)
+_UNIT_LOOKS: Look = Look(1, 1)
 
 #: Default geo2rdr chunk height (mask grid rows per tile) in radar mode.
 DEFAULT_CHUNK_SIZE = 256
@@ -198,7 +198,7 @@ def _load_mask_plane(mask: object) -> tuple[np.ndarray, object | None, object | 
     return result, source_grid, source_identity
 
 
-def _nearest_label_view(plane: np.ndarray, looks: Looks) -> np.ndarray:
+def _nearest_label_view(plane: np.ndarray, looks: Look) -> np.ndarray:
     """Return a nearest-neighbour view of a canonical hard-label plane."""
     rg_looks, az_looks = looks
     if az_looks == 1 and rg_looks == 1:
@@ -363,7 +363,7 @@ def project_mask_to_radar(
     dem: Any | None = None,
     device: str = "cpu",
     chunk_size: int = DEFAULT_CHUNK_SIZE,
-    multilook: Looks | tuple[int, int] = _UNIT_LOOKS,
+    multilook: Look | tuple[int, int] = _UNIT_LOOKS,
     cache_key: str | None = None,
     cache_dir: str | Path | None = None,
     watchdog: Any | None = None,
@@ -398,7 +398,7 @@ def project_mask_to_radar(
         Numerical device for the radar-mode geo2rdr solve.
     chunk_size : int, optional
         Mask grid rows per radar-mode tile (default 256).
-    multilook : Looks or tuple of int, optional
+    multilook : Look or tuple of int, optional
         Range-first ``(range, azimuth)`` nearest-neighbour view factors
         (default ``(1, 1)`` keeps full resolution).  No labels are aggregated.
     cache_key : str, optional

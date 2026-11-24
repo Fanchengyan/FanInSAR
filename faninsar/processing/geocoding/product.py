@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Protocol
 
 import numpy as np
 
-from faninsar.core.sar_tools import Looks, coerce_looks
+from faninsar.core.sar_tools import Look, coerce_looks
 from faninsar.logging import setup_logger
 from faninsar.processing.errors import reject_invalid_state
 
@@ -35,7 +35,7 @@ __all__ = [
 
 logger = setup_logger(__name__)
 
-_UNIT_LOOKS: Looks = Looks(1, 1)
+_UNIT_LOOKS: Look = Look(1, 1)
 
 
 class GeocodeableProduct(Protocol):
@@ -81,7 +81,7 @@ class GeocodeableProduct(Protocol):
         ...
 
     @property
-    def multilook(self) -> Looks | tuple[int, int]:
+    def multilook(self) -> Look | tuple[int, int]:
         """Return the range-first look factors of ``values``."""
         ...
 
@@ -135,7 +135,7 @@ class RadarDomainProduct:
         :attr:`~faninsar.network.products.AssetKind.LABEL` for label masks.
         May be ``None`` only when ``crs`` is set, because an already
         georeferenced product passes through without resampling.
-    multilook : Looks or tuple of int, optional
+    multilook : Look or tuple of int, optional
         Range-first ``(range, azimuth)`` positive look factors of ``values``.
     origin : tuple[int, int], optional
         ``(row, column)`` origin of the cropped window in the full radar
@@ -158,7 +158,7 @@ class RadarDomainProduct:
     values: np.ndarray
     full_radar_shape: tuple[int, int]
     asset_kind: object | None = None
-    multilook: Looks | tuple[int, int] = _UNIT_LOOKS
+    multilook: Look | tuple[int, int] = _UNIT_LOOKS
     origin: tuple[int, int] = (0, 0)
     crs: object | None = None
 
@@ -214,7 +214,7 @@ class RadarDomainProduct:
 def layer_frame_shape(
     full_radar_shape: tuple[int, int],
     *,
-    multilook: Looks | tuple[int, int],
+    multilook: Look | tuple[int, int],
     origin: tuple[int, int],
 ) -> tuple[int, int]:
     """Return the layer shape implied by the crop/multilook frame mapping.
@@ -230,7 +230,7 @@ def layer_frame_shape(
     ----------
     full_radar_shape : tuple[int, int]
         Full-resolution ``(azimuth, range)`` radar frame shape.
-    multilook : Looks or tuple of int
+    multilook : Look or tuple of int
         Range-first ``(range, azimuth)`` positive look factors of the layer.
     origin : tuple[int, int]
         ``(row, column)`` crop origin of the layer window in the full frame.

@@ -1,0 +1,109 @@
+"""Pair index identity, selection, and explicit codec contracts."""
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+import xarray as xr
+
+from faninsar import Look, Looks, Pair, Pairs
+from faninsar.network.readers._indexed import InterferogramDataset
+from faninsar.network.readers._product_indexes import (
+    decode_product_indexes,
+    encode_product_indexes,
+)
+
+A = "20200101_20200113"
+B = "20200113_20200125"
+C = "20200125_20200206"
+
+
+def product() -> InterferogramDataset:
+    """Build a small view with independent support."""
+    data = xr.Dataset({"v": ("pairs", [1, 2, 3])}, coords={"pairs": [A, B, C]})
+    support = xr.DataArray(
+        [True, False, True], dims="pairs", coords={"pairs": [A, B, C]}
+    )
+    return InterferogramDataset.from_dataset(data, supports={"v": support})
+
+
+def test_pair_selection_orders_complete_rows_and_preserves_identity() -> None:
+    """Typed and positional selectors keep all rows in temporal order."""
+    ds = product()
+    for result in (ds.sel(pairs=[C, A, A]), ds.isel(pairs=[2, 0, 0])):
+        assert result.pairs.names.tolist() == [A, A, C]
+        assert result.v.values.tolist() == [1, 1, 3]
+        assert result.v.valid_mask.values.tolist() == [True, True, True]
+        assert result.pairs is result.xindexes["pairs"]
+        assert result.coords["pairs"].xindexes["pairs"] is result.pairs
+        assert result["pairs"].xindexes["pairs"] is result.pairs
+    assert ds.sel(pairs=Pair.from_name(B)).v.item() == 2
+    assert ds.sel(pairs=Pairs.from_names([C, A])).v.values.tolist() == [1, 3]
+    assert ds.isel(pairs=[-1, 0]).v.values.tolist() == [1, 3]
+    assert ds.sel(pairs=[]).sizes["pairs"] == 0
+    with pytest.raises(ValueError, match=".+"):
+        ds.sel(pairs="20200113_20200101")
+    with pytest.raises(KeyError):
+        ds.sel(pairs="20210101_20210113")
+
+
+def test_scalar_copy_alignment_and_codec(tmp_path: Path) -> None:
+    """Scalar and vector indexes survive xarray and storage operations."""
+    ds = product()
+    scalar = ds.sel(pairs=B)
+    assert scalar.sel(pairs=B).v.item() == 2
+    with pytest.raises(ValueError, match=".+"):
+        scalar.isel(pairs=0)
+    assert ds.isel(pairs=[1]).sizes["pairs"] == 1
+    assert ds.copy().pairs.sbas_matrix().shape == (3, 3)
+    with pytest.raises(ValueError, match=".+"):
+        ds.isel(pairs=[0, 0]).pairs.sbas_matrix()
+    for buffer in (ds.pairs.values, ds.pairs.names, ds.pairs.edge_index):
+        with pytest.raises(ValueError, match=".+"):
+            buffer.setflags(write=True)
+    with pytest.raises(TypeError):
+        ds.pairs.sort()
+    left, right = xr.align(ds.isel(pairs=[0, 1]), ds.isel(pairs=[1, 2]), join="outer")
+    np.testing.assert_equal(left.v.values, [1, 2, np.nan])
+    np.testing.assert_equal(right.v.values, [np.nan, 2, 3])
+    combined = xr.concat([ds.isel(pairs=[0, 1]), ds.isel(pairs=[2])], dim="pairs")
+    assert combined.pairs.names.tolist() == [A, B, C]
+    for value in (ds, scalar, ds.isel(pairs=[])):
+        path = tmp_path / "index.nc"
+        encode_product_indexes(value).to_netcdf(path, engine="scipy")
+        with xr.open_dataset(path, engine="scipy") as stored:
+            decoded = InterferogramDataset.from_dataset(
+                decode_product_indexes(stored.load())
+            )
+        assert decoded.pairs.names.tolist() == value.pairs.names.tolist()
+        np.testing.assert_equal(decoded.v.values, value.v.values)
+
+
+def test_look_collection_is_distinct_from_one_look() -> None:
+    """A one-item Looks remains a collection."""
+    assert Looks([(5, 1), (10, 2)]) == Looks([Look(5, 1), Look(10, 2)])
+    assert list(Looks([(5, 1)])) == [Look(5, 1)]
+
+
+def test_look_index_and_codec(tmp_path: Path) -> None:
+    """Range and azimuth are stored as integers for all index shapes."""
+    from faninsar.network.readers._product_indexes import BoundLooks
+
+    for values, scalar in (([(5, 1), (10, 2)], False), ([(5, 1)], True), ([], False)):
+        index = BoundLooks(values, scalar)
+        dataset = xr.Dataset(coords=index.create_variables())
+        if "looks" in dataset.xindexes:
+            dataset = dataset.drop_indexes("looks")
+        dataset = dataset.set_xindex("looks", BoundLooks)
+        if values:
+            selected = dataset.sel(looks=(5, 1))
+            assert selected.coords["looks"].ndim == 0
+            assert selected.sel(looks=Look(5, 1)).coords["looks"].item() == (5, 1)
+        path = tmp_path / "looks.nc"
+        encoded = encode_product_indexes(dataset)
+        assert encoded.coords["_faninsar_look_range"].dtype.kind == "i"
+        encoded.to_netcdf(path, engine="scipy")
+        with xr.open_dataset(path, engine="scipy") as stored:
+            decoded = decode_product_indexes(stored.load())
+        assert decoded.xindexes["looks"].values == index.values
+        assert decoded.coords["looks"].ndim == int(not scalar)

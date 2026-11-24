@@ -25,7 +25,7 @@ import pandas as pd
 import xarray as xr
 
 from faninsar.core import Pair, Pairs
-from faninsar.core.sar_tools import Looks, coerce_looks
+from faninsar.core.sar_tools import Look, coerce_looks
 from faninsar.network.readers.interferogram import InterferogramCollection
 
 if TYPE_CHECKING:
@@ -88,7 +88,7 @@ class _Selection:
     Stack defaults — ``StackConfig.multilook`` and the full planned network.
     """
 
-    looks: Looks | tuple[int, int] | None = None
+    looks: Look | tuple[int, int] | None = None
     pairs: Pairs | None = None
     polygon: int | None = None
     track: str | None = None
@@ -156,7 +156,7 @@ class StackInterferogramCollection(InterferogramCollection):
         self._selected_pair_membership_cache: set[str] | None = None
 
     @property
-    def looks(self) -> Looks:
+    def looks(self) -> Look:
         """Return the multilook this view reads.
 
         ``sel(looks=)`` overrides it; otherwise it is
@@ -167,7 +167,7 @@ class StackInterferogramCollection(InterferogramCollection):
         return coerce_looks(self._stack.config.multilook)
 
     @property
-    def available_looks(self) -> list[Looks]:
+    def available_looks(self) -> list[Look]:
         """Return the committed multilook views under ``work_dir/ifg``.
 
         The list includes views with committed product markers in merged or burst
@@ -175,7 +175,7 @@ class StackInterferogramCollection(InterferogramCollection):
         Stack and polygon scope separately.
         """
         ifg_root = self._stack.config.work_dir / "ifg"
-        views: list[Looks] = []
+        views: list[Look] = []
         for root, patterns in (
             (ifg_root, ("*/item.json", "*/p*/item.json")),
             (ifg_root / "bursts", ("*/*/item.json", "*/*/p*/item.json")),
@@ -187,7 +187,7 @@ class StackInterferogramCollection(InterferogramCollection):
                     continue
                 try:
                     range_str, azimuth_str = path.name[3:].split("x", 1)
-                    looks = Looks(int(range_str), int(azimuth_str))
+                    looks = Look(int(range_str), int(azimuth_str))
                 except (ValueError, TypeError):
                     continue
                 if path.name != f"ml_{looks.range}x{looks.azimuth}":
@@ -203,7 +203,7 @@ class StackInterferogramCollection(InterferogramCollection):
     def sel(
         self,
         *,
-        looks: Looks | tuple[int, int] | None = None,
+        looks: Look | tuple[int, int] | None = None,
         pairs: Pairs | Pair | str | None = None,
         polygon: int | None = None,
         track: str | None = None,
@@ -216,7 +216,7 @@ class StackInterferogramCollection(InterferogramCollection):
 
         Parameters
         ----------
-        looks : Looks or tuple[int, int], optional
+        looks : Look or tuple[int, int], optional
             Range-first ``(range, azimuth)`` look factors of a committed
             ``ifg/ml_{range}x{azimuth}`` view. The view must exist on disk;
             reading it still enforces per-pair validation. ``None`` keeps the
@@ -288,7 +288,7 @@ class StackInterferogramCollection(InterferogramCollection):
             ``representation`` is invalid, or no dims select anything.
 
         """
-        resolved_looks: Looks | None = None
+        resolved_looks: Look | None = None
         if looks is not None:
             try:
                 resolved_looks = coerce_looks(looks)

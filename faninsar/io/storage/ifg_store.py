@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any, Self
 
 import numpy as np
 
-from faninsar.core.sar_tools import Looks, coerce_looks
+from faninsar.core.sar_tools import Look, coerce_looks
 from faninsar.io.naming import date_token, zarr_name
 from faninsar.io.storage._zarr_stac import (
     read_zarr_array,
@@ -100,7 +100,7 @@ def _raster_zarr_name(
     asset_key: str,
     pair: tuple[str, str],
     domain: str,
-    looks: Looks,
+    looks: Look,
     kind: str = IFG_KIND,
     unit: str | None = None,
 ) -> str:
@@ -179,7 +179,7 @@ def _is_source_identity(value: object) -> bool:
 
 def ifg_artifact_dir(
     work_dir: str | Path,
-    looks: Looks | tuple[int, int],
+    looks: Look | tuple[int, int],
     pair: tuple[str, str],
     *,
     representation: str = MERGED_REPRESENTATION,
@@ -451,7 +451,7 @@ class InterferogramArtifactStore:
         Product directory ``ifg/ml_RxA/<pair>``.
     pair : tuple[str, str]
         Primary and secondary acquisition identifiers.
-    looks : Looks
+    looks : Look
         Applied range and azimuth look factors.
     filter_name : str
         Applied filter name.
@@ -472,7 +472,7 @@ class InterferogramArtifactStore:
     domain: str
     wavelength_m: float | None
     grid_identity: str
-    looks: Looks
+    looks: Look
     filter_name: str
     filter_parameters: dict[str, Any]
     source_manifest_digests: dict[str, str]
@@ -634,7 +634,7 @@ class InterferogramArtifactStore:
             grid_identity=str(grid_identity),
             crs=crs,
             transform=transform,
-            looks=Looks(range=raw_range_looks, azimuth=raw_azimuth_looks),
+            looks=Look(range=raw_range_looks, azimuth=raw_azimuth_looks),
             filter_name=str(raw_filter["name"]),
             filter_parameters=_canonical_parameters(
                 raw_filter.get("parameters", {}), "filter parameters"
@@ -850,7 +850,7 @@ class InterferogramArtifactStore:
                 "complex_ion faninsar:ion_azimuth_looks metadata is invalid"
             )
         pair_id = f"{self.pair[0]}_{self.pair[1]}"
-        ion_looks = Looks(range=raw_range_looks, azimuth=raw_azimuth_looks)
+        ion_looks = Look(range=raw_range_looks, azimuth=raw_azimuth_looks)
         ion_path = ion_dir(self.root.parent.parent.parent, pair_id, ion_looks)
         if not (ion_path / "item.json").is_file():
             return None
@@ -1045,7 +1045,7 @@ def write_ifg_artifact(
     root: str | Path,
     *,
     pair: tuple[str, str],
-    looks: Looks | tuple[int, int],
+    looks: Look | tuple[int, int],
     domain: str = "radar",
     wavelength_m: float | None = None,
     grid_identity: str | None = None,
@@ -1082,7 +1082,7 @@ def write_ifg_artifact(
         Product directory ``ifg/ml_RxA/<pair>``.
     pair : tuple[str, str]
         Primary and secondary acquisition identifiers.
-    looks : Looks or tuple of int
+    looks : Look or tuple of int
         Applied range and azimuth look factors.
     domain : {"radar", "geo"}, optional
         Output coordinate domain.
@@ -1317,7 +1317,7 @@ def write_complex_ion_artifact(
     complex_ifg: np.ndarray,
     valid_mask: np.ndarray | None = None,
     ion_write_id: str,
-    ion_looks: Looks | tuple[int, int],
+    ion_looks: Look | tuple[int, int],
     interpolation: str,
     source_anchor: Sequence[float],
     source_spacing: Sequence[float],
@@ -1342,7 +1342,7 @@ def write_complex_ion_artifact(
         Support of the correction (IFG validity ∩ mapped ion support).
     ion_write_id : str
         ``write_id`` of the consumed ion product.
-    ion_looks : Looks or tuple of int
+    ion_looks : Look or tuple of int
         Range and azimuth look factors of that ion product.
     interpolation : str
         Interpolation policy; must be ``masked_bilinear_unwrapped``.

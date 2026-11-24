@@ -83,7 +83,7 @@ def test_roi_hole_is_excluded_from_look_mean() -> None:
 
 
 def test_global_look_origin_drops_partial_blocks() -> None:
-    """Looks are aligned to native (0, 0), not the output-window origin."""
+    """Look are aligned to native (0, 0), not the output-window origin."""
     cross = np.ones((5, 5), dtype=np.complex64)
     valid = np.ones((5, 5), dtype=bool)
     cross[0, 0] = 3 + 0j

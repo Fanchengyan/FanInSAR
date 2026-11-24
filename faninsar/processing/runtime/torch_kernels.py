@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Literal, ParamSpec, TypeVar
 
 import numpy as np
 
-from faninsar.core.sar_tools import Looks, coerce_looks
+from faninsar.core.sar_tools import Look, coerce_looks
 from faninsar.logging import reject, setup_logger
 from faninsar.processing.errors import reject_invalid_state
 
@@ -34,7 +34,7 @@ if TYPE_CHECKING:
 
 logger = setup_logger(__name__)
 
-_UNIT_LOOKS: Looks = Looks(1, 1)
+_UNIT_LOOKS: Look = Look(1, 1)
 
 __all__ = [
     "CUDA_DTYPE_CHOICE",
@@ -460,7 +460,7 @@ def multilook_interferogram_torch(
     primary: np.ndarray,
     secondary: np.ndarray,
     *,
-    multilook: Looks | tuple[int, int] = _UNIT_LOOKS,
+    multilook: Look | tuple[int, int] = _UNIT_LOOKS,
     dead_pixel_amp_threshold: float = 0.0,
     coherence_window: tuple[int, int] | None = None,
     device: DeviceName = "auto",
@@ -477,7 +477,7 @@ def multilook_interferogram_torch(
     ----------
     primary, secondary : numpy.ndarray
         Coregistered complex arrays on the same grid.
-    multilook : Looks or tuple of int, optional
+    multilook : Look or tuple of int, optional
         Range-first ``(range_looks, azimuth_looks)`` non-overlapping boxcar
         looks.
     dead_pixel_amp_threshold : float, optional
@@ -532,7 +532,7 @@ def multilook_interferogram_torch(
     # is below two.
     height, width = p.shape
     # floor dimensions: a trailing partial look block is dropped, matching
-    # ISCE2 ``mroipac.looks.Looks`` and the geocode layer-frame contract.
+    # ISCE2 ``mroipac.looks.Look`` and the geocode layer-frame contract.
     out_h = height // az_looks
     out_w = width // rg_looks
     padded_height = out_h * az_looks

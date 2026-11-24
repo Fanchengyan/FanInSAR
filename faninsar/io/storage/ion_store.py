@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any, Self
 
 import numpy as np
 
-from faninsar.core.sar_tools import Looks, coerce_looks
+from faninsar.core.sar_tools import Look, coerce_looks
 from faninsar.io.storage._zarr_stac import read_zarr_array, write_zarr_array
 from faninsar.io.storage.ifg_store import (
     _canonical_parameters,
@@ -91,7 +91,7 @@ class IonosphereArtifactStore:
         Product directory ``ifg/ion/ml_RxA/<pair>``.
     pair : tuple[str, str]
         Primary and secondary acquisition identifiers.
-    looks : Looks
+    looks : Look
         Applied range and azimuth look factors of the ion grid.
     domain : str
         Coordinate domain of the source scenes.
@@ -122,7 +122,7 @@ class IonosphereArtifactStore:
 
     root: Path
     pair: tuple[str, str]
-    looks: Looks
+    looks: Look
     domain: str
     wavelength_m: float | None
     grid_identity: str
@@ -206,7 +206,7 @@ class IonosphereArtifactStore:
         return cls(
             root=product.path,
             pair=(raw_pair[0], raw_pair[1]),
-            looks=Looks(range=raw_range_looks, azimuth=raw_azimuth_looks),
+            looks=Look(range=raw_range_looks, azimuth=raw_azimuth_looks),
             domain=str(p.get("faninsar:domain")),
             wavelength_m=None if raw_wavelength is None else float(raw_wavelength),
             grid_identity=str(p.get("faninsar:grid_identity")),
@@ -257,7 +257,7 @@ def write_ionosphere_artifact(
     root: str | Path,
     *,
     pair: tuple[str, str],
-    looks: Looks | tuple[int, int],
+    looks: Look | tuple[int, int],
     domain: str,
     wavelength_m: float | None,
     grid_identity: str,
@@ -282,7 +282,7 @@ def write_ionosphere_artifact(
         Product directory ``ifg/ion/ml_RxA/<pair>``.
     pair : tuple[str, str]
         Primary and secondary acquisition identifiers.
-    looks : Looks or tuple of int
+    looks : Look or tuple of int
         Applied range and azimuth look factors of the ion grid.
     domain : {"radar", "geo"}
         Coordinate domain of the source scenes.
@@ -412,7 +412,7 @@ def write_ionosphere_artifact(
 def ion_dir(
     work_dir: str | Path,
     pair_id: str,
-    looks: Looks | tuple[int, int],
+    looks: Look | tuple[int, int],
 ) -> Path:
     """Return the ion product directory ``work_dir/ifg/ion/ml_RxA/<pair>``."""
     looks = coerce_looks(looks)

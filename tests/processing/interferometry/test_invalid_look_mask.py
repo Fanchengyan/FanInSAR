@@ -11,7 +11,7 @@ from faninsar.processing.interferometry.pair import (
 
 
 def test_form_interferogram_masks_zero_power_looks_as_nan() -> None:
-    """Looks with zero primary or secondary power must be NaN, not phase 0."""
+    """Look with zero primary or secondary power must be NaN, not phase 0."""
     h, w = 16, 32
     primary = np.ones((h, w), dtype=np.complex64)
     secondary = np.ones((h, w), dtype=np.complex64)

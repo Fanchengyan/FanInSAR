@@ -39,7 +39,7 @@ from typing import (
 import numpy as np
 import xarray as xr
 
-from faninsar.core.sar_tools import Looks, coerce_looks
+from faninsar.core.sar_tools import Look, coerce_looks
 from faninsar.io.storage.ifg_store import (
     BURST_REPRESENTATION,
     MERGED_REPRESENTATION,
@@ -179,7 +179,7 @@ def _scene_array_shape(scene: object) -> tuple[int, ...] | None:
 
 
 _DEFAULT_PHASE_FILTER = GoldsteinWerner(alpha=0.5, patch_size=32)
-_DEFAULT_MULTILOOK = Looks(10, 2)
+_DEFAULT_MULTILOOK = Look(10, 2)
 
 
 def _phase_filter_metadata(  # noqa: PLR0911
@@ -788,7 +788,7 @@ def _geocode_product_identity(
     asset_tag: str | None,
     grid: GridSpec,
     full_radar_shape: tuple[int, int],
-    looks: Looks,
+    looks: Look,
     origin: tuple[int, int],
     extent: tuple[int, int] | None = None,
     selection: frozenset[str] | None = None,
@@ -2599,7 +2599,7 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
         points: Points,
         *,
         origin: tuple[int, int],
-        looks: Looks | tuple[int, int],
+        looks: Look | tuple[int, int],
         shape: tuple[int, int],
         device: str | None = None,
     ) -> object:
@@ -2990,7 +2990,7 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
             looks = coerce_looks(raw_looks)
         except (TypeError, ValueError) as error:
             message = (
-                "geocode product attribute 'multilook' must be a Looks or a "
+                "geocode product attribute 'multilook' must be a Look or a "
                 f"(range, azimuth) pair; got {raw_looks!r}"
             )
             reject(message, ValueError, logger=logger, cause=error)
@@ -4084,7 +4084,7 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
         coreg_mode: CoregMode = "geometry",
         flatten_stage: FlattenStage = "coregistration",
         coregistration_grid: CoregistrationGrid = "radar",
-        multilook: Looks | tuple[int, int] = _DEFAULT_MULTILOOK,
+        multilook: Look | tuple[int, int] = _DEFAULT_MULTILOOK,
         goldstein_alpha: float = 0.5,
         nlooks_divisor: float | None = None,
         esd_coherence_threshold: float = 0.85,
@@ -4429,7 +4429,7 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
         return self._effective_roi_with_mask().lineage
 
     def _ifg_geo_grid(
-        self, looks: Looks | tuple[int, int]
+        self, looks: Look | tuple[int, int]
     ) -> tuple[Any, tuple[int, int]] | None:
         """Return the multilooked ``(transform, shape)`` of the geo IFG grid.
 
@@ -4472,7 +4472,7 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
         *,
         stage: StageName,
         domain: str,
-        looks: Looks | tuple[int, int],
+        looks: Look | tuple[int, int],
         expected_shape: tuple[int, int] | None = None,
     ) -> np.ndarray | None:
         """Return one stage's canonical mask plane on its target domain/grid."""
@@ -4580,7 +4580,7 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
         self,
         *,
         domain: str,
-        looks: Looks | tuple[int, int],
+        looks: Look | tuple[int, int],
         expected_shape: tuple[int, int] | None = None,
     ) -> np.ndarray | None:
         """Return the interferogram-stage mask on its target grid."""
@@ -4738,7 +4738,7 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
             self._persisted_mask_products[(name, domain)] = product
 
     def _ionosphere_mask_plane(
-        self, ion_multilook: Looks | tuple[int, int] | None
+        self, ion_multilook: Look | tuple[int, int] | None
     ) -> np.ndarray | None:
         """Return the explicit ionosphere-stage mask plane."""
         if not self.config.mask_plan.references("ionosphere"):
@@ -6546,7 +6546,7 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
         current = self._date_correction_signature(date_id)
         return stored is not None and current is not None and stored == current
 
-    def _bind_multilook(self, looks: Looks | tuple[int, int]) -> None:
+    def _bind_multilook(self, looks: Look | tuple[int, int]) -> None:
         """Adopt one range-first look pair as the session default and persist it.
 
         ``form_interferograms(multilook=...)`` is a per-call override that
@@ -6584,7 +6584,7 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
         *,
         pairs: Pairs | None = None,
         multilook: (
-            Looks | tuple[int, int] | list[Looks | tuple[int, int]] | None
+            Look | tuple[int, int] | list[Look | tuple[int, int]] | None
         ) = None,
         coherence_window: tuple[int, int] | None = None,
         phase_filter: PhaseFilter | None = _DEFAULT_PHASE_FILTER,
@@ -6600,11 +6600,11 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
             Pair graph to form. ``None`` uses the Stack graph fixed at
             construction. Pair endpoints are acquisition dates; their order is
             canonicalized by :class:`~faninsar.core.pair.Pairs`.
-        multilook : Looks, tuple[int, int], or list of them, optional
+        multilook : Look, tuple[int, int], or list of them, optional
             One or more range-first true boxcar look factors: range looks
             apply to columns and azimuth looks to rows. ``None`` uses
             :attr:`StackConfig.multilook`, whose default is
-            ``Looks(10, 2)``. Each result is aligned to the common
+            ``Look(10, 2)``. Each result is aligned to the common
             scene-grid origin. Scene-grid edge coverage and incomplete look
             support are represented by the validity mask rather than
             interpolation.
@@ -7554,7 +7554,7 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
         *,
         pair_phases: dict[str, np.ndarray] | None = None,
         device: str | None = None,
-        multilook: Looks | tuple[int, int] | None = None,
+        multilook: Look | tuple[int, int] | None = None,
         phase: Literal["unwrapped", "unwrapped_ion"] = "unwrapped",
         pairs: Pairs | None = None,
         overwrite: bool = False,
@@ -7575,7 +7575,7 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
             disabled.
         device : str, optional
             Solver device. Defaults to :attr:`StackConfig.invert_device`.
-        multilook : Looks or tuple[int, int], optional
+        multilook : Look or tuple[int, int], optional
             Range-first product view to consume. Defaults to the configured
             look factors.
         phase : {"unwrapped", "unwrapped_ion"}, default="unwrapped"
@@ -7926,7 +7926,7 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
     def _pair_artifact_stores(
         self,
         *,
-        looks: Looks | tuple[int, int],
+        looks: Look | tuple[int, int],
         polygon: int | None = None,
     ) -> list[InterferogramArtifactStore]:
         """Open the exact planned IFG product set of one multilook view.
@@ -8061,7 +8061,7 @@ def _bound_stack_unwrapper(
     unwrapper: object,
     *,
     shape: tuple[int, int],
-    looks: Looks | tuple[int, int],
+    looks: Look | tuple[int, int],
 ) -> object:
     """Return a WorkDir-bound built-in SNAPHU invocation, or ``unwrapper``.
 
@@ -8159,10 +8159,10 @@ def _network_snapshot_id(stores: Sequence[InterferogramArtifactStore]) -> str:
 
 
 def _normalize_multilook(
-    multilook: Looks | tuple[int, int] | Iterable[Looks | tuple[int, int]],
-) -> list[Looks]:
+    multilook: Look | tuple[int, int] | Iterable[Look | tuple[int, int]],
+) -> list[Look]:
     """Accept one range-first look pair or an iterable of look pairs."""
-    if isinstance(multilook, Looks):
+    if isinstance(multilook, Look):
         return [multilook]
     if (
         isinstance(multilook, tuple)
@@ -8172,11 +8172,15 @@ def _normalize_multilook(
         )
     ):
         return [coerce_looks(multilook)]
-    return [coerce_looks(item) for item in multilook]  # type: ignore[arg-type]
+    result = [coerce_looks(item) for item in multilook]  # type: ignore[arg-type]
+    if len(set(result)) != len(result):
+        logger.error("multilook request contains duplicate look identities")
+        raise ValueError("multilook request requires unique look identities")
+    return result
 
 
 def _scale_geo_artifact_transform(
-    transform: object | None, looks: Looks | tuple[int, int]
+    transform: object | None, looks: Look | tuple[int, int]
 ) -> tuple[float, ...] | None:
     """Scale one geo artifact transform by the look factors.
 

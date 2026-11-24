@@ -25,6 +25,7 @@ from faninsar.core.physical import (
 )
 from faninsar.core.sar_missions import Sentinel1
 from faninsar.core.sar_tools import (
+    Look,
     Looks,
     PhaseDeformationConverter,
     coerce_looks,
@@ -42,6 +43,7 @@ __all__ = [
     "DateManager",
     "DaySpan",
     "Frequency",
+    "Look",
     "Looks",
     "Loop",
     "Loops",

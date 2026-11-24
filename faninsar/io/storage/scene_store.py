@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, Self
 
 import numpy as np
 
-from faninsar.core.sar_tools import Looks, coerce_looks
+from faninsar.core.sar_tools import Look, coerce_looks
 from faninsar.io.naming import date_token, zarr_name
 from faninsar.io.storage._zarr_stac import (
     read_zarr_array,
@@ -1388,7 +1388,7 @@ def _crop_merge_layout(
 
 def _complete_look_indices(
     native_window: tuple[int, int, int, int],
-    multilook: Looks | tuple[int, int],
+    multilook: Look | tuple[int, int],
 ) -> tuple[int, int, int, int]:
     """Return ``(first_i, last_i, first_j, last_j)`` complete global looks."""
     rg_looks, az_looks = coerce_looks(multilook)
@@ -1846,7 +1846,7 @@ def _form_unit_pair_interferogram(
     *,
     support: np.ndarray | None,
     flatten_screen: np.ndarray | None,
-    multilook: Looks | tuple[int, int],
+    multilook: Look | tuple[int, int],
     goldstein_alpha: float,
     device: str,
     dask_client: object | None,
@@ -1926,7 +1926,7 @@ def form_merged_scene_interferogram(
     primary_store: CoregisteredSceneStore,
     secondary_store: CoregisteredSceneStore,
     *,
-    multilook: Looks | tuple[int, int] = (1, 1),
+    multilook: Look | tuple[int, int] = (1, 1),
     goldstein_alpha: float = 0.0,
     device: str = "auto",
     dask_client: object | None = None,
@@ -1956,7 +1956,7 @@ def form_merged_scene_interferogram(
         Persisted acquisition stores of the pair's primary and secondary
         dates. Either may be the single Stack Reference store; both must be
         bound to the same Reference payloads.
-    multilook : Looks or tuple of int, optional
+    multilook : Look or tuple of int, optional
         Range and azimuth boxcar look factors aligned to global origins.
     goldstein_alpha : float, optional
         Goldstein filter exponent. Zero disables filtering.
@@ -2094,7 +2094,7 @@ def form_burst_scene_interferogram(
     secondary_store: CoregisteredSceneStore,
     tag: str,
     *,
-    multilook: Looks | tuple[int, int] = (1, 1),
+    multilook: Look | tuple[int, int] = (1, 1),
     goldstein_alpha: float = 0.0,
     device: str = "auto",
     dask_client: object | None = None,
@@ -2113,7 +2113,7 @@ def form_burst_scene_interferogram(
         Persisted acquisition stores bound to the same Reference payloads.
     tag : str
         Shared unit identifier.
-    multilook : Looks or tuple of int, optional
+    multilook : Look or tuple of int, optional
         Range and azimuth boxcar look factors on the unit payload.
     goldstein_alpha : float, optional
         Goldstein filter exponent. Zero disables filtering.
@@ -2174,7 +2174,7 @@ def form_scene_interferograms(
     primary_store: CoregisteredSceneStore,
     secondary_store: CoregisteredSceneStore,
     *,
-    multilook: Looks | tuple[int, int] = (1, 1),
+    multilook: Look | tuple[int, int] = (1, 1),
     goldstein_alpha: float = 0.0,
     device: str = "auto",
     dask_client: object | None = None,
@@ -2185,7 +2185,7 @@ def form_scene_interferograms(
     ----------
     primary_store, secondary_store : CoregisteredSceneStore
         Persisted acquisition stores bound to the same Reference payloads.
-    multilook : Looks or tuple of int, optional
+    multilook : Look or tuple of int, optional
         Range and azimuth looks applied through the Pair interferogram kernel.
     goldstein_alpha : float, optional
         Goldstein filter exponent. Zero disables filtering.

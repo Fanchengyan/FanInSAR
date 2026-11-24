@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pytest
 
-from faninsar.core.sar_tools import Looks
+from faninsar.core.sar_tools import Look
 from faninsar.io.storage.ifg_store import (
     IFG_KIND,
     InterferogramArtifactStore,
@@ -103,7 +103,7 @@ def test_ifg_artifact_round_trip_records_provenance(tmp_path: Path) -> None:
     assert product.wrapped_phase.dtype == np.float32
     assert product.amplitude.dtype == np.float32
     assert store.pair == ("20240101", "20240113")
-    assert store.looks == Looks(2, 3)
+    assert store.looks == Look(2, 3)
     assert store.filter_name == "goldstein"
     assert store.filter_parameters == {"alpha": 0.5}
     assert {key: store.source_manifest_digests[key] for key in _SOURCES} == _SOURCES

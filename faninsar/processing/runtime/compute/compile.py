@@ -6,7 +6,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from faninsar.core.sar_tools import Looks, coerce_looks
+from faninsar.core.sar_tools import Look, coerce_looks
 from faninsar.processing.runtime.compute.cache import apply_compile_cache_env
 from faninsar.processing.runtime.compute.compile_specs import DEFAULT_CHUNK
 
@@ -15,7 +15,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-_DEFAULT_LOOKS: Looks = Looks(2, 2)
+_DEFAULT_LOOKS: Look = Look(2, 2)
 
 
 @dataclass
@@ -117,7 +117,7 @@ def _identity_kernel() -> Callable[..., Any]:
 def _multilook_factory() -> Callable[..., Any]:
     """Boxcar multilook factory (compile target)."""
 
-    def multilook(arr: Any, looks: Looks | tuple[int, int] = _DEFAULT_LOOKS) -> Any:
+    def multilook(arr: Any, looks: Look | tuple[int, int] = _DEFAULT_LOOKS) -> Any:
         import torch
 
         if not isinstance(arr, torch.Tensor):
