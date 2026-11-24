@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import hashlib
-from typing import TYPE_CHECKING, Any
+import shutil
+from typing import TYPE_CHECKING, Any, Self
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
     from pathlib import Path
 
 
+import numpy as np
 import xarray as xr
 
 from faninsar.io.storage.named_products import (
@@ -139,6 +141,240 @@ def _unpack_supports(dataset: xr.Dataset) -> tuple[xr.Dataset, dict[str, xr.Data
     return dataset.drop_vars(names), supports
 
 
+def _manual_restore(
+    dataset: xr.Dataset, supports: dict[str, xr.DataArray], metadata: dict[str, Any]
+) -> tuple[xr.Dataset, dict[str, xr.DataArray]]:
+    """Restore declared derived views and bind the caller-written support."""
+    refs = metadata.get("manual_support_refs", {})
+    derived = metadata.get("manual_derived", {})
+    if not isinstance(refs, dict) or not isinstance(derived, dict):
+        _fail("Invalid manual support metadata")
+    for name, spec in derived.items():
+        if (
+            name in dataset
+            or not isinstance(spec, dict)
+            or spec.get("base") not in {"slc", "complex"}
+            or spec.get("base") not in dataset
+        ):
+            _fail("Invalid manual derived variable metadata")
+        base = dataset[spec["base"]]
+        if name == "amplitude":
+            value = abs(base)
+        elif name == "intensity":
+            value = abs(base) ** 2
+        elif name in {"phase", "wrapped_phase"}:
+            value = xr.apply_ufunc(np.angle, base, dask="allowed")
+        else:
+            _fail("Unknown manual derived variable")
+        value.attrs = dict(spec["attrs"])
+        dataset[name] = value
+    for name, mask_name in refs.items():
+        if name not in dataset or mask_name not in dataset:
+            _fail("Missing declared manual support")
+        mask = dataset[mask_name]
+        value = dataset[name]
+        if (
+            mask.dtype.kind != "b"
+            or mask.dims != value.dims
+            or mask.shape != value.shape
+        ):
+            _fail(f"Manual support does not match {name}")
+        supports[name] = mask
+    return dataset, supports
+
+
+class _ManualProductWriter:
+    """Publish user values and masks with separately captured geometry."""
+
+    def __init__(
+        self,
+        writer: ProductWriter,
+        assets: dict[str, xr.DataArray],
+        optional: set[str],
+        support_keys: dict[str, str],
+    ) -> None:
+        self.writer = writer
+        self.assets = assets
+        self.optional = optional
+        self.support_keys = support_keys
+
+    def __enter__(self) -> Self:
+        self.writer.__enter__()
+        try:
+            for name, array in self.assets.items():
+                for region in self.writer[name].regions():
+                    self.writer[name][region] = array.data[region]
+        except BaseException as error:
+            self.writer.__exit__(type(error), error, error.__traceback__)
+            raise
+        return self
+
+    def __getitem__(self, name: str) -> Any:
+        """Return a writer for a public variable."""
+        if name.startswith("__faninsar_"):
+            _fail("Internal assets are not public", KeyError)
+        return self.writer[name]
+
+    def support(self, name: str) -> Any:
+        """Return the explicit boolean support writer for an independent variable."""
+        if name not in self.support_keys:
+            _fail(f"No independent support is declared for {name}", KeyError)
+        return self.writer[self.support_keys[name]]
+
+    def __exit__(self, exc_type: object, exc: object, traceback: object) -> bool:
+        try:
+            if exc_type is None:
+                metadata = self.writer.manifest["metadata"]
+                for name in self.optional:
+                    support_key = self.support_keys[name]
+                    if not self.writer.coverage[name]:
+                        if self.writer.coverage[support_key]:
+                            _fail(
+                                f"Support written for absent optional variable: {name}"
+                            )
+                        for key in (name, support_key):
+                            self.writer.specs.pop(key)
+                            self.writer.arrays.pop(key)
+                            self.writer.coverage.pop(key)
+                            self.writer.manifest["variables"].pop(key)
+                            shutil.rmtree(self.writer.stage / key)
+                        metadata["manual_support_refs"][name] = "valid_mask"
+                    else:
+                        metadata["manual_derived"].pop(name)
+                self.writer.metadata = metadata
+        except BaseException as error:
+            self.writer.__exit__(type(error), error, error.__traceback__)
+            raise
+        return self.writer.__exit__(exc_type, exc, traceback)
+
+
+def _proven_derived_names(template: xr.Dataset) -> set[str]:
+    """Identify unchanged views proven derived from a complex source asset."""
+    from faninsar.network.readers._indexed import _source_view
+
+    base = "slc" if "slc" in template else "complex" if "complex" in template else None
+    if base is None or "valid_mask" not in template:
+        return set()
+    candidates = (
+        {"phase", "amplitude", "intensity"}
+        if base == "slc"
+        else {"wrapped_phase", "amplitude"}
+    )
+    source = _source_view(template)
+    known = getattr(source, "_specs", {})
+    if source is not None and all(name in known for name in (*candidates, base)):
+        return candidates & set(template.data_vars)
+    binding = getattr(template, "_faninsar_binding", None)
+    if binding is None or binding[0] is None:
+        return set()
+    if set(template._variables) != set(binding[2]) or any(
+        template._variables[key] is not value for key, value in binding[2].items()
+    ):
+        return set()
+    metadata = binding[0].metadata
+    proven = set(metadata.get("derived_proof", [])) | set(
+        metadata.get("manual_derived", {})
+    )
+    return candidates & proven & set(template.data_vars)
+
+
+def _manual_product(
+    store: NamedProductStore,
+    name: str,
+    family: str,
+    template: xr.Dataset,
+    *,
+    capture_source: bool,
+) -> _ManualProductWriter:
+    """Prepare one manual product without inheriting source sample support."""
+    from faninsar.core.variable_role import validate_variable_role
+    from faninsar.network.readers._pinned_physical import capture
+
+    assets, physical = capture(template) if capture_source else ({}, None)
+    output = xr.Dataset(template, attrs=dict(template.attrs)).copy(deep=False)
+    for variable_name in template.data_vars:
+        array = template[variable_name]
+        role = array.attrs.get("faninsar:role")
+        if role is not None:
+            validate_variable_role(array, role)
+        evidence = _source_attributes(array) if capture_source else {}
+        if evidence:
+            output[variable_name].attrs = {**array.attrs, **evidence}
+    metadata: dict[str, Any] = {
+        "family": family,
+        "physical": physical,
+        "manual_support_refs": {},
+        "manual_derived": {},
+    }
+    if physical is not None:
+        physical["availability"] = {
+            str(variable_name): [[list(key), True] for key in physical["obs_keys"]]
+            for variable_name in template.data_vars
+        }
+    optional: set[str] = set()
+    proven = (
+        _proven_derived_names(template)
+        if capture_source and family in {"scenes", "interferograms"}
+        else set()
+    )
+    base_name = (
+        "slc"
+        if family == "scenes"
+        else "complex"
+        if family == "interferograms"
+        else None
+    )
+    if (
+        base_name in output
+        and output[base_name].dtype.kind == "c"
+        and "valid_mask" in output
+        and output.valid_mask.dtype.kind == "b"
+        and output.valid_mask.dims == output[base_name].dims
+    ):
+        for variable_name in proven:
+            if output[variable_name].dims == output[base_name].dims:
+                optional.add(variable_name)
+                metadata["manual_derived"][variable_name] = {
+                    "base": base_name,
+                    "attrs": dict(output[variable_name].attrs),
+                }
+    mask = output.get("valid_mask")
+    science = [key for key in output.data_vars if key != "valid_mask"]
+    primary = (
+        "slc"
+        if family == "scenes" and "slc" in science
+        else "complex"
+        if family == "interferograms" and "complex" in science
+        else (science[0] if len(science) == 1 else None)
+    )
+    if mask is not None and mask.dtype.kind != "b":
+        _fail("valid_mask must be boolean")
+    support_keys = {}
+    for variable_name in science:
+        value = output[variable_name]
+        if mask is None:
+            if value.attrs.get("faninsar:role") is not None:
+                key = _SUPPORT_PREFIX + variable_name
+                output[key] = xr.zeros_like(value, dtype=bool)
+                support_keys[variable_name] = key
+            continue
+        if (
+            variable_name == primary
+            and value.dims == mask.dims
+            and value.shape == mask.shape
+        ):
+            metadata["manual_support_refs"][variable_name] = "valid_mask"
+        else:
+            key = _SUPPORT_PREFIX + variable_name
+            output[key] = xr.zeros_like(value, dtype=bool)
+            support_keys[variable_name] = key
+    if mask is not None:
+        metadata["manual_support_refs"]["valid_mask"] = "valid_mask"
+    output = output.assign(assets)
+    writer = store.create(name, like=output, metadata=metadata)
+    return _ManualProductWriter(writer, assets, optional, support_keys)
+
+
 def _pack_inventory(data: xr.Dataset) -> tuple[xr.Dataset, list[dict[str, Any]]]:
     """Pack selected independent grids into one atomic product version."""
     from faninsar.network.readers._indexed import selected_look_leaves
@@ -244,6 +480,7 @@ def _typed(snapshot: ProductSnapshot, family: str) -> xr.Dataset:
 
     raw = snapshot.dataset
     dataset, supports = _unpack_supports(raw)
+    dataset, supports = _manual_restore(dataset, supports, snapshot.metadata)
     dataset = dataset.drop_vars(
         [
             key
@@ -358,6 +595,8 @@ def add_variable(
         assets, physical = capture(leaf)
         combined = _with_supports(leaf).assign(assets)
         metadata = {"family": family, "physical": physical}
+        if family in {"scenes", "interferograms"}:
+            metadata["derived_proof"] = sorted(_proven_derived_names(leaf))
         combined[name] = template
         if support is not None:
             combined[_SUPPORT_PREFIX + name] = support
@@ -493,7 +732,14 @@ class ProductGroup:
         like: xr.Dataset | None = None,
         schema: xr.Dataset | None = None,
     ) -> Any:
-        """Publish data or start a whole-product region transaction."""
+        """Publish data or start a whole-product region transaction.
+
+        Manual writes must cover each independent variable and its boolean
+        support. A matching ``valid_mask`` supplies support for the primary
+        variable; use ``writer.support(name)`` for other independent masks.
+        Proven SLC-derived amplitude, intensity and phase may be omitted and
+        are reconstructed lazily from the written SLC.
+        """
         if (
             not isinstance(name, str)
             or not name.isidentifier()
@@ -529,7 +775,9 @@ class ProductGroup:
         store = _store(self._root)
         metadata = {"family": self._family}
         if data is None:
-            return store.create(name, like=like, schema=schema, metadata=metadata)
+            return _manual_product(
+                store, name, self._family, template, capture_source=like is not None
+            )
         binding = getattr(data, "_faninsar_binding", None)
         unchanged = (
             binding is not None
@@ -558,6 +806,8 @@ class ProductGroup:
 
         assets, physical = capture(data)
         metadata["physical"] = physical
+        if self._family in {"scenes", "interferograms"}:
+            metadata["derived_proof"] = sorted(_proven_derived_names(data))
         return _typed(
             store.add(name, _with_supports(data).assign(assets), metadata=metadata),
             self._family,
