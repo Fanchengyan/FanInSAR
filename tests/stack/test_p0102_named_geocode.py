@@ -55,16 +55,26 @@ def test_named_radar_geocode_reopens_with_frozen_reference_and_dem(stack):
     assert hasattr(reopened, "geocode")
 
 
-def test_unqualified_reference_does_not_acquire_geocode(stack):
+def test_unqualified_reference_does_not_acquire_geocode(stack, tmp_path):
     """Missing geometry evidence is not manufactured on insertion."""
     _write_ifg(stack)
     source = stack.interferograms.default.sel(looks=(1, 1))
     stack.config.dem = None
     named = stack.add_interferograms("without_dem", source)
     assert not hasattr(named, "geocode")
+    # A destination with a valid DEM cannot supply missing source evidence.
+    from tests.stack.test_geocode import stack as stack_fixture
+
+    other_dir = tmp_path / "unqualified_other"
+    other_dir.mkdir()
+    other = stack_fixture.__wrapped__(other_dir)
+    named._faninsar_source._pinned_pairs = None
+    imported = other.add_interferograms("unknown", named)
+    assert not hasattr(imported, "geocode")
+    assert imported._faninsar_source._pinned_pairs is None
 
 
-def test_raster_dem_is_pinned_and_rejects_outside_coverage(stack):
+def test_raster_dem_is_pinned_and_rejects_outside_coverage(stack, tmp_path):
     """The captured raster remains stable and is never expanded by a named view."""
     _write_ifg(stack)
     grid = stack._geocode_destination_grid(None)
@@ -75,6 +85,7 @@ def test_raster_dem_is_pinned_and_rejects_outside_coverage(stack):
             (east - west + 2) / 32, 0, west - 1, 0, -(north - south + 2) / 32, north + 1
         ),
         shape=(32, 32),
+        validity=np.pad(np.ones((30, 30), dtype=bool), 1),
     )
     stack.config.dem = RasterDEM(np.zeros((32, 32), dtype=np.float32), dem_grid)
     source = stack.interferograms.default.sel(looks=(1, 1))
@@ -84,14 +95,25 @@ def test_raster_dem_is_pinned_and_rejects_outside_coverage(stack):
     ]
     expected = source.coherence.geocode(grid=grid).compute()
     stack.config.dem = ConstantDEM(5000)
+    from tests.stack.test_geocode import stack as stack_fixture
+
+    other_dir = tmp_path / "raster_other"
+    other_dir.mkdir()
+    other = stack_fixture.__wrapped__(other_dir)
+    other.config.dem = object()
+    imported = other.add_interferograms("raster_cross", reopened)
     np.testing.assert_allclose(
-        reopened.coherence.geocode(grid=grid).compute(), expected, equal_nan=True
+        imported.coherence.geocode(grid=grid).compute(), expected, equal_nan=True
     )
+    restored_dem = imported._faninsar_source._stack._geometry_dem()
+    np.testing.assert_array_equal(restored_dem.array, np.zeros((32, 32)))
+    np.testing.assert_array_equal(restored_dem.grid.validity, dem_grid.validity)
+    assert restored_dem.grid == dem_grid
     outside = GridSpec(
         "EPSG:4326", Affine(0.1, 0, east + 10, 0, -0.1, north + 10), shape=(2, 2)
     )
     with pytest.raises(DEMCoverageInsufficientError):
-        named.coherence.geocode(grid=outside).compute()
+        imported.coherence.geocode(grid=outside).compute()
 
 
 def test_named_bursts_merge_then_geocode_with_current_support(stack):
@@ -162,3 +184,43 @@ def test_named_bursts_merge_then_geocode_with_current_support(stack):
     np.testing.assert_allclose(
         current_named.compute(), current_source.compute(), equal_nan=True
     )
+
+
+def test_cross_stack_fork_preserves_pinned_geometry_and_plan(stack, tmp_path):
+    """A transfer uses the frozen source graph and never consults either Stack."""
+    import shutil
+
+    from tests.stack.test_geocode import stack as stack_fixture
+
+    _write_ifg(stack)
+    source = stack.interferograms.default.sel(looks=(1, 1)).isel(
+        y=slice(8, 56), x=slice(8, 120)
+    )
+    saved = stack.add_interferograms("source", source)
+    expected = {}
+    for field in ("complex", "wrapped_phase", "coherence"):
+        result = getattr(saved, field).where(saved.x < 80).geocode()
+        expected[field] = (result.compute(), result.valid_mask.compute())
+        assert expected[field][1].any()
+    pairs = saved._faninsar_source._pinned_pairs
+    assert pairs == ["20240101_20240113"]
+    geometry = saved._faninsar_source._stack.evidence["record"]
+    availability = saved.available("coherence").values
+    stack.config.dem = ConstantDEM(5000)
+    shutil.rmtree(stack.config.work_dir / "coreg")
+    shutil.rmtree(stack.config.work_dir / "ifg")
+    other_dir = tmp_path / "other"
+    other_dir.mkdir()
+    other = stack_fixture.__wrapped__(other_dir)
+    other.config.dem = ConstantDEM(10000)
+    imported = other.add_interferograms("cross", saved)
+    reopened = ProductGroup(other.interferograms._root, "interferograms", lambda: None)[
+        "cross"
+    ]
+    assert reopened._faninsar_source._pinned_pairs == pairs
+    assert reopened._faninsar_source._stack.evidence["record"] == geometry
+    np.testing.assert_array_equal(reopened.available("coherence"), availability)
+    for field, (values, support) in expected.items():
+        actual = getattr(reopened, field).where(reopened.x < 80).geocode()
+        np.testing.assert_array_equal(actual.valid_mask.compute(), support)
+        np.testing.assert_allclose(actual.compute(), values, equal_nan=True, atol=1e-6)

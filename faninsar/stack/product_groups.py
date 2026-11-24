@@ -89,10 +89,10 @@ def _source_attributes(array: xr.DataArray) -> dict[str, Any]:
     stack = getattr(source, "_stack", None) or getattr(
         getattr(source, "_provider", None), "_stack", None
     )
-    if stack is not None:
-        evidence["faninsar:source_pairs"] = stack.pairs.names.tolist()
-    elif getattr(source, "_pinned_pairs", None) is not None:
+    if hasattr(source, "_pinned_pairs"):
         evidence["faninsar:source_pairs"] = source._pinned_pairs
+    elif stack is not None:
+        evidence["faninsar:source_pairs"] = stack.pairs.names.tolist()
     return {key: value for key, value in evidence.items() if value is not None}
 
 
