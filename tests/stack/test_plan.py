@@ -208,3 +208,94 @@ def test_burst_formation_returns_physical_products(tmp_path: Path) -> None:
     result = stack.form_interferograms(multilook=(1, 1), merge=False, phase_filter=None)
     assert result.pairs.names.tolist() == ["20240101_20240113"]
     assert result.coords["bursts"].values.tolist() == ["IW1-anx1000000"]
+
+
+@pytest.mark.parametrize("pair_input", ["default", "literal", "typed"])
+def test_formation_rejects_replaced_reference_before_any_write(
+    tmp_path: Path, pair_input: str
+) -> None:
+    """All secondaries must bind the currently committed Reference."""
+    import numpy as np
+
+    from faninsar.core.pair import Pair
+    from faninsar.processing.errors import InvalidProcessingStateError
+    from tests.support.scene_stores import write_test_scene
+
+    stack = _stack(tmp_path, dates=("20240101", "20240113", "20240125"))
+    stack.prepare_data()
+    stack.set_plan(dates=["20240113", "20240125"])
+    old = stack.form_interferograms(multilook=(1, 1), phase_filter=None)
+    assert old.pairs.names.tolist() == ["20240113_20240125"]
+    marker = (
+        stack.config.work_dir / "ifg" / "ml_1x1" / "20240113_20240125" / "item.json"
+    )
+    before = {
+        path.relative_to(marker.parent): path.read_bytes()
+        for path in marker.parent.rglob("*")
+        if path.is_file()
+    }
+    plan_before = (stack.config.work_dir / "plan.json").read_bytes()
+    write_test_scene(
+        stack.config.work_dir,
+        date_id="20240101",
+        reference_id="20240101",
+        payload=np.full((2, 2), 3 + 1j, dtype=np.complex64),
+    )
+    selection = {
+        "default": None,
+        "literal": "20240113_20240125",
+        "typed": Pair.from_name("20240113_20240125"),
+    }[pair_input]
+    with pytest.raises(InvalidProcessingStateError, match="another Reference"):
+        stack.form_interferograms(
+            pairs=selection,
+            multilook=[(1, 1), (2, 2)],
+            overwrite=True,
+            phase_filter=None,
+        )
+    after = {
+        path.relative_to(marker.parent): path.read_bytes()
+        for path in marker.parent.rglob("*")
+        if path.is_file()
+    }
+    assert after == before
+    assert not (stack.config.work_dir / "ifg" / "ml_2x2").exists()
+    assert (stack.config.work_dir / "plan.json").read_bytes() == plan_before
+
+
+def test_later_stale_pair_prevents_earlier_pair_publication(tmp_path: Path) -> None:
+    """An invalid later pair must be discovered before any requested write."""
+    import numpy as np
+
+    from faninsar.io.storage.scene_store import write_scene
+    from faninsar.processing.errors import InvalidProcessingStateError
+
+    stack = _stack(tmp_path, dates=("20240101", "20240113", "20240125"))
+    stack.prepare_data()
+    stack.set_plan(dates=["20240101", "20240113"])
+    write_scene(
+        stack.config.work_dir / "coreg" / "20240125",
+        date_id="20240125",
+        reference_id="20240101",
+        domain="radar",
+        grid_shape=(2, 2),
+        units=[
+            {
+                "tag": "f0_IW1_b0",
+                "payload": np.ones((2, 2), np.complex64),
+                "row_origin": 0,
+                "col_origin": 0,
+            }
+        ],
+        inputs={"reference": "foreign-reference"},
+        overwrite=True,
+    )
+    before = (stack.config.work_dir / "plan.json").read_bytes()
+    with pytest.raises(InvalidProcessingStateError, match="another Reference"):
+        stack.form_interferograms(
+            pairs=Pairs.from_names(["20240101_20240113", "20240113_20240125"]),
+            multilook=[(1, 1), (2, 2)],
+            phase_filter=None,
+        )
+    assert not (stack.config.work_dir / "ifg").exists()
+    assert (stack.config.work_dir / "plan.json").read_bytes() == before

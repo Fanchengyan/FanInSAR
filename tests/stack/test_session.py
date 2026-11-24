@@ -419,7 +419,7 @@ def test_coregister_scenes_prepares_reference_once_for_all_dates(
     assert stack.coreg_paths[stack.reference] == (
         stack.config.work_dir / "coreg" / stack.reference
     )
-    public = stack.scenes
+    public = stack.scenes.default
     assert "dates" in public.dims
     assert public.sizes["dates"] == len(stack.catalog.dates)
     assert {"slc", "amplitude", "intensity", "phase", "valid_mask"} <= set(
@@ -646,12 +646,13 @@ def test_stack_forms_all_persisted_burst_units(tmp_path: Path) -> None:
         )
     _publish_explicit_overlap_layout(stack.config.work_dir, dates[0], boundary=1)
 
+    default_looks = stack.config.multilook
+    identity_path = stack.config.work_dir / "stack.json"
+    identity_before = json.loads(identity_path.read_text(encoding="utf-8"))
     stack.form_interferograms(multilook=(1, 1))
-    assert stack.config.multilook == Look(1, 1)
-    identity = json.loads(
-        (stack.config.work_dir / "stack.json").read_text(encoding="utf-8")
-    )
-    assert identity["science"]["multilook"] == {"faninsar:tuple": [1, 1]}
+    assert stack.config.multilook == default_looks
+    identity = json.loads(identity_path.read_text(encoding="utf-8"))
+    assert identity["science"]["multilook"] == identity_before["science"]["multilook"]
     output_root = stack.ifg_dirs[0]
     from faninsar.io.storage.ifg_store import InterferogramArtifactStore
 

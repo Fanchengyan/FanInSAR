@@ -50,6 +50,7 @@ from faninsar.io.storage.product import open_product
 from faninsar.io.storage.scene_store import (
     MERGED_SCENE_UNIT_TAG,
     CoregisteredSceneStore,
+    _validate_pair_binding,
     form_burst_scene_interferogram,
     form_merged_scene_interferogram,
     merge_scene_slc,
@@ -6748,6 +6749,7 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
         save_stack_identity(self)
 
     @_reclaim_after_stage
+    @_writer_stage
     def form_interferograms(
         self,
         *,
@@ -6906,6 +6908,37 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
         scenes_by_polygon = {
             polygon: self._scene_stores(polygon) for polygon in polygons
         }
+        # Validate the complete requested graph against each current Reference
+        # before opening any output. A shared old Reference binding between two
+        # secondaries is insufficient after the Reference has been replaced.
+        for polygon, scenes in scenes_by_polygon.items():
+            required_dates: set[str] = set()
+            for primary, secondary in edges:
+                if primary not in scenes or secondary not in scenes:
+                    if polygon is not None:
+                        continue
+                    reject_invalid_state(
+                        f"scene product missing for {primary}_{secondary}; run "
+                        "coregister_scenes first"
+                    )
+                required_dates.update((primary, secondary))
+            if not required_dates:
+                continue
+            reference = scenes.get(self.reference)
+            if reference is None or not reference.is_reference:
+                reject_invalid_state(
+                    "formation requires the current Reference scene product"
+                )
+            for date in sorted(required_dates - {self.reference}):
+                validate_reference_binding(reference, scenes[date])
+            for primary, secondary in edges:
+                if primary not in scenes or secondary not in scenes:
+                    continue
+                first, second = scenes[primary], scenes[secondary]
+                _validate_pair_binding(first, second)
+                if first.flatten_stage != second.flatten_stage:
+                    reject_invalid_state("scene artifacts mix flattening stages")
+                _phase_screen_lineage(first, second, first.flatten_stage)
         if not merge:
             from faninsar.network.readers._indexed import _ifg_burst_lookup
 
