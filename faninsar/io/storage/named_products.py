@@ -1,0 +1,494 @@
+"""Local immutable named xarray product transactions."""
+
+from __future__ import annotations
+
+import fcntl
+import itertools
+import json
+import math
+import shutil
+import threading
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Self
+
+import numpy as np
+import xarray as xr
+import zarr
+from xarray.core.indexes import PandasIndex
+
+from faninsar.logging import setup_logger
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator, Mapping
+    from types import TracebackType
+
+logger = setup_logger(__name__)
+
+
+def _fail(message: str, exception: type[Exception] = ValueError) -> None:
+    logger.error(message)
+    raise exception(message)
+
+
+def _name(value: str) -> str:
+    if (
+        not isinstance(value, str)
+        or not value
+        or value.startswith(".")
+        or value in {".", "..", "manifest.json"}
+        or "/" in value
+        or "\\" in value
+        or "\x00" in value
+    ):
+        _fail(f"Unsafe product or variable name: {value!r}")
+    return value
+
+
+def _json(value: Any) -> Any:
+    """Validate metadata without using unsafe object deserialization."""
+    try:
+        return json.loads(json.dumps(value, allow_nan=False))
+    except (TypeError, ValueError) as error:
+        _fail(f"Metadata must be JSON serializable: {error}")
+
+
+def _default_encode(dataset: xr.Dataset) -> xr.Dataset:
+    """Reject custom indexes unless a domain codec is supplied."""
+    for index in dataset.xindexes.values():
+        if type(index) is not PandasIndex:
+            _fail("A codec is required to persist a custom xarray index")
+    return dataset
+
+
+def _safe(root: Path, relative: str) -> Path:
+    parts = Path(relative).parts
+    if (
+        not parts
+        or Path(relative).is_absolute()
+        or any(p in {".", ".."} for p in parts)
+    ):
+        _fail(f"Unsafe asset reference: {relative!r}")
+    path = root
+    for part in parts:
+        path = path / part
+        if path.is_symlink():
+            _fail(f"Symlink in product store: {path}")
+    if not path.resolve().is_relative_to(root.resolve()):
+        _fail(f"Asset escapes product store: {relative!r}")
+    return path
+
+
+@dataclass(frozen=True)
+class ProductSnapshot:
+    """A pinned version of a named product.
+
+    Attributes
+    ----------
+    version : str
+        Immutable version identity.
+    dataset : xarray.Dataset
+        Lazy dataset backed by immutable assets.
+    name : str
+        Named product identity.
+    root : pathlib.Path
+        Originating product group root.
+
+    """
+
+    version: str
+    dataset: xr.Dataset
+    name: str
+    root: Path
+
+
+class NamedProductStore:
+    """Publish and reopen immutable named local products.
+
+    Parameters
+    ----------
+    root : pathlib.Path
+        Directory for one product family.
+    encode, decode : callable, optional
+        Explicit dataset codecs for custom indexes and scientific metadata.
+
+    """
+
+    def __init__(
+        self,
+        root: Path,
+        *,
+        encode: Callable[[xr.Dataset], xr.Dataset] | None = None,
+        decode: Callable[[xr.Dataset], xr.Dataset] | None = None,
+    ) -> None:
+        """Initialize the local store and its codecs."""
+        self.root = Path(root).absolute()
+        self.encode = encode or _default_encode
+        self.decode = decode or (lambda value: value)
+        self.root.mkdir(parents=True, exist_ok=True)
+        if self.root.is_symlink():
+            _fail("Product store root cannot be a symlink")
+        for directory in ("versions", "heads", "staging"):
+            _safe(self.root, directory).mkdir(exist_ok=True)
+
+    def names(self) -> list[str]:
+        """Return committed product names in deterministic order."""
+        return sorted(
+            p.name
+            for p in (self.root / "heads").iterdir()
+            if p.is_file() and not p.is_symlink()
+        )
+
+    def _head(self, name: str) -> str | None:
+        path = _safe(self.root, f"heads/{_name(name)}")
+        if not path.exists():
+            return None
+        version = path.read_text(encoding="utf-8").strip()
+        if len(version) != 32 or any(c not in "0123456789abcdef" for c in version):
+            _fail("Invalid product version pointer")
+        return version
+
+    def _manifest(self, version: str) -> dict[str, Any]:
+        if len(version) != 32 or any(c not in "0123456789abcdef" for c in version):
+            _fail("Invalid version identity")
+        path = _safe(self.root, f"versions/{version}/manifest.json")
+        try:
+            value = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            _fail(f"Cannot read product manifest: {error}")
+        if (
+            not isinstance(value, dict)
+            or value.get("format") != 1
+            or not isinstance(value.get("variables"), dict)
+        ):
+            _fail("Invalid product manifest")
+        return value
+
+    def open(self, name: str, *, version: str | None = None) -> ProductSnapshot:
+        """Open a product as a lazy, pinned immutable snapshot."""
+        name = _name(name)
+        version = version or self._head(name)
+        if version is None:
+            _fail(f"No named product: {name}", KeyError)
+        manifest = self._manifest(version)
+        if manifest.get("name") != name:
+            _fail("Version does not belong to named product")
+        import dask.array as da
+
+        variables = {}
+        for key, spec in manifest["variables"].items():
+            _name(key)
+            path = _safe(self.root, spec["asset"])
+            array = zarr.open_array(str(path), mode="r")
+            if list(array.shape) != spec["shape"] or str(array.dtype) != spec["dtype"]:
+                _fail(f"Asset metadata mismatch: {key}")
+            variables[key] = xr.Variable(
+                tuple(spec["dims"]), da.from_zarr(array), attrs=spec["attrs"]
+            )
+        dataset = xr.Dataset(variables, attrs=manifest["attrs"]).set_coords(
+            manifest["coords"]
+        )
+        return ProductSnapshot(version, self.decode(dataset), name, self.root)
+
+    def create(
+        self,
+        name: str,
+        *,
+        like: xr.Dataset | None = None,
+        schema: xr.Dataset | None = None,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> ProductWriter:
+        """Start a whole-product transaction using a template dataset."""
+        if (like is None) == (schema is None):
+            _fail("Exactly one of like or schema is required")
+        template = self.encode(like if like is not None else schema)
+        return ProductWriter(self, _name(name), template, metadata=metadata)
+
+    def add(
+        self,
+        name: str,
+        data: xr.Dataset | ProductSnapshot,
+        *,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> ProductSnapshot:
+        """Stream data or fork a bound snapshot into a new named product."""
+        if isinstance(data, ProductSnapshot) and data.root == self.root:
+            writer = ProductWriter(
+                self, _name(name), None, metadata=metadata, source=data
+            )
+            with writer:
+                pass
+        else:
+            dataset = data.dataset if isinstance(data, ProductSnapshot) else data
+            writer = self.create(name, like=dataset, metadata=metadata)
+            with writer:
+                writer.write_dataset(dataset)
+        return self.open(name)
+
+    def add_variable(
+        self,
+        name: str,
+        base_version: str,
+        variable: str,
+        data: xr.DataArray | None = None,
+        *,
+        like: xr.DataArray | None = None,
+        schema: xr.DataArray | None = None,
+    ) -> ProductSnapshot | ProductWriter:
+        """Fork a pinned product and add one variable directly or by regions."""
+        base = self.open(name, version=base_version)
+        variable = _name(variable)
+        if variable in base.dataset.variables:
+            _fail(f"Variable already exists: {variable}")
+        template = data if data is not None else (like if like is not None else schema)
+        if (
+            template is None
+            or sum(item is not None for item in (data, like, schema)) != 1
+        ):
+            _fail("Exactly one of data, like or schema is required")
+        for dim, size in template.sizes.items():
+            if dim not in base.dataset.sizes or base.dataset.sizes[dim] != size:
+                _fail(f"Variable dimension does not match product: {dim}")
+            if (
+                dim in template.coords
+                and dim in base.dataset.coords
+                and not template.coords[dim].identical(base.dataset.coords[dim])
+            ):
+                _fail(f"Variable coordinate does not match product: {dim}")
+        # Coordinates are already represented in the immutable source manifest.
+        encoded = self.encode(xr.Dataset({variable: template}))
+        writer = ProductWriter(
+            self, name, encoded[[variable]], source=base, expected=base_version
+        )
+        if data is None:
+            return writer
+        with writer:
+            writer.write_dataset(xr.Dataset({variable: data}))
+        return self.open(name)
+
+
+class ArrayWriter:
+    """Write non-overlapping regions of one transaction-owned array."""
+
+    def __init__(self, parent: ProductWriter, name: str) -> None:
+        """Bind this view to a transaction-owned array."""
+        self.parent = parent
+        self.name = name
+
+    def regions(self) -> Iterator[tuple[slice, ...]]:
+        """Yield bounded half-open slices in the declared chunk grid."""
+        spec = self.parent.specs[self.name]
+        ranges = [
+            range(0, size, chunk)
+            for size, chunk in zip(spec["shape"], spec["chunks"], strict=True)
+        ]
+        for origin in itertools.product(*ranges):
+            yield tuple(
+                slice(start, min(start + chunk, size))
+                for start, chunk, size in zip(
+                    origin, spec["chunks"], spec["shape"], strict=True
+                )
+            )
+
+    def __setitem__(self, region: tuple[slice, ...], value: Any) -> None:
+        """Write a validated region once."""
+        with self.parent.lock:
+            self._write(region, value)
+
+    def _write(self, region: tuple[slice, ...], value: Any) -> None:
+        spec = self.parent.specs[self.name]
+        if not isinstance(region, tuple):
+            region = (region,)
+        if len(region) != len(spec["shape"]):
+            _fail("Region dimensionality differs from array")
+        bounds = []
+        for item, size in zip(region, spec["shape"], strict=True):
+            if (
+                not isinstance(item, slice)
+                or item.step not in (None, 1)
+                or not isinstance(item.start, int)
+                or not isinstance(item.stop, int)
+                or not 0 <= item.start < item.stop <= size
+            ):
+                _fail("Region must use nonempty in-bounds unit slices")
+            bounds.append((item.start, item.stop))
+        for old in self.parent.coverage[self.name]:
+            if all(a < d and c < b for (a, b), (c, d) in zip(bounds, old, strict=True)):
+                _fail(f"Overlapping region for {self.name}")
+        materialized = np.asarray(value)
+        shape = tuple(stop - start for start, stop in bounds)
+        if materialized.shape != shape or not np.can_cast(
+            materialized.dtype, np.dtype(spec["dtype"]), casting="safe"
+        ):
+            _fail(f"Region shape or dtype mismatch for {self.name}")
+        self.parent.arrays[self.name][region] = materialized
+        self.parent.coverage[self.name].append(bounds)
+
+
+class ProductWriter:
+    """Stage arrays and atomically publish only a complete product version."""
+
+    def __init__(
+        self,
+        store: NamedProductStore,
+        name: str,
+        template: xr.Dataset | None,
+        *,
+        metadata: Mapping[str, Any] | None = None,
+        source: ProductSnapshot | None = None,
+        expected: str | None = None,
+    ) -> None:
+        """Initialize a staged transaction."""
+        self.store, self.name, self.expected = store, name, expected
+        self.version = uuid.uuid4().hex
+        self.stage = _safe(store.root, f"staging/{self.version}")
+        self.source = source
+        self.template = template
+        self.metadata = _json(dict(metadata or {}))
+        self.lock = threading.Lock()
+        self.specs: dict[str, Any] = {}
+        self.arrays: dict[str, Any] = {}
+        self.coverage: dict[str, list[Any]] = {}
+        self.manifest = {"format": 1, "variables": {}, "coords": [], "attrs": {}}
+
+    def __enter__(self) -> Self:
+        """Create staging arrays for this transaction."""
+        self.stage.mkdir()
+        try:
+            if self.source is not None:
+                self.manifest = self.store._manifest(self.source.version)
+            if self.template is not None:
+                if self.source is None:
+                    self.manifest["attrs"] = _json(dict(self.template.attrs))
+                    self.manifest["coords"] = list(self.template.coords)
+                for name, variable in self.template.variables.items():
+                    if name in self.manifest["variables"]:
+                        continue
+                    _name(name)
+                    if variable.dtype.hasobject:
+                        _fail(f"Object dtype cannot be persisted: {name}")
+                    shape = list(variable.shape)
+                    if any(size == 0 for size in shape):
+                        _fail("Empty arrays are not supported in writes")
+                    chunks = [min(int(size), 256) for size in shape]
+                    if getattr(variable.data, "chunks", None):
+                        chunks = [
+                            max(1, min(int(parts[0]), int(size), 256))
+                            for parts, size in zip(
+                                variable.data.chunks, shape, strict=True
+                            )
+                        ]
+                    while (
+                        math.prod(chunks) * max(1, variable.dtype.itemsize)
+                        > 8 * 1024 * 1024
+                    ):
+                        largest = max(range(len(chunks)), key=chunks.__getitem__)
+                        chunks[largest] = max(1, (chunks[largest] + 1) // 2)
+                    asset = f"versions/{self.version}/{name}"
+                    spec = {
+                        "dims": list(variable.dims),
+                        "shape": shape,
+                        "dtype": str(variable.dtype),
+                        "attrs": _json(dict(variable.attrs)),
+                        "chunks": chunks,
+                        "asset": asset,
+                    }
+                    self.specs[name] = spec
+                    self.coverage[name] = []
+                    self.arrays[name] = zarr.open_array(
+                        str(self.stage / name),
+                        mode="w",
+                        shape=tuple(shape),
+                        chunks=tuple(chunks),
+                        dtype=variable.dtype,
+                    )
+                    self.manifest["variables"][name] = spec
+            self.manifest["name"] = self.name
+            if self.metadata:
+                self.manifest["metadata"] = self.metadata
+            if self.template is not None and self.source is None:
+                for name in self.template.coords:
+                    if name in self.specs:
+                        for region in self[name].regions():
+                            self[name][region] = self.template[name].data[region]
+        except BaseException:
+            shutil.rmtree(self.stage, ignore_errors=True)
+            raise
+        return self
+
+    def __getitem__(self, name: str) -> ArrayWriter:
+        """Return the writer for one array."""
+        if name not in self.specs:
+            _fail(f"Array is not transaction-owned: {name}", KeyError)
+        return ArrayWriter(self, name)
+
+    def regions(self) -> Iterator[tuple[slice, ...]]:
+        """Yield regions when the transaction owns exactly one array."""
+        if len(self.specs) != 1:
+            _fail("Use writer[name].regions() for a multi-array transaction")
+        return self[next(iter(self.specs))].regions()
+
+    def __setitem__(self, region: tuple[slice, ...], value: Any) -> None:
+        """Write a region for a single-array transaction."""
+        if len(self.specs) != 1:
+            _fail("Use writer[name][region] for a multi-array transaction")
+        self[next(iter(self.specs))][region] = value
+
+    def write_dataset(self, dataset: xr.Dataset) -> None:
+        """Stream independent arrays a region at a time."""
+        dataset = self.store.encode(dataset)
+        for name in self.specs:
+            if self.coverage[name]:
+                continue
+            array = dataset[name]
+            for region in self[name].regions():
+                self[name][region] = array.data[region]
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> bool:
+        """Validate coverage and publish, or discard staging on failure."""
+        try:
+            if exc_type is not None:
+                return False
+            for name, spec in self.specs.items():
+                written = sum(
+                    math.prod(stop - start for start, stop in region)
+                    for region in self.coverage[name]
+                )
+                if written != math.prod(spec["shape"]):
+                    _fail(f"Incomplete coverage for {name}")
+            (self.stage / "manifest.json").write_text(
+                json.dumps(self.manifest, allow_nan=False, sort_keys=True),
+                encoding="utf-8",
+            )
+            lock_path = _safe(self.store.root, ".lock")
+            with lock_path.open("a+b") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                try:
+                    current = self.store._head(self.name)
+                    if current != self.expected:
+                        _fail(
+                            f"Concurrent version conflict for {self.name}", RuntimeError
+                        )
+                    target = _safe(self.store.root, f"versions/{self.version}")
+                    self.stage.rename(target)
+                    temporary = _safe(self.store.root, f"heads/.{self.version}")
+                    published = False
+                    try:
+                        temporary.write_text(self.version + "\n", encoding="utf-8")
+                        temporary.replace(_safe(self.store.root, f"heads/{self.name}"))
+                        published = True
+                    finally:
+                        temporary.unlink(missing_ok=True)
+                        if not published:
+                            shutil.rmtree(target, ignore_errors=True)
+                finally:
+                    fcntl.flock(lock, fcntl.LOCK_UN)
+            return False
+        finally:
+            shutil.rmtree(self.stage, ignore_errors=True)

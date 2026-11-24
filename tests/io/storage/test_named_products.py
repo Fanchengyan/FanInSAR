@@ -1,0 +1,151 @@
+"""Transaction and snapshot qualification for named products."""
+
+# ruff: noqa: PT012, SIM117
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+from typing import TYPE_CHECKING
+
+import dask.array as da
+import numpy as np
+import pytest
+import xarray as xr
+
+from faninsar.io.storage.named_products import NamedProductStore
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+
+def test_direct_fork_and_variable_snapshot(tmp_path: Path) -> None:
+    """Verify direct fork and variable snapshot."""
+    store = NamedProductStore(tmp_path)
+    data = xr.Dataset(
+        {
+            "phase": (
+                ("y", "x"),
+                da.from_array(
+                    np.arange(12, dtype="float32").reshape(3, 4), chunks=(2, 2)
+                ),
+            )
+        }
+    )
+    first = store.add("source", data)
+    fork = store.add("copy", first)
+    old = store._manifest(first.version)["variables"]["phase"]["asset"]
+    assert store._manifest(fork.version)["variables"]["phase"]["asset"] == old
+    updated = store.add_variable("copy", fork.version, "other", data.phase + 1)
+    assert set(store.names()) == {"source", "copy"}
+    assert "other" not in fork.dataset
+    np.testing.assert_array_equal(
+        updated.dataset.other.compute(), np.arange(12).reshape(3, 4) + 1
+    )
+    np.testing.assert_array_equal(first.dataset.phase.compute(), data.phase.compute())
+
+
+def test_region_coverage_and_conflicts(tmp_path: Path) -> None:
+    """Verify region coverage and conflicts."""
+    store = NamedProductStore(tmp_path)
+    data = xr.Dataset({"value": (("y", "x"), np.zeros((4, 4), dtype="float32"))})
+    with pytest.raises(ValueError, match="Incomplete"):
+        with store.create("bad", like=data) as dst:
+            dst["value"][(slice(0, 2), slice(0, 4))] = np.zeros((2, 4), dtype="float32")
+    assert store.names() == []
+    with pytest.raises(ValueError, match="Overlapping"):
+        with store.create("bad", like=data) as dst:
+            dst["value"][(slice(0, 3), slice(0, 4))] = np.zeros((3, 4), dtype="float32")
+            dst["value"][(slice(2, 4), slice(0, 4))] = np.zeros((2, 4), dtype="float32")
+    with store.create("good", like=data) as dst:
+        for region in dst["value"].regions():
+            dst["value"][region] = data.value.data[region]
+    assert store.open("good").dataset.value.sum().compute() == 0
+    assert list((tmp_path / "staging").iterdir()) == []
+
+
+def test_failed_update_and_stale_base(tmp_path: Path) -> None:
+    """Verify failed update and stale base."""
+    store = NamedProductStore(tmp_path)
+    data = xr.Dataset({"value": (("x",), np.ones(4, dtype="float32"))})
+    base = store.add("item", data)
+    changed = store.add_variable("item", base.version, "next", data.value)
+    with pytest.raises(RuntimeError, match="conflict"):
+        store.add_variable("item", base.version, "stale", data.value)
+    assert store.open("item").version == changed.version
+    assert "stale" not in store.open("item").dataset
+
+
+def test_coordinates_and_manual_template(tmp_path: Path) -> None:
+    """Verify coordinates and manual template."""
+    store = NamedProductStore(tmp_path)
+    data = xr.Dataset(
+        {"v": (("x",), np.arange(5, dtype="float32"))}, coords={"x": np.arange(5)}
+    )
+    with store.create("item", like=data) as writer:
+        for region in writer["v"].regions():
+            writer["v"][region] = data.v.data[region]
+    loaded = store.open("item")
+    np.testing.assert_array_equal(loaded.dataset.x, data.x)
+    writer = store.add_variable("item", loaded.version, "other", like=data.v)
+    with writer as dst:
+        for region in dst.regions():
+            dst[region] = data.v.data[region]
+    np.testing.assert_array_equal(store.open("item").dataset.other, data.v)
+
+
+def test_atomic_failure_and_two_writers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify publication failure and conflicting writers."""
+    store = NamedProductStore(tmp_path)
+    data = xr.Dataset({"v": (("x",), np.arange(4, dtype="float32"))})
+    base = store.add("item", data)
+    writer1 = store.add_variable("item", base.version, "a", like=data.v)
+    writer2 = store.add_variable("item", base.version, "b", like=data.v)
+    writer1.__enter__()
+    writer2.__enter__()
+    for writer in (writer1, writer2):
+        for region in writer.regions():
+            writer[region] = data.v.data[region]
+    writer1.__exit__(None, None, None)
+    with pytest.raises(RuntimeError, match="conflict"):
+        writer2.__exit__(None, None, None)
+    assert store.open("item").version == writer1.version
+    before = set((tmp_path / "versions").iterdir())
+
+    def fail_replace(_self: Path, _target: Path) -> None:
+        message = "injected publication failure"
+        raise OSError(message)
+
+    monkeypatch.setattr(type(tmp_path), "replace", fail_replace)
+    with pytest.raises(OSError, match="injected"):
+        store.add("another", data)
+    assert set((tmp_path / "versions").iterdir()) == before
+    assert store.open("item").version == writer1.version
+    assert not (tmp_path / "heads" / "another").exists()
+
+
+def test_concurrent_writers_publish_only_one(tmp_path: Path) -> None:
+    """Fence simultaneous transactions at the pointer swap."""
+    store = NamedProductStore(tmp_path)
+    data = xr.Dataset({"v": (("x",), np.arange(4, dtype="float32"))})
+    base = store.add("item", data)
+    barrier = Barrier(2)
+
+    def write(name: str) -> bool:
+        writer = store.add_variable("item", base.version, name, like=data.v)
+        try:
+            with writer as dst:
+                for region in dst.regions():
+                    dst[region] = data.v.data[region]
+                barrier.wait()
+        except RuntimeError:
+            return False
+        return True
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(write, ("a", "b")))
+    assert sorted(results) == [False, True]
+    assert len(store.open("item").dataset.data_vars) == 2
+    assert list((tmp_path / "staging").iterdir()) == []
