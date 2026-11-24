@@ -1,40 +1,53 @@
 COG export
 ==========
 
+.. note::
+
+   Collection ``to_cog`` is the bound-view export contract; see
+   :doc:`labeled_collections`. A native ``DataArray`` has no ``to_cog``.
+
 ``to_cog`` writes Cloud Optimized GeoTIFFs from committed scene and
 interferogram rasters. It is format conversion only: it never geocodes,
-reprojects, or resamples. Select a scene as in :doc:`scene_bursts`.
+reprojects, or resamples.
 
 Call ``to_cog``
 ---------------
 
-``ProductLayer.to_cog(path=None, *, mask=None, overwrite=False)`` returns a
-``CogExportReport``. Scene, store, and scene-collection calls take the same
-arguments plus ``layers="slc"``. Interferogram views and collections default
-to ``layers="complex"``.
+Select variables with double brackets, then export that bound collection
+view::
 
-``layers`` is a string, list, or tuple. Each source and each layer writes one
-file::
-
-   scene = stack.scenes["20240101"]
-   report = scene.to_cog("outputs", layers=["amplitude", "phase"])
+   view = stack.scenes.sel(dates=["20240101", "20240113"])[["amplitude", "phase"]]
+   report = view.to_cog("outputs", mask=None, overwrite=False)
    # outputs/20240101/amplitude_20240101_radar.cog.tif
    # outputs/20240101/phase_20240101_radar.cog.tif
+   # outputs/20240113/amplitude_20240113_radar.cog.tif
+   # outputs/20240113/phase_20240113_radar.cog.tif
 
-   ifg = stack.interferograms["20240101_20240113"]
-   ifg.to_cog("outputs")  # layers="complex"
+   ifgs = stack.interferograms.sel(pairs="20240101_20240113")[["complex"]]
+   ifgs.to_cog("outputs")
    # outputs/20240101_20240113/complex_20240101-20240113_radar.cog.tif
+
+``to_cog(path=None, *, mask=None, overwrite=False)`` returns a
+``CogExportReport``. There is no ``layers=`` argument. Omitted variable
+selection exports every selected data variable. ``collection["amplitude"]``
+is a native ``DataArray`` and has no ``to_cog``; keep
+``collection[["amplitude"]]``.
+
+A view with more than one burst must select a single burst or call
+``merge_bursts()``. Export never stitches bursts implicitly.
 
 Destinations
 ------------
 
-``path=None`` writes beside the source Zarr. An explicit directory is always
-an export root. Both a single layer and a container write under
-``<root>/<date-or-pair>/<filename>``. Pair directories use the canonical id
-``20240101_20240113``.
+``path=None`` writes beside the source Zarr, at the product root. An
+explicit directory is always an export root. Each date or pair writes
+under ``<root>/<date-or-pair>/<filename>``. Pair directories use the
+canonical id ``20240101_20240113``. Dates and pairs are always separate
+files.
 
 An exact ``.tif`` / ``.tiff`` path is allowed only for one product and one
-layer. A collection or a multi-layer request must be a directory.
+variable. A multi-date, multi-pair, or multi-variable request must be a
+directory.
 
 Overwrite
 ---------
@@ -63,8 +76,9 @@ Mask
 ``ndarray`` is **additional** exclusion: ``source_valid & mask``. Scalar
 booleans, numeric arrays, and incompatible shapes are rejected.
 
-Raw samples are unchanged. A supported ``0`` can stay valid. Export does not
-write ``valid.tif`` or ``.msk``. A batch custom mask must share grid, origin,
+Raw samples are unchanged. A supported ``0`` can stay valid. A finite
+invalid sample stays invalid in the mask. Export does not write
+``valid.tif`` or ``.msk``. A batch custom mask must share grid, origin,
 and shape; otherwise export the targets separately.
 
 Names
@@ -84,7 +98,7 @@ New canonical scene, interferogram, unwrap, ionosphere, and geometry Zarr
 rasters use the same stem with a ``.zarr`` suffix. Logical asset keys stay
 stable. Readers follow recorded hrefs, so legacy short names still open.
 Existing products are not mass-renamed. This is not a claim that every GIS
-reads Zarr.
+reads Zarr. This page adds no Zarr export verb.
 
 ``faninsar.io.write_cog`` and ``faninsar.io.validate_cog`` remain separate
 low-level primitives.
@@ -93,11 +107,11 @@ Migration
 ---------
 
 - ``export_cog`` is removed; call ``to_cog``.
-- ``name=`` / ``assets=`` become ``layers=``.
+- ``layers=`` is removed; select variables with ``view[[...]]``.
 - A former ``Path`` return is ``report.paths[0]``.
 - Boolean ``mask`` switches become ``mask=None`` (automatic) or a boolean
   array (additional exclusion).
-- Scalar date lookup is the scene view; the store is ``scene.store``.
+- Scalar date lookup is ``sel(dates=...)``; brackets no longer select a date.
 - The default destination is beside the source Zarr, not a ``cog/``
   subdirectory.
 - New Zarr rasters are self-describing; old products keep their recorded

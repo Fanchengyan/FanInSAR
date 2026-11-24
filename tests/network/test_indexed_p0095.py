@@ -396,7 +396,7 @@ def test_provenance_is_detached_selection_aligned_metadata(
 def test_display_is_native_xarray(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """HTML and text identify the native Datasets without reading samples."""
+    """HTML and text identify the native Datasets without creating supports."""
     from html import escape
 
     from faninsar.network.layers import ProductLayer

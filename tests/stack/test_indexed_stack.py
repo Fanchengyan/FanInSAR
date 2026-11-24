@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import shutil
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -11,6 +12,7 @@ import pytest
 import xarray as xr
 
 from faninsar import Pairs
+from faninsar.core import Looks
 from faninsar.io.storage.ifg_store import write_ifg_artifact
 from faninsar.io.storage.scene_store import write_scene
 from faninsar.stack import StackConfig
@@ -300,3 +302,54 @@ def test_pair_endpoints_keep_reference_outside_pair(tmp_path: Path) -> None:
     assert view.coords["primary"].values[0] == np.datetime64("2024-01-13", "ns")
     assert view.coords["secondary"].values[0] == np.datetime64("2024-01-25", "ns")
     assert view.coords["reference"].values == np.datetime64("2024-01-01", "ns")
+
+
+def test_stack_interferograms_switch_committed_looks(tmp_path: Path) -> None:
+    """Select independent committed grids from an empty default view."""
+    stack = _stack_with_ifg(tmp_path)
+    default_product = stack.config.work_dir / "ifg" / "ml_1x1" / "20240101_20240113"
+    shutil.rmtree(default_product)
+    reference = stack.reference_scene
+    secondary = stack._scene_provider()._raw_stores()["20240113"]
+    for looks, shape, value in [((2, 3), (4, 8), 2), ((4, 2), (6, 4), 4)]:
+        write_ifg_artifact(
+            stack.config.work_dir
+            / "ifg"
+            / f"ml_{looks[0]}x{looks[1]}"
+            / "20240101_20240113",
+            pair=("20240101", "20240113"),
+            looks=looks,
+            grid_identity=reference.grid_identity,
+            filter_name="none",
+            filter_parameters={},
+            source_manifest_digests={
+                "primary": reference.write_id,
+                "secondary": secondary.write_id,
+            },
+            complex_ifg=np.full(shape, value, dtype=np.complex64),
+            valid_mask=np.ones(shape, dtype=bool),
+        )
+    (stack.config.work_dir / "ifg" / "ml_9x9").mkdir()
+    view = stack.interferograms
+    assert view.looks == Looks(1, 1)
+    assert view.available_looks == [Looks(2, 3), Looks(4, 2)]
+    first = view.sel(looks=(2, 3))
+    assert first.looks == Looks(2, 3)
+    assert first.sizes == {"pairs": 1, "y": 4, "x": 8}
+    np.testing.assert_array_equal(first.complex.values, 2)
+    second = first.sel({"looks": (4, 2), "pairs": "20240101_20240113"})
+    assert second.looks == Looks(4, 2)
+    assert second.sizes == {"y": 6, "x": 4}
+    np.testing.assert_array_equal(second.complex.values, 4)
+    cropped = view.sel(
+        looks=(2, 3), pairs="20240101_20240113", y=slice(1, 2), x=slice(2, 3)
+    )
+    assert cropped.sizes == {"y": 2, "x": 2}
+    np.testing.assert_array_equal(cropped.complex.values, 2)
+    with pytest.raises(ValueError, match="looks"):
+        view.sel(looks=(9, 9))
+    with pytest.raises(ValueError, match="unsliced"):
+        first.isel(y=slice(1, 2)).sel(looks=(4, 2))
+    first["complex"] = first["complex"] * 2
+    with pytest.raises(ValueError, match="unsliced"):
+        first.sel(looks=(4, 2))

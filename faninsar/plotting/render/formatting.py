@@ -56,7 +56,7 @@ def _rows(
         shown = list(variables)
     for variable in shown:
         if variable is None:
-            lines.append(f"    {'...':<{width}}  ...")
+            lines.append(f"    {'...':<{width}}   ...")
             continue
         marker = "*" if variable.is_index else " "
         dims = f"({', '.join(variable.dims)}) " if variable.dims else ""
@@ -66,10 +66,30 @@ def _rows(
         )
         preview = variable.preview
         available = max(0, settings.width - len(prefix))
-        if len(preview) > available:
+        if len(preview) > available and not preview.startswith("dask.array<"):
             preview = preview[: max(0, available - 3)] + "..."
         lines.append(prefix + preview)
     return lines
+
+
+def _elements(elements: list[str], col_width: int, settings: DisplaySettings) -> str:
+    """Wrap and limit comma-separated metadata using display column bounds."""
+    rows = [""]
+    length = 0
+    for index, element in enumerate(elements):
+        item = element + (", " if index < len(elements) - 1 else "")
+        length += len(item)
+        if col_width + length > settings.width:
+            rows[-1] = rows[-1].rstrip()
+            rows.append(" " * col_width + item)
+            length = len(item)
+        else:
+            rows[-1] += item
+    if len(rows) > settings.max_rows:
+        first = (settings.max_rows + 1) // 2
+        last = settings.max_rows // 2
+        rows = rows[:first] + [" " * col_width + "..."] + (rows[-last:] if last else [])
+    return "\n".join(rows)
 
 
 def _node_lines(
@@ -78,10 +98,13 @@ def _node_lines(
     *,
     include_inherited: bool = True,
     show_empty: bool = False,
+    show_dimensions: bool = True,
 ) -> list[str]:
     width = max([7, *(len(v.name) for v in (*node.coordinates, *node.data_vars))])
-    sizes = ", ".join(f"{name}: {size}" for name, size in node.sizes)
-    lines = [f"{'Dimensions:':<{width + 6}}({sizes})"]
+    sizes = _elements(
+        [f"{name}: {size}" for name, size in node.sizes], width + 7, settings
+    )
+    lines = [f"{'Dimensions:':<{width + 6}}({sizes})"] if show_dimensions else []
     coords = tuple(v for v in node.coordinates if not v.inherited)
     inherited = tuple(v for v in node.coordinates if v.inherited)
     lines.extend(
@@ -106,7 +129,8 @@ def _node_lines(
     coord_names = {v.name for v in node.coordinates}
     without = [name for name, _ in node.sizes if name not in coord_names]
     if without:
-        lines.append("Dimensions without coordinates: " + ", ".join(without))
+        heading = "Dimensions without coordinates: "
+        lines.append(heading + _elements(without, len(heading), settings))
     lines.extend(
         _rows(
             "Data variables",
@@ -134,11 +158,29 @@ def _node_lines(
         if not settings.expand_attrs:
             lines.append(f"Attributes: ({len(node.attrs)})")
             return lines
-        lines.append("Attributes:")
-        width = max([7, *(len(key) for key, _ in node.attrs)])
-        lines.extend(
-            f"    {key + ':':<{width + 1}}  {value}" for key, value in node.attrs
+        total = len(node.attrs)
+        truncated = total > settings.max_rows
+        lines.append(
+            f"Attributes: ({settings.max_rows}/{total})" if truncated else "Attributes:"
         )
+        width = max([7, *(len(key) for key, _ in node.attrs)])
+        if truncated:
+            first = (settings.max_rows + 1) // 2
+            last = settings.max_rows // 2
+            shown = list(node.attrs[:first])
+            if last:
+                shown += [None, *node.attrs[-last:]]
+        else:
+            shown = list(node.attrs)
+        for attr in shown:
+            if attr is None:
+                lines.append(f"    {'...':<{width}}   ...")
+                continue
+            key, value = attr
+            line = f"    {key + ':':<{width + 1}}  {value}"
+            if len(line) > settings.width:
+                line = line[: max(0, settings.width - 3)] + "..."
+            lines.append(line)
     return lines
 
 
@@ -156,7 +198,7 @@ def _tree_lines(
     content_prefix = (
         "│   "
         if root and node.children
-        else ("    " if root else child_prefix + "    ")
+        else ("    " if root else child_prefix + ("│   " if node.children else "    "))
     )
     if (
         node.sizes
@@ -165,8 +207,18 @@ def _tree_lines(
         or node.attrs
     ):
         lines.extend(
-            content_prefix + line
-            for line in _node_lines(node, settings, include_inherited=root)
+            content_prefix + part
+            for line in _node_lines(
+                node,
+                settings,
+                include_inherited=root,
+                show_dimensions=bool(
+                    node.sizes
+                    or node.data_vars
+                    or any(not v.inherited for v in node.coordinates)
+                ),
+            )
+            for part in line.split("\n")
         )
     for index, child in enumerate(node.children):
         lines.extend(
@@ -228,7 +280,8 @@ def render_text(model: DisplayModel, settings: DisplaySettings | None = None) ->
         coord_names = {v.name for v in model.node.coordinates}
         without = [dim for dim in variable.dims if dim not in coord_names]
         if without:
-            lines.append("Dimensions without coordinates: " + ", ".join(without))
+            heading = "Dimensions without coordinates: "
+            lines.append(heading + _elements(without, len(heading), settings))
         if model.node.attrs:
             lines.extend(
                 _node_lines(

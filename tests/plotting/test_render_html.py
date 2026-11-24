@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import re
 from html.parser import HTMLParser
 from typing import TYPE_CHECKING
@@ -447,7 +449,9 @@ def test_original_indexed_and_pairs_layouts() -> None:
     assert all(control == label for control, label in actual.pairs)
 
     pairs = Pairs([["2024-01-01", "2024-01-13"]])
-    assert repr(pairs) == (fixtures / "original_pairs_text.txt").read_text()
+    assert repr(pairs) == json.loads(
+        (fixtures / "original_pairs_text.json").read_text()
+    )
     old_html = (
         (fixtures / "original_pairs_html.txt")
         .read_text()

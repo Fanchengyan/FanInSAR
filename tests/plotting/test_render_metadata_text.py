@@ -225,5 +225,70 @@ def test_dask_does_not_invent_meta_type() -> None:
     with Callback(pretask=forbid_task):
         model = project_display(view, title="x")
     assert model.variable is not None
-    assert "meta=np.ndarray" not in model.variable.preview
+    expected_type = (
+        "np.MaskedArray"
+        if type(actual_data._meta) is np.ma.MaskedArray
+        else "np.ndarray"
+    )
+    assert f"meta={expected_type}" in model.variable.preview
     assert model.variable.details == repr(actual_data)
+
+
+def test_tree_named_root_and_subtree_full_frozen_text() -> None:
+    """Match original xarray 2025.12 tree layout, including attr-only leaves."""
+    tree = xr.DataTree.from_dict(
+        {
+            "/": xr.Dataset(coords={"x": [1, 2]}),
+            "/child": xr.Dataset({"y": ("x", [3, 4])}, attrs={"a": (1, 2)}),
+            "/child/leaf": xr.Dataset(attrs={"description": "error"}),
+        }
+    )
+    tree.name = "root"
+    expected_root = """<faninsar.Tree 'root'>
+Group: /
+│   Dimensions:  (x: 2)
+│   Coordinates:
+│     * x        (x) int64 16B 1 2
+└── Group: /child
+    │   Dimensions:  (x: 2)
+    │   Data variables:
+    │       y        (x) int64 16B 3 4
+    │   Attributes:
+    │       a:        (1, 2)
+    └── Group: /child/leaf
+            Attributes:
+                description:  error"""
+    expected_child = """<faninsar.Tree 'child'>
+Group: /child
+│   Dimensions:  (x: 2)
+│   Inherited coordinates:
+│     * x        (x) int64 16B 1 2
+│   Data variables:
+│       y        (x) int64 16B 3 4
+│   Attributes:
+│       a:        (1, 2)
+└── Group: /child/leaf
+        Attributes:
+            description:  error"""
+    assert render_text(project_display(tree, title="faninsar.Tree")) == expected_root
+    assert (
+        render_text(project_display(tree["child"], title="faninsar.Tree"))
+        == expected_child
+    )
+
+
+def test_attribute_metadata_is_complete_with_text_row_limits() -> None:
+    """Keep all attributes for HTML while text shows the requested rows."""
+    attrs = {f"attribute_{i}": f"value_{i}" for i in range(20)}
+    tree = xr.DataTree(dataset=xr.Dataset(attrs=attrs))
+    settings = DisplaySettings(width=35, max_rows=4)
+    model = project_display(tree, title="faninsar.Tree", settings=settings)
+    assert len(model.node.attrs) == 20
+    from faninsar.plotting.render.formatting_html import render_html
+
+    html = render_html(model, settings)
+    assert all(key in html for key in attrs)
+    text = render_text(model, settings)
+    assert "Attributes: (4/20)" in text
+    assert "attribute_0" in text and "attribute_19" in text
+    assert "attribute_10" not in text

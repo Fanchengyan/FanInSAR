@@ -1098,7 +1098,7 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
         **runtime: Any,
     ) -> None:
         """Initialize configured state, optionally with locally restored inputs."""
-        xr.DataTree.__init__(self, name=type(self).__name__)
+        xr.DataTree.__init__(self)
         self._product_node_stamps: dict[str, tuple[Any, ...]] = {}
         self._refreshing_product_nodes = False
         for item in fields(self):
@@ -2104,7 +2104,9 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
         from faninsar.network.readers._indexed import InterferogramDataset
 
         node = self._refresh_product_nodes("interferograms")["interferograms"]
-        return InterferogramDataset.from_dataset(node.to_dataset())
+        view = InterferogramDataset.from_dataset(node.to_dataset())
+        view._bind_looks_provider(self._interferogram_provider())
+        return view
 
     def _interferogram_provider(self) -> StackInterferogramCollection:
         """Return the complete private interferogram collection provider."""

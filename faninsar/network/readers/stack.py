@@ -170,21 +170,34 @@ class StackInterferogramCollection(InterferogramCollection):
     def available_looks(self) -> list[Looks]:
         """Return the committed multilook views under ``work_dir/ifg``.
 
-        The list enumerates ``ml_{range}x{azimuth}`` directories on disk, so
-        every entry names a committed product view regardless of completeness.
+        The list includes views with committed product markers in merged or burst
+        trees, regardless of completeness. Selection validates the current
+        Stack and polygon scope separately.
         """
         ifg_root = self._stack.config.work_dir / "ifg"
-        if not ifg_root.is_dir():
-            return []
         views: list[Looks] = []
-        for path in ifg_root.iterdir():
-            if not path.is_dir() or not path.name.startswith("ml_"):
+        for root, patterns in (
+            (ifg_root, ("*/item.json", "*/p*/item.json")),
+            (ifg_root / "bursts", ("*/*/item.json", "*/*/p*/item.json")),
+        ):
+            if not root.is_dir():
                 continue
-            try:
-                range_str, azimuth_str = path.name[3:].split("x", 1)
-                views.append(Looks(int(range_str), int(azimuth_str)))
-            except ValueError:
-                continue
+            for path in root.iterdir():
+                if not path.is_dir() or not path.name.startswith("ml_"):
+                    continue
+                try:
+                    range_str, azimuth_str = path.name[3:].split("x", 1)
+                    looks = Looks(int(range_str), int(azimuth_str))
+                except (ValueError, TypeError):
+                    continue
+                if path.name != f"ml_{looks.range}x{looks.azimuth}":
+                    continue
+                if any(
+                    marker.is_file()
+                    for pattern in patterns
+                    for marker in path.glob(pattern)
+                ):
+                    views.append(looks)
         return sorted(set(views), key=lambda looks: (looks.range, looks.azimuth))
 
     def sel(

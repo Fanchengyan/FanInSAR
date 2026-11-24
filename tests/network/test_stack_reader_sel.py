@@ -11,14 +11,12 @@ and never relaxes the strict planned-network check on product discovery
 
 from __future__ import annotations
 
-from tests.support.local_stack import LocalStack
-
 from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
 
-from faninsar.core import Pairs
+from faninsar.core import Looks, Pairs
 from faninsar.io.storage.scene_store import write_scene
 from faninsar.network.layers import InterferogramLayers
 from faninsar.network.readers.stack import StackInterferogramCollection
@@ -34,6 +32,7 @@ from tests.stack.test_geocode import (
     _toy_grid_and_orbit,
     _write_ifg,
 )
+from tests.support.local_stack import LocalStack
 
 from .test_stack_reader_isolation import (
     OTHER,
@@ -123,7 +122,7 @@ def test_available_looks_lists_committed_views(tmp_path: Path) -> None:
     stack, _p1, _p10 = _stack_two_multilooks(tmp_path)
     collection = StackInterferogramCollection(stack)
 
-    assert collection.available_looks == [(1, 1), (10, 4)]
+    assert collection.available_looks == [Looks(1, 1), Looks(10, 4)]
 
 
 def test_available_looks_empty_when_no_products(tmp_path: Path) -> None:
@@ -139,13 +138,13 @@ def test_sel_looks_switches_the_read_view(tmp_path: Path) -> None:
     stack, _p1, phase_10x4 = _stack_two_multilooks(tmp_path)
     collection = StackInterferogramCollection(stack)
 
-    assert collection.looks == (1, 1)
+    assert collection.looks == Looks(1, 1)
     view = collection.sel(looks=(10, 4))
     assert isinstance(view, StackInterferogramCollection)
-    assert view.looks == (10, 4)
+    assert view.looks == Looks(10, 4)
     assert view.root.name == "ml_10x4"
     # Original view is untouched.
-    assert collection.looks == (1, 1)
+    assert collection.looks == Looks(1, 1)
     assert collection.root.name == "ml_1x1"
 
     np.testing.assert_allclose(
@@ -216,7 +215,7 @@ def test_sel_pairs_then_looks_composes(tmp_path: Path) -> None:
     subset = Pairs.from_names([TARGET, THIRD])
     view = collection.sel(pairs=subset).sel(looks=(10, 4))
 
-    assert view.looks == (10, 4)
+    assert view.looks == Looks(10, 4)
     assert view.pairs == subset
     np.testing.assert_allclose(
         view.open(TARGET, "complex").values,
@@ -270,20 +269,12 @@ def test_sel_polygon_reads_the_polygon_subtree(
     from faninsar.io.storage.ifg_store import write_ifg_artifact
 
     stack = _planned_stack(tmp_path)
-    monkeypatch.setattr(
-        type(stack), "roi_polygon_count", property(lambda _self: 2)
-    )
+    monkeypatch.setattr(type(stack), "roi_polygon_count", property(lambda _self: 2))
     phase_p0 = np.full((3, 4), 0.2, dtype=np.float32)
     phase_p1 = np.full((3, 4), 0.9, dtype=np.float32)
     for index, phase in ((0, phase_p0), (1, phase_p1)):
         for pair_id in PLANNED:
-            root = (
-                stack.config.work_dir
-                / "ifg"
-                / "ml_1x1"
-                / pair_id
-                / f"p{index}"
-            )
+            root = stack.config.work_dir / "ifg" / "ml_1x1" / pair_id / f"p{index}"
             write_ifg_artifact(
                 root,
                 pair=tuple(pair_id.split("_")),  # type: ignore[arg-type]
@@ -343,7 +334,7 @@ def test_default_view_unchanged(tmp_path: Path) -> None:
     stack, _p1, _p10 = _stack_two_multilooks(tmp_path)
     collection = StackInterferogramCollection(stack)
 
-    assert collection.looks == (1, 1)
+    assert collection.looks == Looks(1, 1)
     assert collection.root.name == "ml_1x1"
     assert collection.pairs.to_names().tolist() == list(PLANNED)
     np.testing.assert_allclose(
@@ -359,10 +350,10 @@ def test_sel_returns_independent_views(tmp_path: Path) -> None:
 
     v1 = collection.sel(looks=(10, 4))
     v2 = collection.sel(pairs=Pairs.from_names([TARGET]))
-    assert v1.looks == (10, 4)
-    assert v2.looks == (1, 1)
+    assert v1.looks == Looks(10, 4)
+    assert v2.looks == Looks(1, 1)
     assert v2.pairs.to_names().tolist() == [TARGET]
-    assert collection.looks == (1, 1)
+    assert collection.looks == Looks(1, 1)
     assert collection.pairs.to_names().tolist() == list(PLANNED)
 
 
@@ -391,3 +382,25 @@ def test_interferogram_layers_repr(coregistered_stack: Stack) -> None:
     text = repr(layers)
     assert "InterferogramLayers(pair='20240101_20240113'" in text
     assert "wrapped_phase" in text
+
+
+def test_available_looks_requires_markers_and_includes_bursts(tmp_path: Path) -> None:
+    """Only committed merged or burst product trees are advertised."""
+    stack = _planned_stack(tmp_path)
+    ifg = stack.config.work_dir / "ifg"
+    (ifg / "ml_8x9").mkdir(parents=True)
+    noncanonical = ifg / "ml_01x5" / "pair" / "item.json"
+    noncanonical.parent.mkdir(parents=True)
+    noncanonical.write_text("{}")
+    nested = ifg / "ml_7x7" / "pair" / "unwrap" / "item.json"
+    nested.parent.mkdir(parents=True)
+    nested.write_text("{}")
+    merged = ifg / "ml_2x3" / "pair" / "p0"
+    burst = ifg / "bursts" / "ml_4x2" / "pair" / "burst" / "p0"
+    for path in (merged, burst):
+        path.mkdir(parents=True)
+        (path / "item.json").write_text("{}")
+    assert StackInterferogramCollection(stack).available_looks == [
+        Looks(2, 3),
+        Looks(4, 2),
+    ]

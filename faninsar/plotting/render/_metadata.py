@@ -9,6 +9,7 @@ from typing import Literal
 import numpy as np
 import pandas as pd
 import xarray as xr
+from packaging.version import Version
 
 
 @dataclass(frozen=True)
@@ -142,10 +143,7 @@ def _attributes(
 ) -> tuple[tuple[str, str], ...]:
     """Bound attribute values without sampling array-like objects."""
     result = []
-    for index, (key, value) in enumerate(attrs.items()):
-        if index >= settings.max_attrs:
-            result.append(("...", ""))
-            break
+    for key, value in attrs.items():
         if type(value) in (list, tuple):
             values = [
                 _scalar(item, settings.max_string)
@@ -153,7 +151,10 @@ def _attributes(
             ]
             if len(value) > settings.max_preview:
                 values.append("...")
-            text = "[" + ", ".join(values) + "]"
+            if type(value) is tuple:
+                text = "(" + ", ".join(values) + ("," if len(value) == 1 else "") + ")"
+            else:
+                text = "[" + ", ".join(values) + "]"
         else:
             text = (
                 value[: settings.max_string]
@@ -192,7 +193,14 @@ def _preview(variable: xr.Variable, settings: DisplaySettings) -> tuple[str, str
 
             if type(storage) is da.Array:
                 chunks = tuple(max(axis, default=0) for axis in storage.chunks)
-                return f"dask.array<chunksize={chunks}>", repr(storage)
+                meta_type = type(storage._meta)
+                if meta_type is np.ndarray:
+                    meta = "np.ndarray"
+                elif meta_type is np.ma.MaskedArray:
+                    meta = "np.MaskedArray"
+                else:
+                    meta = f"{meta_type.__module__}.{meta_type.__name__}"
+                return f"dask.array<chunksize={chunks}, meta={meta}>", repr(storage)
         return placeholder, placeholder
     count = min(storage.size, settings.max_preview)
     values = [_scalar(storage.flat[i], settings.max_string) for i in range(count)]
@@ -368,6 +376,16 @@ def _node(
         for key, value in variables.items()
         if key in coords
     )
+    if Version(xr.__version__) >= Version("2026.9.0"):
+        dim_order = {str(dim): i for i, dim in enumerate(dataset.sizes)}
+        coord_items = tuple(
+            sorted(
+                coord_items,
+                key=lambda var: dim_order.get(var.dims[0], len(dim_order))
+                if var.dims
+                else len(dim_order),
+            )
+        )
     data_items = tuple(
         _variable(key, value, settings)
         for key, value in variables.items()

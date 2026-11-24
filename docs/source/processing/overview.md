@@ -30,19 +30,29 @@ result = stack.network.invert()
 ```
 
 Burst products stay unmerged on disk. A committed `merge_layout` lets collection
-views select native samples at read time, independently per date or pair:
+views select native samples at read time, independently per date or pair.
+`stack.scenes` / `stack.interferograms` follow the indexed-collection contract
+in the labeled collections user guide.
 
 ```python
 merged = stack.scenes.merge_bursts()
-slc = merged["20240113"].layers.slc
-slc.read(window=(2, 6, 4, 12))  # source-grid window, sliced before load
-slc.plot()            # crop=True: tight valid bbox, holes kept
-slc.plot(crop=False)  # original scientific extent
+slc = merged.sel(dates="20240113")["slc"]  # native DataArray
+window = slc.isel(y=slice(2, 6), x=slice(4, 12))  # crop; no resampling
 
 ifgs = stack.interferograms.merge_bursts()
-ifgs["20240101_20240113"].complex.read()
-unmerged = stack.interferograms.sel(representation="burst", burst=0)
+complex_ifg = ifgs.sel(pairs="20240101_20240113")["complex"]
+one_burst = stack.interferograms.sel(bursts=("IW2", "IW2-6731877"))
 ```
+
+A `bursts` axis exists only when the view is a genuine per-burst
+representation. When merged interferogram products exist, the default
+`stack.interferograms` view is merged and has no `bursts` axis. The final
+line applies only when the collection itself exposes genuine per-burst
+products; omit it for the merged default.
+
+A native DataArray has no `to_cog`, ProductLayer `.read()`, `.plot(crop=...)`, or
+`.geocode()`. Multi-burst export still requires one selected burst or
+`merge_bursts()`.
 
 All mission constructors (`S1Stack.from_safes`, `S1Stack.from_search`, and
 `NISARStack.from_rslc`) configure requests only. Call `prepare_data()` explicitly

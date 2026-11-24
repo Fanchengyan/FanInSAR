@@ -55,7 +55,7 @@ unchanged. The mean does not independently align unwrap components.
 
    stack.set_ref_points(Points([[100.12, 31.45], [100.18, 31.50]]))
    time_series = stack.invert_timeseries()
-   stack.interferograms["20240101_20240113"].unwrapped_phase.plot()
+   stack.interferograms.sel(pairs="20240101_20240113").unwrapped_phase.plot()
 
    stack.set_ref_points(None)
 

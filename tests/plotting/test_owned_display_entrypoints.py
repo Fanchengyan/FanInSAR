@@ -99,3 +99,30 @@ def test_real_owned_displays_do_not_use_native_renderers_or_compute(
         for obj in (view, lazy):
             assert "faninsar." in repr(obj)
             assert "faninsar." in obj._repr_html_()
+
+
+def test_array_class_name_and_native_tree_names_remain_visible() -> None:
+    """A matching variable name and native tree labels are not suppressed."""
+    view = InSARDataArray([1], name="InSARDataArray")
+    assert "'InSARDataArray'" in repr(view)
+    assert "InSARDataArray" in view._repr_html_()
+    tree = xr.DataTree.from_dict({"/DataTree": xr.Dataset()}, name="DataTree")
+    assert "'DataTree'" in repr(tree)
+    assert "/DataTree" in repr(tree)
+    assert "DataTree" in tree._repr_html_()
+
+
+def test_owned_tree_preserves_matching_nested_group_name() -> None:
+    """Display matching names on both the root and child."""
+    from faninsar.plotting.render._xarray_display import FanInSARDisplayMixin
+
+    class CustomTree(FanInSARDisplayMixin, xr.DataTree):
+        __slots__ = ()
+
+    tree = CustomTree(name="CustomTree")
+    tree["CustomTree"] = xr.Dataset()
+    assert repr(tree).startswith("<faninsar.CustomTree 'CustomTree'>")
+    assert "<div class='xr-obj-name'>&#x27;CustomTree&#x27;</div>" in tree._repr_html_()
+    assert "/CustomTree" in repr(tree)
+    assert "/CustomTree" in tree._repr_html_()
+    assert tree.name == "CustomTree"

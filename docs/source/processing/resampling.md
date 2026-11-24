@@ -152,13 +152,31 @@ Notes on specific rows:
 
 ## Geocoding Stack layers and derived arrays
 
-Access a committed Pair through `stack.interferograms[pair]`. Layer attributes
-are lazy: obtaining a handle reads metadata, while geocoding loads only the
-selected raster and its validity information.
+The public indexed collection returns native `DataArray` objects.
+Those arrays have no `.geocode()` method and are not `ProductLayer`
+handles. Collection selection is `stack.interferograms.sel(pairs=...)`.
+
+The geocode kernel table above is unchanged. The public `Stack.geocode`
+input remains a typed radar product (`ProductLayer` or
+`RadarDomainProduct`), not a native DataArray. That typed handle is an
+advanced store/layer path, not the collection mainline.
 
 ```python
-ifg = stack.interferograms["20240101_20240113"]
+from faninsar.io.storage.scene_store import CoregisteredSceneStore
 
+store = CoregisteredSceneStore.open("coreg/20240101")
+slc_layer = store.layers.slc  # ProductLayer, not a DataArray
+```
+
+A store opened from a relative product path is unbound.
+`ProductLayer.geocode()` then fails closed; pass the layer to
+`stack.geocode(layer)` instead. Do not invent a DataArray geocode API.
+
+Advanced typed-layer workflow (ProductLayer, not `stack.interferograms["wrapped_phase"]`
+as a DataArray):
+
+```python
+# ifg is a typed product/layer view, not the indexed Dataset.
 wrapped = ifg.wrapped_phase.geocode()
 unwrapped = ifg.unwrapped_phase.geocode()
 coherence = ifg.coherence.geocode()
@@ -168,10 +186,9 @@ components = ifg.connected_components.geocode()
 wrapped = stack.geocode(ifg.wrapped_phase)
 ```
 
-A handle returned by `stack.interferograms[pair]` is bound to its Stack, so it
-already carries the product and its physical type: `geocode()` takes only an
-optional `grid`, `path`, and `overwrite`. An unbound handle fails closed with
-`InvalidProcessingStateError`.
+A Stack-bound ProductLayer already carries the product and its physical
+type: `geocode()` takes only an optional `grid`, `path`, and `overwrite`.
+An unbound handle fails closed with `InvalidProcessingStateError`.
 
 Both phase layers contain real radians. Their types remain distinct:
 `str(ifg.wrapped_phase.asset_kind)` is `"wrapped_phase"`, and
@@ -179,7 +196,7 @@ Both phase layers contain real radians. Their types remain distinct:
 cyclic interpolation, the second continuous interpolation. Component labels use
 `AssetKind.LABEL` and nearest-neighbor sampling. The kernel is always derived
 from the declared `asset_kind`; there is no per-call `kind` override.
-`ifg.layers` lists the accessible layer names. `wrapped_phase` and `amplitude`
+Typed `ifg.layers` lists accessible layer names. `wrapped_phase` and `amplitude`
 are virtual: they derive from the committed complex interferogram, store no
 payload, and report `path is None`. Accessing an unestimated optional result
 (`coherence`, `unwrapped_phase`, `connected_components`) raises

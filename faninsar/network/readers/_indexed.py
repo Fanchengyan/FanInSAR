@@ -47,11 +47,13 @@ from faninsar.processing.errors import reject_invalid_state
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
 
+    from faninsar.core import Looks
     from faninsar.core.acquisition import Acquisitions
     from faninsar.data._adapters.xarray import FanInSARDatasetAccessor
     from faninsar.io.cog import CogExportReport
     from faninsar.io.storage.product import Product
     from faninsar.network.layers import ProductLayer
+    from faninsar.network.readers.stack import StackInterferogramCollection
     from faninsar.processing.geometry.grids import GridSpec
     from faninsar.stack.session import Stack
 
@@ -4500,7 +4502,7 @@ class SceneDataset(_ProductDataset):
 class InterferogramDataset(_ProductDataset):
     """Lazy native xarray Dataset over committed interferograms."""
 
-    __slots__ = ()
+    __slots__ = ("_faninsar_looks_provider", "_faninsar_looks_variables")
 
     def available(self, variable: str) -> xr.DataArray:
         """Return observation availability of a scientific variable.
@@ -4522,6 +4524,92 @@ class InterferogramDataset(_ProductDataset):
 
         """
         return self._available(variable)
+
+    def _bind_looks_provider(self, provider: StackInterferogramCollection) -> None:
+        """Bind switching to this view's unchanged variables and coordinates."""
+        self._faninsar_looks_provider = provider
+        self._faninsar_looks_variables = {
+            name: (variable, variable._data)
+            for name, variable in self._variables.items()
+        }
+
+    def _looks_provider(self) -> StackInterferogramCollection:
+        """Return the provider for the current view when one is available."""
+        provider = getattr(self, "_faninsar_looks_provider", None)
+        if provider is None:
+            source = getattr(self, "_faninsar_source", None) or _source_view(self)
+            provider = source._provider if source is not None else None
+        if provider is None:
+            reject_invalid_state("looks are unavailable for this interferogram view")
+        return provider
+
+    @property
+    def looks(self) -> Looks:
+        """Return the range-first looks of this view."""
+        return self._looks_provider().looks
+
+    @property
+    def available_looks(self) -> list[Looks]:
+        """Return all committed range-first look views of the Stack."""
+        return self._looks_provider().available_looks
+
+    def sel(
+        self,
+        indexers: Mapping[Any, Any] | None = None,
+        method: str | None = None,
+        tolerance: Any = None,
+        drop: bool = False,
+        **indexers_kwargs: Any,
+    ) -> Self:
+        """Select labels, optionally choosing a committed independent looks grid.
+
+        Looks switching requires an unsliced Stack view; other selectors can be
+        composed in the same call and retain native xarray selection semantics.
+        """
+        from xarray.core.utils import either_dict_or_kwargs
+
+        combined = either_dict_or_kwargs(indexers, indexers_kwargs, "sel")
+        if "looks" not in combined:
+            return super().sel(
+                indexers,
+                method=method,
+                tolerance=tolerance,
+                drop=drop,
+                **indexers_kwargs,
+            )
+        combined = dict(combined)
+        looks = combined.pop("looks")
+        provider = getattr(self, "_faninsar_looks_provider", None)
+        original = getattr(self, "_faninsar_looks_variables", {})
+        unchanged = original.keys() == self._variables.keys() and all(
+            self._variables[name] is variable and variable._data is data
+            for name, (variable, data) in original.items()
+        )
+        if provider is None or not unchanged:
+            message = "switching looks requires an unsliced Stack interferogram view"
+            logger.error(message)
+            raise ValueError(message)
+        from faninsar.core import coerce_looks
+
+        try:
+            resolved = coerce_looks(looks)
+        except (TypeError, ValueError):
+            logger.exception("invalid range-first looks: %r", looks)
+            raise
+        selected_provider = provider.sel(looks=resolved)
+        collection = build_interferogram_collection(provider._stack, selected_provider)
+        result = cast("InterferogramDataset", collection.as_dataset())
+        if not result.data_vars:
+            message = f"no committed interferograms for looks {resolved} in this Stack"
+            logger.error(message)
+            raise ValueError(message)
+        result._bind_looks_provider(selected_provider)
+        if combined:
+            return cast(
+                "Self",
+                result.sel(combined, method=method, tolerance=tolerance, drop=drop),
+            )
+        return cast("Self", result)
 
     if TYPE_CHECKING:
         pairs: xr.DataArray

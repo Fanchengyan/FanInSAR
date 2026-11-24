@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+from html import escape
+
 import copy
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
@@ -68,18 +70,81 @@ def s1_stack(tmp_path: Path) -> S1Stack:
     return S1Stack.open(stack.config.work_dir)
 
 
+def _assert_stack_headers(stack: S1Stack | NISARStack) -> None:
+    """Check default and explicit names across all public display formats."""
+    class_name = type(stack).__name__
+    assert stack.name is None
+    for name in (None, "<custom & name>", class_name, None):
+        stack.name = name
+        bundle = stack._repr_mimebundle_()
+        text = repr(stack)
+        html = stack._repr_html_()
+        heading = f"<faninsar.{class_name}"
+        if name is None:
+            assert text.startswith(heading + ">")
+            assert "<div class='xr-obj-name'>" not in html
+        else:
+            assert text.startswith(heading + f" {name!r}>")
+            assert escape(name) in html
+        assert bundle["text/plain"] == text
+        assert (
+            "<div class='xr-obj-type'>faninsar." + class_name + "</div>"
+            in bundle["text/html"]
+        )
+        assert ("<div class='xr-obj-name'>" in bundle["text/html"]) == (
+            name is not None
+        )
+        with xr.set_options(display_style="text"):
+            assert stack._repr_html_() == "<pre>" + escape(repr(stack)) + "</pre>"
+            assert stack._repr_mimebundle_()["text/html"] == stack._repr_html_()
+
+
 def test_configured_stack_can_show_an_empty_tree(tmp_path: Path) -> None:
     """An unprepared source request can be displayed after reopen."""
     stack = S1Stack.from_safes(_safe_paths(tmp_path), work_dir=tmp_path / "work")
+    assert stack.name is None
     reopened = Stack.open(stack.config.work_dir)
 
     assert type(reopened) is S1Stack
     assert isinstance(reopened, xr.DataTree)
+    _assert_stack_headers(reopened)
     assert not reopened.data_ready
     assert not reopened.scenes.data_vars
     assert not reopened.interferograms.data_vars
+    for width in (35, 40, 80):
+        for max_rows in (4, 12):
+            with xr.set_options(display_width=width, display_max_rows=max_rows):
+                with reopened._display_current_products():
+                    assert (
+                        repr(reopened).partition("\n")[2]
+                        == xr.DataTree.__repr__(reopened).partition("\n")[2]
+                    )
     assert reopened["/scenes"].dataset.identical(reopened.scenes)
     assert reopened["/interferograms"].dataset.identical(reopened.interferograms)
+
+
+def test_stack_display_preserves_native_tree_body_and_escapes_name(
+    s1_stack: S1Stack, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep the xarray body for unavailable nodes and escape the title."""
+    monkeypatch.setattr(
+        s1_stack,
+        "_scene_collection",
+        lambda: (_ for _ in ()).throw(InvalidProcessingStateError("<bad & reason>")),
+    )
+    s1_stack._product_node_stamps.clear()
+    s1_stack.name = "<stack & name>"
+    with s1_stack._display_current_products():
+        native = xr.DataTree.__repr__(s1_stack)
+        text = repr(s1_stack)
+        html = s1_stack._repr_html_()
+    assert text.split("\n", 1)[1] == native.split("\n", 1)[1]
+    assert text.startswith("<faninsar.S1Stack '<stack & name>'>")
+    assert "unavailable" in text
+    assert "&lt;stack &amp; name&gt;" in html
+    assert "&lt;bad &amp; reason&gt;" in html
+    assert "xr-section-item" in html
+    assert "xr-group" in html
 
 
 def test_s1_tree_and_typed_leaves_compute_only_on_request(
@@ -108,6 +173,14 @@ def test_s1_tree_and_typed_leaves_compute_only_on_request(
     assert callable(stack.interferograms.fis.to_cog)
     assert is_dask_collection(stack.scenes.slc.data)
     assert is_dask_collection(stack.interferograms.wrapped_phase.data)
+    for width in (35, 40, 80):
+        for max_rows in (4, 12):
+            with xr.set_options(display_width=width, display_max_rows=max_rows):
+                with stack._display_current_products():
+                    assert (
+                        repr(stack).partition("\n")[2]
+                        == xr.DataTree.__repr__(stack).partition("\n")[2]
+                    )
     for display in (repr(stack), stack._repr_html_()):
         assert "scenes" in display
         assert "interferograms" in display
@@ -233,6 +306,7 @@ def test_ifg_product_stamp_tracks_each_merged_branch_and_removal(
 
 def test_xarray_tree_operations_return_detached_snapshots(s1_stack: S1Stack) -> None:
     """A native tree operation returns data without a live session handle."""
+    s1_stack.name = "custom root"
     snapshot = s1_stack.copy(deep=True)
     copied = copy.copy(s1_stack)
     selected = s1_stack.sel(dates="2024-01-13")
@@ -243,6 +317,8 @@ def test_xarray_tree_operations_return_detached_snapshots(s1_stack: S1Stack) -> 
     assert all(
         type(tree) is xr.DataTree for tree in (snapshot, copied, selected, mapped)
     )
+    assert repr(snapshot).startswith("<xarray.DataTree")
+    assert snapshot.name == copied.name == "custom root"
     assert snapshot.identical(s1_stack)
     assert copied.identical(s1_stack)
     assert "dates" not in selected["/scenes"].sizes
@@ -358,10 +434,16 @@ def test_nisar_reopen_exposes_the_same_tree_paths(
 ) -> None:
     """The NISAR preparation candidate and stage lifecycle retain tree behavior."""
     stack, _, _ = _nisar_fixture(tmp_path, monkeypatch)
+    assert stack.name is None
     stack.coregister_scenes().form_interferograms(phase_filter=None)
     reopened = Stack.open(stack.config.work_dir)
 
     assert type(reopened) is NISARStack
+    _assert_stack_headers(reopened)
+    assert repr(reopened).startswith("<faninsar.NISARStack")
+    assert (
+        "<div class='xr-obj-type'>faninsar.NISARStack</div>" in reopened._repr_html_()
+    )
     assert isinstance(reopened, xr.DataTree)
     assert reopened.scenes.slc.dims == ("dates", "y", "x")
     assert reopened.interferograms.wrapped_phase.dims == ("pairs", "y", "x")
