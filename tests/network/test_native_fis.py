@@ -193,10 +193,10 @@ def test_empty_burst_observation_stays_missing_after_merge(tmp_path: Path) -> No
     )
     missing = scalar_burst.sel(pairs="_".join(pair))
     assert missing.attrs["representation"] == "merged"
-    assert scalar_burst.pairs.names.tolist() == pair_ids[::-1]
+    assert scalar_burst.pairs.names.tolist() == pair_ids
     assert np.isnan(missing.complex.values).all()
     assert not missing.valid_mask.values.any()
-    np.testing.assert_array_equal(scalar_burst.isel(pairs=0).complex[:, :8].values, 1)
+    np.testing.assert_array_equal(scalar_burst.isel(pairs=1).complex[:, :8].values, 1)
 
 
 def test_public_leaf_preserves_native_subset_merge(tmp_path: Path) -> None:
