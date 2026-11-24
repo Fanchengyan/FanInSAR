@@ -125,7 +125,7 @@ def test_ion_unwrap_branch_uses_corrected_version(tmp_path: Path) -> None:
     )
     stack.apply_ionosphere_correction(ion_multilook=(1, 1))
     stack.unwrap(_IdentityUnwrapper(), source="complex_ion")
-    leaf = stack.interferograms.default.unwrapped_ion
+    leaf = stack.interferograms.default.sel(pairs=["20240101_20240113"]).unwrapped_ion
     result = leaf.invert_timeseries()
     product = open_product(
         stack.config.work_dir / "ifg" / "ml_1x1" / "20240101_20240113" / "unwrap_ion"
@@ -169,5 +169,81 @@ def test_selected_public_baselines_use_measured_values(tmp_path: Path) -> None:
         )
     selected = stack.interferograms.default.sel(pairs=[PLANNED[1], PLANNED[0]])
     baseline = selected.baseline
-    np.testing.assert_allclose(baseline.to_pair_wise(selected.pairs), [87, -129.5])
+    np.testing.assert_allclose(baseline.to_pair_wise(selected.pairs), [-129.5, 87])
     assert len(baseline.plot().pairs_collection.get_segments()) == 2
+
+
+def test_selected_pair_lineage_follows_requested_rows(tmp_path: Path) -> None:
+    """Selection retains exact physical products in request order, including repeats."""
+    from faninsar.io.storage.ifg_store import write_ifg_artifact
+    from faninsar.io.storage.product import open_product
+    from faninsar.io.storage.scene_store import CoregisteredSceneStore
+    from tests.network.test_stack_reader_baseline import (
+        PLANNED,
+        _stack_with_scene_baselines,
+    )
+
+    stack = _stack_with_scene_baselines(tmp_path)
+    records = {}
+    for index, label in enumerate(PLANNED):
+        first, second = label.split("_")
+        primary = CoregisteredSceneStore.open(stack.config.work_dir / "coreg" / first)
+        secondary = CoregisteredSceneStore.open(
+            stack.config.work_dir / "coreg" / second
+        )
+        root = stack.config.work_dir / "ifg" / "ml_1x1" / label
+        ifg = write_ifg_artifact(
+            root,
+            pair=(first, second),
+            looks=(1, 1),
+            grid_identity=primary.grid_identity,
+            filter_name="none",
+            filter_parameters={},
+            source_manifest_digests={
+                "primary": primary.write_id,
+                "secondary": secondary.write_id,
+            },
+            complex_ifg=np.ones((8, 8), np.complex64),
+            valid_mask=np.ones((8, 8), dtype=bool),
+        )
+        unwrap = write_unwrapped_artifact(
+            root,
+            unwrapped_phase=np.full((8, 8), index + 1, np.float32),
+            connected_components=np.ones((8, 8), np.int32),
+            method="test",
+            method_parameters={},
+            ifg_manifest_digest=ifg.write_id,
+        )
+        records[label] = (ifg.write_id, unwrap.write_id, open_product(root).inputs)
+    leaf = stack.interferograms.default
+    first, _, third = PLANNED
+    selected = leaf.sel(pairs=[third, first])
+    assert selected.coords["pairs"].values.tolist() == [third, first]
+    np.testing.assert_equal(selected.unwrapped_phase.values[:, 1, 1], [3, 1])
+    result = selected.invert_timeseries()
+    assert result.pair_ids == (third, first)
+    assert [record["pair"] for record in result.metadata["source_versions"]] == [
+        third,
+        first,
+    ]
+    for record in result.metadata["source_versions"]:
+        ifg_id, unwrap_id, ifg_inputs = records[record["pair"]]
+        assert (
+            record["ifg_write_id"],
+            record["unwrap_write_id"],
+            record["ifg_inputs"],
+        ) == (ifg_id, unwrap_id, ifg_inputs)
+        assert record["unwrap_inputs"]["ifg"] == ifg_id
+    np.testing.assert_allclose(
+        result.phase_cumulative_rad.compute()[:, 1, 1], [0, 1, 3], atol=1e-5
+    )
+    indexed = leaf.isel(pairs=[2, 0])
+    assert indexed.coords["pairs"].values.tolist() == [third, first]
+    assert indexed.invert_timeseries().pair_ids == (third, first)
+    repeated = leaf.sel(pairs=[third, first, third])
+    np.testing.assert_equal(repeated.unwrapped_phase.values[:, 1, 1], [3, 1, 3])
+    assert set(repeated.unwrapped_phase._faninsar_source._products) == {first, third}
+    with pytest.raises(ValueError, match="unique pairs"):
+        repeated.invert_timeseries()
+    scalar = leaf.sel(pairs=third)
+    assert set(scalar.unwrapped_phase._faninsar_source._products) == {third}

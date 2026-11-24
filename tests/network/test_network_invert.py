@@ -36,7 +36,7 @@ def test_default_sbas_and_selected_pairs() -> None:
     selected = _leaf().sel(pairs=["20240101_20240125", "20240101_20240113"])
     result = selected.invert_timeseries()
     assert result.metadata["method"] == "sbas"
-    assert result.pair_ids == ("20240101_20240113", "20240101_20240125")
+    assert result.pair_ids == ("20240101_20240125", "20240101_20240113")
     np.testing.assert_allclose(
         result.phase_cumulative_rad.compute()[:, 0, 0], [0, 1, 3], atol=1e-5
     )

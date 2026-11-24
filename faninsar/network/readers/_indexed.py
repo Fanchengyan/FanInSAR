@@ -651,6 +651,12 @@ class IndexedCollection:
     ) -> IndexedCollection:
         """Return a same-family view with bindings reordered to the selection."""
         keys = self._resolve_selection_keys(probe)
+        selected_keys = set(keys)
+        pair_keys = (
+            {key[self._obs_dims.index(_PAIR_AXIS)] for key in keys}
+            if _PAIR_AXIS in self._obs_dims
+            else set()
+        )
         return type(self)(
             selected,
             family=self._family,
@@ -673,7 +679,9 @@ class IndexedCollection:
             products={
                 key: product
                 for key, product in self._products.items()
-                if key in keys or key in {(item[0],) for item in keys}
+                if key in selected_keys
+                or (isinstance(key, str) and key in pair_keys)
+                or (isinstance(key, tuple) and len(key) == 1 and key[0] in pair_keys)
             },
             spatial_origin=self._spatial_origin,
             provenance_records={
