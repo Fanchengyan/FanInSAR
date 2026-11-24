@@ -3499,6 +3499,14 @@ class InSARDataArray(FanInSARDisplayMixin, xr.DataArray):
 
     __slots__ = ("_faninsar_source", "_faninsar_support")
 
+    @property
+    def pairs(self) -> BoundPairs | xr.DataArray:
+        """Return the bound scientific index or the ordinary coordinate."""
+        index = self.xindexes.get("pairs")
+        if isinstance(index, BoundPairs):
+            return index
+        return super().__getattr__("pairs")
+
     if TYPE_CHECKING:
         # Xarray declares all arithmetic results as Self, but array operands can
         # lose the physical evidence required by a concrete scientific subtype.

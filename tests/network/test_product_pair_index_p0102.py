@@ -7,11 +7,12 @@ import pytest
 import xarray as xr
 
 from faninsar import Look, Looks, Pair, Pairs
-from faninsar.network.readers._indexed import InterferogramDataset
+from faninsar.network.readers._indexed import InSARDataArray, InterferogramDataset
 from faninsar.network.readers._product_indexes import (
     decode_product_indexes,
     encode_product_indexes,
 )
+from faninsar.processing.errors import InvalidProcessingStateError
 
 A = "20200101_20200113"
 B = "20200113_20200125"
@@ -37,6 +38,7 @@ def test_pair_selection_orders_complete_rows_and_preserves_identity() -> None:
         assert result.pairs is result.xindexes["pairs"]
         assert result.coords["pairs"].xindexes["pairs"] is result.pairs
         assert result["pairs"].xindexes["pairs"] is result.pairs
+        assert result.v.pairs is result.v.xindexes["pairs"]
     assert ds.sel(pairs=Pair.from_name(B)).v.item() == 2
     assert ds.sel(pairs=Pairs.from_names([C, A])).v.values.tolist() == [1, 3]
     assert ds.isel(pairs=[-1, 0]).v.values.tolist() == [1, 3]
@@ -45,6 +47,42 @@ def test_pair_selection_orders_complete_rows_and_preserves_identity() -> None:
         ds.sel(pairs="20200113_20200101")
     with pytest.raises(KeyError):
         ds.sel(pairs="20210101_20210113")
+
+
+def test_array_pair_index_identity_and_coordinate_fallback() -> None:
+    """Scientific indexes are exposed on arrays without changing ordinary coordinates."""
+    ds = product()
+    views = [
+        ds.v,
+        ds.v.sel(pairs=B),
+        ds.v.sel(pairs=[]),
+        ds.v.sel(pairs=[C, A]),
+        ds.v.isel(pairs=[2, 0, 0]),
+    ]
+    for view in views:
+        assert view.pairs is view.xindexes["pairs"]
+        assert view.coords["pairs"].xindexes["pairs"] is view.pairs
+        assert view.pairs.to_pandas_index().tolist() == np.atleast_1d(
+            view.coords["pairs"].values
+        ).tolist()
+    assert views[0].pairs.sbas_matrix().shape == (3, 3)
+    np.testing.assert_equal(views[-1].values, [1, 1, 3])
+    np.testing.assert_equal(views[-1].valid_mask.values, [True, True, True])
+    ordinary = xr.DataArray([1, 2], dims="pairs", coords={"pairs": ["x", "y"]})
+    typed = InSARDataArray.from_array(ordinary)
+    assert isinstance(typed.pairs, xr.DataArray)
+    assert isinstance(ordinary.pairs, xr.DataArray)
+    missing = InSARDataArray.from_array(xr.DataArray([1], dims="x"))
+    assert not hasattr(missing, "pairs")
+    spatial = InterferogramDataset.from_dataset(
+        xr.Dataset(
+            {"v": (("pairs", "y", "x"), np.arange(12).reshape(3, 2, 2))},
+            coords={"pairs": [A, B, C], "y": [0, 1], "x": [0, 1]},
+        )
+    ).v.isel(y=slice(0, 1), x=1)
+    assert spatial.pairs is spatial.xindexes["pairs"]
+    assert spatial.coords["pairs"].xindexes["pairs"] is spatial.pairs
+    np.testing.assert_equal(spatial.values, [[1], [5], [9]])
 
 
 def test_scalar_copy_alignment_and_codec(tmp_path: Path) -> None:
@@ -77,6 +115,28 @@ def test_scalar_copy_alignment_and_codec(tmp_path: Path) -> None:
             )
         assert decoded.pairs.names.tolist() == value.pairs.names.tolist()
         np.testing.assert_equal(decoded.v.values, value.v.values)
+        assert decoded.v.pairs is decoded.v.xindexes["pairs"]
+
+
+def test_array_alignment_and_concat_keep_index_and_fail_closed_support() -> None:
+    """Generic xarray operations preserve labels and values, not unproven support."""
+    array = product().v
+    left, right = xr.align(
+        array.isel(pairs=[0, 1]), array.isel(pairs=[1, 2]), join="outer"
+    )
+    combined = xr.concat(
+        [array.isel(pairs=[2]), array.isel(pairs=[0, 1])], dim="pairs"
+    )
+    for result, values in (
+        (left, [1, 2, np.nan]),
+        (right, [np.nan, 2, 3]),
+        (combined, [3, 1, 2]),
+    ):
+        assert result.pairs is result.xindexes["pairs"]
+        assert result.coords["pairs"].xindexes["pairs"] is result.pairs
+        np.testing.assert_equal(result.values, values)
+        with pytest.raises(InvalidProcessingStateError):
+            _ = result.valid_mask
 
 
 def test_look_collection_is_distinct_from_one_look() -> None:
