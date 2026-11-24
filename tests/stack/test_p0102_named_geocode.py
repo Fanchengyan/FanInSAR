@@ -224,3 +224,36 @@ def test_cross_stack_fork_preserves_pinned_geometry_and_plan(stack, tmp_path):
         actual = getattr(reopened, field).where(reopened.x < 80).geocode()
         np.testing.assert_array_equal(actual.valid_mask.compute(), support)
         np.testing.assert_allclose(actual.compute(), values, equal_nan=True, atol=1e-6)
+
+
+def test_manual_radar_scene_geocode_reopens_with_written_support(stack):
+    """Manual samples and support compose with frozen source geometry."""
+    from faninsar.network.readers._indexed import SceneDataset
+    from tests.stack.test_p0102_manual_binding import _fill
+
+    _write_ifg(stack)
+    source = stack.scenes.default
+    values = source.slc.values * np.complex64(2)
+    mask = source.valid_mask.values.copy()
+    mask[..., :8, :8] = False
+    with stack.add_scenes("manual_geo", like=source) as writer:
+        _fill(writer, "slc", values)
+        _fill(writer, "valid_mask", mask)
+    saved = stack.scenes.manual_geo
+    assert isinstance(saved, SceneDataset)
+    assert saved.sizes == source.sizes
+    assert saved.dates.values.tolist() == source.dates.values.tolist()
+    np.testing.assert_array_equal(saved.slc.valid_mask, mask)
+    grid = stack._geocode_destination_grid(None)
+    expected = (source.slc * np.complex64(2)).where(mask).geocode(grid=grid)
+    values_expected = expected.compute()
+    support_expected = expected.valid_mask.compute()
+    assert support_expected.any()
+    reopened = ProductGroup(stack.scenes._root, "scenes", lambda: None)["manual_geo"]
+    stack.config.dem = ConstantDEM(5000)
+    actual = reopened.slc.geocode(grid=grid)
+    assert isinstance(reopened, SceneDataset)
+    assert reopened.sizes == source.sizes
+    assert reopened.dates.values.tolist() == source.dates.values.tolist()
+    np.testing.assert_array_equal(actual.valid_mask.compute(), support_expected)
+    np.testing.assert_allclose(actual.compute(), values_expected, equal_nan=True)
