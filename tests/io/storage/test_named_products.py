@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -325,3 +326,76 @@ def test_rejects_unsafe_names_and_symlinked_assets(tmp_path: Path) -> None:
     asset.symlink_to(outside, target_is_directory=True)
     with pytest.raises(ValueError, match="Symlink"):
         store.open("good")
+
+
+def test_schema_fills_masks_and_declared_chunks(tmp_path: Path) -> None:
+    """Require explicit coverage, including all-fill samples and support."""
+    template = xr.Dataset(
+        {
+            "phase": (("y", "x"), np.zeros((3, 4), dtype="float32")),
+            "valid_mask": (("y", "x"), np.zeros((3, 4), dtype="bool")),
+        },
+        coords={"y": np.arange(3), "x": np.arange(4)},
+        attrs={"domain": "radar", "lineage": "source-1"},
+    )
+    template.phase.attrs.update(
+        {"_FillValue": np.float32(np.nan), "units": "rad", "role": "phase"}
+    )
+    template.phase.encoding["chunks"] = (2, 2)
+    template.valid_mask.attrs["role"] = "mask"
+    store = NamedProductStore(tmp_path)
+    with store.create("schema", schema=template) as dst:
+        for region in dst["phase"].regions():
+            shape = tuple(part.stop - part.start for part in region)
+            dst["phase"][region] = np.full(shape, np.nan, dtype="float32")
+        for region in dst["valid_mask"].regions():
+            shape = tuple(part.stop - part.start for part in region)
+            dst["valid_mask"][region] = np.zeros(shape, dtype="bool")
+    reopened = store.open("schema").dataset
+    assert np.isnan(reopened.phase.attrs["_FillValue"])
+    assert reopened.phase.attrs["role"] == "phase"
+    assert reopened.attrs["lineage"] == "source-1"
+    assert reopened.phase.data.chunksize == (2, 2)
+    assert np.isnan(reopened.phase.compute()).all()
+    assert not reopened.valid_mask.compute().any()
+
+
+def test_empty_and_scalar_coordinates_roundtrip(tmp_path: Path) -> None:
+    """Preserve zero-length inventories and scalar coordinate shape."""
+    template = xr.Dataset(
+        {"v": (("pairs",), np.array([], dtype="float32"))},
+        coords={"pairs": np.array([], dtype="int64"), "looks": np.int64(5)},
+    )
+    result = NamedProductStore(tmp_path).add("empty", template).dataset
+    assert result.sizes["pairs"] == 0
+    assert result.looks.ndim == 0
+    assert result.looks.compute().item() == 5
+
+
+def test_corrupt_asset_manifest_fails_closed(tmp_path: Path) -> None:
+    """Reject an asset reference that escapes the immutable version layout."""
+    store = NamedProductStore(tmp_path)
+    data = xr.Dataset({"v": (("x",), np.arange(3, dtype="float32"))})
+    result = store.add("item", data)
+    path = tmp_path / "versions" / result.version / "manifest.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    manifest["variables"]["v"]["asset"] = "../outside"
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(ValueError, match="Invalid asset specification"):
+        store.open("item")
+
+
+def test_incomplete_support_prevents_publication(tmp_path: Path) -> None:
+    """A covered science array cannot hide missing mask regions."""
+    template = xr.Dataset(
+        {
+            "phase": (("x",), np.ones(4, dtype="float32")),
+            "valid_mask": (("x",), np.ones(4, dtype="bool")),
+        }
+    )
+    store = NamedProductStore(tmp_path)
+    with pytest.raises(ValueError, match="valid_mask"):
+        with store.create("item", schema=template) as dst:
+            for region in dst["phase"].regions():
+                dst["phase"][region] = template.phase.data[region]
+    assert store.names() == []

@@ -170,7 +170,7 @@ class NamedProductStore:
         return sorted(
             p.name
             for p in (self.root / "heads").iterdir()
-            if p.is_file() and not p.is_symlink()
+            if p.is_file() and not p.is_symlink() and not p.name.startswith(".")
         )
 
     def _head(self, name: str) -> str | None:
@@ -194,6 +194,7 @@ class NamedProductStore:
             not isinstance(value, dict)
             or value.get("format") != 1
             or not isinstance(value.get("variables"), dict)
+            or not isinstance(value.get("metadata", {}), dict)
         ):
             _fail("Invalid product manifest")
         return value
@@ -210,15 +211,72 @@ class NamedProductStore:
         import dask.array as da
 
         variables = {}
+        if (
+            not isinstance(manifest.get("coords"), list)
+            or not isinstance(manifest.get("attrs"), dict)
+            or any(coord not in manifest["variables"] for coord in manifest["coords"])
+        ):
+            _fail("Invalid product coordinates or attributes")
         for key, spec in manifest["variables"].items():
             _name(key)
-            path = _safe(self.root, spec["asset"])
-            array = zarr.open_array(str(path), mode="r")
-            if list(array.shape) != spec["shape"] or str(array.dtype) != spec["dtype"]:
+            if not isinstance(spec, dict):
+                _fail(f"Invalid asset specification: {key}")
+            asset = spec.get("asset")
+            parts = Path(asset).parts if isinstance(asset, str) else ()
+            if (
+                len(parts) != 3
+                or parts[0] != "versions"
+                or len(parts[1]) != 32
+                or any(c not in "0123456789abcdef" for c in parts[1])
+                or parts[2] != key
+                or not isinstance(spec.get("shape"), list)
+                or not isinstance(spec.get("dims"), list)
+                or not isinstance(spec.get("attrs"), dict)
+                or not isinstance(spec.get("chunks"), list)
+                or not isinstance(spec.get("dtype"), str)
+                or len(spec["dims"]) != len(spec["shape"])
+                or len(spec["chunks"]) != len(spec["shape"])
+                or any(not isinstance(d, str) for d in spec["dims"])
+                or any(type(n) is not int or n < 0 for n in spec["shape"])
+                or any(type(n) is not int or n <= 0 for n in spec["chunks"])
+            ):
+                _fail(f"Invalid asset specification: {key}")
+            path = _safe(self.root, asset)
+            try:
+                array = zarr.open_array(str(path), mode="r")
+            except (OSError, ValueError, TypeError, KeyError) as error:
+                _fail(f"Cannot open product asset {key}: {error}")
+            if (
+                list(array.shape) != spec["shape"]
+                or list(array.chunks) != spec["chunks"]
+                or str(array.dtype) != spec["dtype"]
+                or array.dtype.hasobject
+            ):
                 _fail(f"Asset metadata mismatch: {key}")
+            attrs = dict(spec["attrs"])
+            fill_spec = spec.get("fill")
+            if fill_spec is not None:
+                if (
+                    not isinstance(fill_spec, dict)
+                    or not isinstance(fill_spec.get("bytes"), str)
+                    or type(fill_spec.get("in_attrs")) is not bool
+                    or type(fill_spec.get("in_encoding")) is not bool
+                ):
+                    _fail(f"Invalid fill metadata: {key}")
+                try:
+                    raw_fill = bytes.fromhex(fill_spec["bytes"])
+                except ValueError:
+                    _fail(f"Invalid fill metadata: {key}")
+                if len(raw_fill) != array.dtype.itemsize:
+                    _fail(f"Invalid fill metadata: {key}")
+                fill = np.frombuffer(raw_fill, dtype=array.dtype)[0]
+                if fill_spec["in_attrs"]:
+                    attrs["_FillValue"] = fill
             variables[key] = xr.Variable(
-                tuple(spec["dims"]), da.from_zarr(array), attrs=spec["attrs"]
+                tuple(spec["dims"]), da.from_zarr(array), attrs=attrs
             )
+            if fill_spec is not None and fill_spec["in_encoding"]:
+                variables[key].encoding["_FillValue"] = fill
         dataset = xr.Dataset(variables, attrs=manifest["attrs"]).set_coords(
             manifest["coords"]
         )
@@ -259,7 +317,7 @@ class NamedProductStore:
             writer = self.create(name, like=dataset, metadata=metadata)
             with writer:
                 writer.write_dataset(dataset)
-        return self.open(name)
+        return self.open(name, version=writer.version)
 
     def add_variable(
         self,
@@ -305,7 +363,7 @@ class NamedProductStore:
             return writer
         with writer:
             writer.write_dataset(xr.Dataset({variable: data}))
-        return self.open(name)
+        return self.open(name, version=writer.version)
 
 
 class ArrayWriter:
@@ -418,10 +476,22 @@ class ProductWriter:
                     if variable.dtype.hasobject:
                         _fail(f"Object dtype cannot be persisted: {name}")
                     shape = list(variable.shape)
-                    if any(size == 0 for size in shape):
-                        _fail("Empty arrays are not supported in writes")
-                    chunks = [min(int(size), 256) for size in shape]
-                    if getattr(variable.data, "chunks", None):
+                    if variable.dtype.itemsize > 8 * 1024 * 1024:
+                        _fail(f"Element exceeds output buffer limit: {name}")
+                    chunks = [max(1, min(int(size), 256)) for size in shape]
+                    declared_chunks = variable.encoding.get("chunks")
+                    if declared_chunks is not None:
+                        if (
+                            not isinstance(declared_chunks, (tuple, list))
+                            or len(declared_chunks) != len(shape)
+                            or any(
+                                not isinstance(c, int) or isinstance(c, bool) or c <= 0
+                                for c in declared_chunks
+                            )
+                        ):
+                            _fail(f"Invalid declared chunks for {name}")
+                        chunks = list(declared_chunks)
+                    elif getattr(variable.data, "chunks", None):
                         chunks = [
                             max(1, min(int(parts[0]), int(size), 256))
                             for parts, size in zip(
@@ -432,14 +502,44 @@ class ProductWriter:
                         math.prod(chunks) * max(1, variable.dtype.itemsize)
                         > 8 * 1024 * 1024
                     ):
+                        if declared_chunks is not None:
+                            _fail(f"Declared chunks exceed buffer limit: {name}")
                         largest = max(range(len(chunks)), key=chunks.__getitem__)
                         chunks[largest] = max(1, (chunks[largest] + 1) // 2)
+                    attrs = dict(variable.attrs)
+                    attr_has_fill = "_FillValue" in attrs
+                    attr_fill = attrs.pop("_FillValue", None)
+                    if attr_has_fill and attr_fill is None:
+                        attrs["_FillValue"] = None
+                    encoding_fill = variable.encoding.get("_FillValue")
+                    if attr_fill is not None and encoding_fill is not None:
+                        left = np.asarray(attr_fill, dtype=variable.dtype)
+                        right = np.asarray(encoding_fill, dtype=variable.dtype)
+                        equal_nan = np.issubdtype(variable.dtype, np.inexact)
+                        if not np.array_equal(left, right, equal_nan=equal_nan):
+                            _fail(f"Conflicting fill values for {name}")
+                    fill = encoding_fill if encoding_fill is not None else attr_fill
+                    fill_spec = None
+                    if fill is not None:
+                        try:
+                            fill_array = np.asarray(fill, dtype=variable.dtype)
+                            if fill_array.shape != ():
+                                _fail(f"Fill value must be scalar for {name}")
+                            fill = fill_array[()]
+                            fill_spec = {
+                                "bytes": fill_array.tobytes().hex(),
+                                "in_attrs": attr_fill is not None,
+                                "in_encoding": encoding_fill is not None,
+                            }
+                        except (TypeError, ValueError, OverflowError) as error:
+                            _fail(f"Invalid fill value for {name}: {error}")
                     asset = f"versions/{self.version}/{name}"
                     spec = {
                         "dims": list(variable.dims),
                         "shape": shape,
                         "dtype": str(variable.dtype),
-                        "attrs": _json(dict(variable.attrs)),
+                        "attrs": _json(attrs),
+                        "fill": fill_spec,
                         "chunks": chunks,
                         "asset": asset,
                     }
@@ -451,6 +551,8 @@ class ProductWriter:
                         shape=tuple(shape),
                         chunks=tuple(chunks),
                         dtype=variable.dtype,
+                        fill_value=fill,
+                        zarr_format=2,
                     )
                     self.manifest["variables"][name] = spec
             self.manifest["name"] = self.name
