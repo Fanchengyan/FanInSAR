@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -399,3 +400,42 @@ def test_incomplete_support_prevents_publication(tmp_path: Path) -> None:
             for region in dst["phase"].regions():
                 dst["phase"][region] = template.phase.data[region]
     assert store.names() == []
+
+
+def test_nested_zarr_symlinks_are_rejected_at_open_and_lazy_read(
+    tmp_path: Path,
+) -> None:
+    """Reject linked metadata and chunks, including links added after open."""
+    store = NamedProductStore(tmp_path / "store")
+    source = xr.Dataset({"v": (("x",), np.arange(4, dtype="float32"))})
+    original = store.add("item", source)
+    asset = store.root / store._manifest(original.version)["variables"]["v"]["asset"]
+    chunk = asset / "0"
+    outside_chunk = tmp_path / "outside-chunk"
+    lazy = store.open("item")
+    np.testing.assert_array_equal(lazy.dataset.v.compute(), source.v)
+    chunk.rename(outside_chunk)
+    chunk.symlink_to(outside_chunk)
+    with pytest.raises(ValueError, match="Unsafe or inaccessible Zarr path"):
+        lazy.dataset.v.compute()
+    # Opening remains metadata-only even if a chunk has been replaced.
+    reopened = store.open("item")
+    with pytest.raises(ValueError, match="Unsafe or inaccessible Zarr path"):
+        reopened.dataset.v.compute()
+    chunk.unlink()
+    os.link(outside_chunk, chunk)
+    with pytest.raises(ValueError, match="not a regular file"):
+        store.open("item").dataset.v.compute()
+    chunk.unlink()
+    with chunk.open("wb") as oversized:
+        oversized.truncate(16 * 1024 * 1024 + 1)
+    with pytest.raises(ValueError, match="read buffer limit"):
+        store.open("item").dataset.v.compute()
+    chunk.unlink()
+    outside_chunk.rename(chunk)
+    metadata = asset / ".zarray"
+    outside_metadata = tmp_path / "outside-metadata"
+    metadata.rename(outside_metadata)
+    metadata.symlink_to(outside_metadata)
+    with pytest.raises(ValueError, match="Unsafe or inaccessible Zarr path"):
+        store.open("item")

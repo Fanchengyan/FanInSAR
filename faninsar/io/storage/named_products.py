@@ -18,6 +18,7 @@ import xarray as xr
 import zarr
 from xarray.core.indexes import PandasIndex
 
+from faninsar.io.storage._contained_zarr import ContainedLocalStore
 from faninsar.logging import setup_logger
 
 if TYPE_CHECKING:
@@ -243,7 +244,7 @@ class NamedProductStore:
                 _fail(f"Invalid asset specification: {key}")
             path = _safe(self.root, asset)
             try:
-                array = zarr.open_array(str(path), mode="r")
+                array = zarr.open_array(ContainedLocalStore(path), mode="r")
             except (OSError, ValueError, TypeError, KeyError) as error:
                 _fail(f"Cannot open product asset {key}: {error}")
             if (
