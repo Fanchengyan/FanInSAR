@@ -224,3 +224,58 @@ time.sleep(30)
     store.recover_staging()
     assert not stage.exists()
     assert store.names() == []
+
+
+def test_processes_compete_for_same_base(tmp_path: Path) -> None:
+    """Exactly one independently running process publishes its update."""
+    store = NamedProductStore(tmp_path)
+    data = xr.Dataset({"v": (("x",), np.arange(4, dtype="float32"))})
+    base = store.add("item", data)
+    script = """
+import sys
+from pathlib import Path
+import numpy as np
+import xarray as xr
+from faninsar.io.storage.named_products import NamedProductStore
+store = NamedProductStore(Path(sys.argv[1]))
+array = xr.DataArray(np.arange(4, dtype='float32'), dims=('x',))
+writer = store.add_variable('item', sys.argv[2], sys.argv[3], like=array)
+writer.__enter__()
+for region in writer.regions():
+    writer[region] = array.data[region]
+print('ready', flush=True)
+sys.stdin.readline()
+try:
+    writer.__exit__(None, None, None)
+except RuntimeError:
+    sys.exit(2)
+"""
+    processes = [
+        subprocess.Popen(
+            [sys.executable, "-c", script, str(tmp_path), base.version, name],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        for name in ("a", "b")
+    ]
+    try:
+        for process in processes:
+            assert process.stdout is not None
+            assert process.stdout.readline().strip() == "ready"
+        for process in processes:
+            assert process.stdin is not None
+            process.stdin.write("publish\n")
+            process.stdin.flush()
+        results = [process.wait(timeout=15) for process in processes]
+        assert sorted(results) == [0, 2]
+        assert len(store.open("item").dataset.data_vars) == 2
+    finally:
+        for process in processes:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=5)
+            for stream in (process.stdin, process.stdout, process.stderr):
+                if stream is not None:
+                    stream.close()
