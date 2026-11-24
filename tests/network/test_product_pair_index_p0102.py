@@ -234,6 +234,8 @@ def test_look_inventory_preserves_grid_scope_and_availability() -> None:
         xr.Dataset({"v": ("pairs", [20, 30])}, coords={"pairs": [B, C]})
     )
     inventory = build_look_inventory({(5, 1): first, (10, 2): second})
+    assert not inventory.data_vars
+    assert not any(name.startswith("available_") for name in inventory.variables)
     assert inventory.looks is inventory.xindexes["looks"]
     assert isinstance(inventory.looks, Looks)
     assert inventory.coords["looks"].xindexes["looks"] is inventory.looks
@@ -311,3 +313,35 @@ def test_empty_grid_inventory_has_known_variable_availability() -> None:
     assert inventory.available("complex").shape == (1, 0)
     assert inventory.available("coherence").shape == (1, 0)
     assert inventory.sel(looks=(1, 1)).pairs.names.tolist() == []
+
+
+def test_inventory_sparse_custom_variable_and_selection() -> None:
+    """Availability remains metadata for sparse and newly named variables."""
+    from faninsar.network.readers._indexed import build_look_inventory
+
+    first = InterferogramDataset.from_dataset(
+        xr.Dataset({"new_field": ("pairs", [1, 2])}, coords={"pairs": [A, B]})
+    )
+    second = InterferogramDataset.from_dataset(
+        xr.Dataset({"other": ("pairs", [3])}, coords={"pairs": [C]})
+    )
+    inventory = build_look_inventory({(5, 1): first, (10, 2): second})
+    assert not inventory.data_vars
+    assert inventory.available("new_field").values.tolist() == [
+        [True, True, False],
+        [False, False, False],
+    ]
+    selected = inventory.sel(looks=[(10, 2), (5, 1)], pairs=[C, A])
+    assert not selected.data_vars
+    assert selected.available("new_field").values.tolist() == [
+        [False, False],
+        [False, True],
+    ]
+    scalar_pair = inventory.sel(pairs=A)
+    assert scalar_pair.available("new_field").dims == ("looks",)
+    assert scalar_pair.available("new_field").values.tolist() == [True, False]
+    scalar_look = inventory.sel(looks=(5, 1))
+    assert scalar_look.new_field.values.tolist() == [1, 2]
+    assert not any(name.startswith("available_") for name in scalar_look.variables)
+    with pytest.raises(KeyError):
+        inventory.available("missing")

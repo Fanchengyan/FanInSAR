@@ -41,7 +41,8 @@ def test_default_and_snapshot_expose_committed_looks(tmp_path: Path) -> None:
     inventory = stack.interferograms
     assert inventory.sizes["looks"] == 2
     assert inventory.xindexes["looks"].values == (Look(1, 1), Look(2, 2))
-    assert "complex" not in inventory.data_vars
+    assert not inventory.data_vars
+    assert not any(name.startswith("available_") for name in inventory.variables)
     assert inventory.available("complex").values.tolist() == [[True], [True]]
     for index, look, shape in [(0, (1, 1), (12, 16)), (1, (2, 2), (6, 8))]:
         scalar = inventory.isel(looks=index)
@@ -60,8 +61,19 @@ def test_default_and_snapshot_expose_committed_looks(tmp_path: Path) -> None:
         "saved"
     ]
     for view in (saved, reopened, stack.interferograms.default):
+        assert not view.data_vars
+        assert not any(name.startswith("available_") for name in view.variables)
+        assert view.available("complex").values.tolist() == [[True], [True]]
         assert view.xindexes["looks"].values == (Look(1, 1), Look(2, 2))
         assert view.sel(looks=(2, 2)).complex.shape[-2:] == (6, 8)
+    tree = stack.children["interferograms"]
+    for node in (tree.children["default"], tree.children["saved"]):
+        assert not node.dataset.data_vars
+        assert "looks" in node.dataset.dims
+        assert "pairs" in node.dataset.coords
+    for display in (repr(stack), stack._repr_html_()):
+        assert "available_complex" not in display
+        assert "available_coherence" not in display
 
 
 def test_single_committed_look_is_scalar(tmp_path: Path) -> None:

@@ -157,7 +157,10 @@ Migration from earlier Stack workflows
   after named products are added; brackets on a group select a *named product*.
 - Use ``stack.scenes.default.available()`` and
   ``stack.interferograms.default.available("unwrapped_phase")`` for
-  observation availability; ``valid_mask`` describes pixel support.
+  observation availability; ``valid_mask`` describes pixel support. A multi-look
+  inventory retains its ``looks`` and ``pairs`` coordinates while availability
+  remains metadata returned by ``available(variable)``, not a data variable.
+  Select one look to access its independently gridded rasters.
 - Replace the old scalar ``Looks(5, 1)`` with ``Look(5, 1)``; use
   ``Looks([(5, 1)])`` for a collection. Persisted factors remain range-first.
 - Replace ``Network.open`` with ``InterferogramDataset.open(path, reader=...)``

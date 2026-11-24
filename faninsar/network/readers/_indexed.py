@@ -4811,6 +4811,7 @@ class InterferogramDataset(_ProductDataset):
 
     __slots__ = (
         "_faninsar_look_leaves",
+        "_faninsar_look_variable_names",
         "_faninsar_looks_provider",
         "_faninsar_looks_variables",
     )
@@ -4894,11 +4895,40 @@ class InterferogramDataset(_ProductDataset):
         """
         leaves = getattr(self, "_faninsar_look_leaves", None)
         if leaves is not None:
-            name = f"available_{variable}"
-            if name not in self.data_vars:
+            if variable not in self._faninsar_look_variable_names:
                 logger.error("unknown availability variable: %r", variable)
                 raise KeyError(variable)
-            return self[name]
+            looks = [coerce_looks(value) for value in self.coords["looks"].values]
+            pair_coord = self.coords["pairs"]
+            pairs = np.atleast_1d(pair_coord.values).tolist()
+            values = np.zeros((len(looks), len(pairs)), dtype=bool)
+            for row, look in enumerate(looks):
+                leaf = leaves[look]
+                if variable not in leaf.data_vars:
+                    continue
+                source = getattr(leaf, "_faninsar_source", None) or _source_view(leaf)
+                if source is None:
+                    flags = np.ones(len(leaf.pairs), dtype=bool)
+                else:
+                    try:
+                        available = leaf.available(variable)
+                        for dim in tuple(available.dims):
+                            if dim != "pairs":
+                                available = available.any(dim)
+                        flags = np.atleast_1d(available.values).astype(bool)
+                    except (KeyError, ValueError):
+                        flags = np.ones(len(leaf.pairs), dtype=bool)
+                flags_by_pair = {}
+                for label, flag in zip(leaf.pairs.names, flags, strict=True):
+                    key = str(label)
+                    flags_by_pair[key] = flags_by_pair.get(key, False) or bool(flag)
+                values[row] = [flags_by_pair.get(str(pair), False) for pair in pairs]
+            if pair_coord.ndim == 0:
+                values = values[:, 0]
+            dims = ("looks", "pairs") if pair_coord.ndim else ("looks",)
+            return xr.DataArray(
+                values, dims=dims, coords=self.coords, name=f"available_{variable}"
+            )
         return self._available(variable)
 
     def _bind_looks_provider(self, provider: StackInterferogramCollection) -> None:
@@ -5063,6 +5093,7 @@ class InterferogramDataset(_ProductDataset):
             logger.error(message)
             raise ValueError(message)
         result._faninsar_look_leaves = {look: leaves[look] for look in requested}
+        result._faninsar_look_variable_names = self._faninsar_look_variable_names
         return result
 
     def isel(
@@ -5195,32 +5226,11 @@ def build_look_inventory(
         set(_ifg_specs(known_optional))
         | {str(name) for leaf in normalized.values() for name in leaf.data_vars}
     )
-    positions = {name: index for index, name in enumerate(pairs)}
-    variables = {}
-    for name in names:
-        values = np.zeros((len(normalized), len(pairs)), dtype=bool)
-        for row, leaf in enumerate(normalized.values()):
-            if name not in leaf.data_vars:
-                continue
-            source = getattr(leaf, "_faninsar_source", None) or _source_view(leaf)
-            if source is None:
-                flags = np.ones(len(leaf.pairs), dtype=bool)
-            else:
-                try:
-                    available = leaf.available(name)
-                    for dim in tuple(available.dims):
-                        if dim != "pairs":
-                            available = available.any(dim)
-                    flags = np.atleast_1d(available.values).astype(bool)
-                except (KeyError, ValueError):
-                    flags = np.ones(len(leaf.pairs), dtype=bool)
-            for label, flag in zip(leaf.pairs.names, flags, strict=True):
-                values[row, positions[str(label)]] |= bool(flag)
-        variables[f"available_{name}"] = (("looks", "pairs"), values)
-    dataset = xr.Dataset(variables, coords={"pairs": pairs})
+    dataset = xr.Dataset(coords={"pairs": pairs})
     dataset = bind_look_index(dataset, list(normalized))
     result = InterferogramDataset.from_dataset(dataset)
     result._faninsar_look_leaves = normalized
+    result._faninsar_look_variable_names = frozenset(names)
     return result
 
 
