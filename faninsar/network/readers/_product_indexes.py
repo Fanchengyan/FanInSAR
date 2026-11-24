@@ -78,6 +78,8 @@ class BoundPairs(Pairs, xr.Index):
         index = indexers["pairs"]
         if hasattr(index, "data") and not isinstance(index, np.ndarray):
             index = index.data
+        if isinstance(index, slice) and index.indices(len(self)) == (0, len(self), 1):
+            return self
         result = np.asarray(self.names[index])
         return type(self)(np.atleast_1d(result), result.ndim == 0)
 
@@ -133,7 +135,8 @@ class BoundPairs(Pairs, xr.Index):
 
     def _copy(self, deep: bool = True, memo: Any = None) -> BoundPairs:
         del deep, memo
-        return type(self)(self.names, self._scalar)
+        # The index and all backing buffers are immutable.
+        return self
 
     def __copy__(self) -> BoundPairs:
         return self._copy()

@@ -96,6 +96,9 @@ def test_per_call_formation_outside_plan_preserves_default(tmp_path: Path) -> No
     stack.prepare_data()
     stack.set_plan(dates=["20240101", "20240113"])
     before = (stack.dates, list(stack.pairs.to_names()))
+    stack.form_interferograms(
+        pairs="20240101_20240113", multilook=(1, 1), phase_filter=None
+    )
     result = stack.form_interferograms(
         pairs="20240101_20240125", multilook=(1, 1), phase_filter=None
     )
@@ -119,6 +122,13 @@ def test_per_call_formation_outside_plan_preserves_default(tmp_path: Path) -> No
     ).is_file()
     reopened = Stack.open(stack.config.work_dir)
     assert (reopened.dates, list(reopened.pairs.to_names())) == before
+    assert reopened.interferograms.default.pairs.names.tolist() == ["20240101_20240113"]
+    inventory = reopened.interferograms.sel(looks=[(1, 1), (2, 2)])
+    assert inventory.pairs.names.tolist() == ["20240101_20240113"]
+    assert inventory.available("complex").values.tolist() == [[True], [False]]
+    assert inventory.sel(looks=(2, 2)).pairs.names.tolist() == []
+    stores = reopened._pair_artifact_stores(looks=(1, 1))
+    assert [store.pair for store in stores] == [("20240101", "20240113")]
 
 
 def test_coregistration_defaults_and_override_do_not_change_plan(

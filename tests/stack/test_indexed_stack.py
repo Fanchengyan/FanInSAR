@@ -332,9 +332,15 @@ def test_stack_interferograms_switch_committed_looks(tmp_path: Path) -> None:
     assert view.available_looks == [Look(2, 3), Look(4, 2)]
     first = view.sel(looks=(2, 3))
     assert first.looks == Look(2, 3)
+    assert first.sel(looks=Look(2, 3)).looks == Look(2, 3)
+    np.testing.assert_array_equal(first.complex.sel(looks=(2, 3)).values, 2)
+    with pytest.raises(KeyError):
+        first.complex.sel(looks=(4, 2))
     assert first.sizes == {"pairs": 1, "y": 4, "x": 8}
     np.testing.assert_array_equal(first.complex.values, 2)
-    second = first.sel({"looks": (4, 2), "pairs": "20240101_20240113"})
+    with pytest.raises(KeyError):
+        first.sel(looks=(4, 2))
+    second = view.sel({"looks": (4, 2), "pairs": "20240101_20240113"})
     assert second.looks == Look(4, 2)
     assert second.sizes == {"y": 6, "x": 4}
     np.testing.assert_array_equal(second.complex.values, 4)
@@ -343,10 +349,26 @@ def test_stack_interferograms_switch_committed_looks(tmp_path: Path) -> None:
     )
     assert cropped.sizes == {"y": 2, "x": 2}
     np.testing.assert_array_equal(cropped.complex.values, 2)
-    with pytest.raises(ValueError, match="looks"):
+    with pytest.raises(KeyError):
         view.sel(looks=(9, 9))
-    with pytest.raises(ValueError, match="unsliced"):
+    with pytest.raises(KeyError):
         first.isel(y=slice(1, 2)).sel(looks=(4, 2))
     first["complex"] = first["complex"] * 2
-    with pytest.raises(ValueError, match="unsliced"):
+    with pytest.raises(KeyError):
         first.sel(looks=(4, 2))
+    assert view.sel(looks=[]).sizes["looks"] == 0
+    assert view.sel(looks=[(2, 3)]).sizes["looks"] == 1
+    inventory = stack.interferograms.sel(looks=[(4, 2), (2, 3)])
+    assert inventory.coords["looks"].values.tolist() == [(4, 2), (2, 3)]
+    assert inventory.available("complex").values.tolist() == [[True], [True]]
+    assert stack.interferograms.isel(looks=-1).looks == Look(4, 2)
+    assert stack.interferograms.isel(looks=[-1]).sizes["looks"] == 1
+    assert stack.interferograms.sel(looks=Look(2, 3)).looks == Look(2, 3)
+    assert first.pairs is first.coords["pairs"].xindexes["pairs"]
+    assert first.indexes["pairs"].tolist() == ["20240101_20240113"]
+    with pytest.raises(ValueError, match="unique"):
+        view.isel(looks=[0, 0])
+    with pytest.raises(ValueError, match="unique"):
+        view.sel(looks=[(2, 3), (2, 3)])
+    with pytest.raises(ValueError, match=".+"):
+        first.isel(looks=0)

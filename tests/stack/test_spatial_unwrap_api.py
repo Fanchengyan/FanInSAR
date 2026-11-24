@@ -339,8 +339,8 @@ def test_replaced_ifg_blocks_analysis_until_unwrap_reruns(tmp_path: Path) -> Non
     )
 
 
-def test_stack_unwrap_rejects_unplanned_pair_products(tmp_path: Path) -> None:
-    """An IFG product for a Pair outside the plan blocks unwrap entirely."""
+def test_stack_unwrap_ignores_unplanned_pair_products(tmp_path: Path) -> None:
+    """Unplanned IFGs do not prevent unwrapping the complete planned graph."""
     stack = _stack_with_ifg(tmp_path)
     phase = np.full((2, 3), 0.3, dtype=np.float32)
     write_ifg_artifact(
@@ -354,13 +354,20 @@ def test_stack_unwrap_rejects_unplanned_pair_products(tmp_path: Path) -> None:
         coherence=np.ones_like(phase),
     )
 
-    with pytest.raises(InvalidProcessingStateError, match="Pair set"):
-        stack.unwrap(_IdentityUnwrapper())
-    assert not (
+    stack.unwrap(_IdentityUnwrapper())
+    assert (
         stack.config.work_dir
         / "ifg"
         / "ml_1x1"
         / "20240101_20240113"
+        / "unwrap"
+        / "item.json"
+    ).exists()
+    assert not (
+        stack.config.work_dir
+        / "ifg"
+        / "ml_1x1"
+        / "20240101_20240125"
         / "unwrap"
         / "item.json"
     ).exists()

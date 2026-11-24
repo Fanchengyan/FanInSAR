@@ -2268,6 +2268,7 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
         Use ``.fis`` for FanInSAR source-aware operations.
         """
         from faninsar.network.readers._indexed import InterferogramDataset
+        from faninsar.network.readers._product_indexes import bind_look_index
 
         dataset = self._interferogram_collection().as_dataset()
         provider = self._interferogram_provider()
@@ -2275,7 +2276,11 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
             not dataset.data_vars or any(size == 0 for size in dataset.sizes.values())
         ) and not provider.available_looks:
             return None
-        view = InterferogramDataset.from_dataset(dataset)
+        view = InterferogramDataset.from_dataset(
+            bind_look_index(dataset, [provider.looks], scalar=True),
+            source=getattr(dataset, "_faninsar_source", None),
+            supports=getattr(dataset, "_faninsar_supports", {}),
+        )
         view._bind_looks_provider(provider)
         return view
 
@@ -8163,8 +8168,8 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
         Raises
         ------
         InvalidProcessingStateError
-            If a planned Pair has no IFG product for the requested looks, an
-            unplanned one exists, or the products do not share one grid.
+            If a planned Pair has no IFG product for the requested looks,
+            or the planned products do not share one grid.
 
         """
         from faninsar.io.storage.ifg_store import InterferogramArtifactStore
@@ -8190,11 +8195,11 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
                 path.parent.parent.name for path in root.glob(f"*/p{polygon}/item.json")
             )
             pair_dir = None
-        if sorted(expected_ids) != discovered_ids:
+        missing_ids = sorted(set(expected_ids) - set(discovered_ids))
+        if missing_ids:
             reject_invalid_state(
-                "Stack IFG product Pair set does not exactly match the planned "
-                f"network: expected={sorted(expected_ids)!r}, "
-                f"discovered={discovered_ids!r}"
+                "Stack IFG product Pair set is missing planned network members: "
+                f"missing={missing_ids!r}, discovered={discovered_ids!r}"
             )
         if pair_dir is None:
             stores = [

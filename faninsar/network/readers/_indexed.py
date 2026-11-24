@@ -4833,10 +4833,72 @@ class InterferogramDataset(_ProductDataset):
     @property
     def available_looks(self) -> list[Look]:
         """Return range-first looks available to this view."""
+        provider = getattr(self, "_faninsar_looks_provider", None)
+        if provider is not None and self._catalog_unchanged():
+            return provider.available_looks
         index = self.xindexes.get("looks")
         if isinstance(index, BoundLooks):
             return list(index.values)
         return self._looks_provider().available_looks
+
+    def _catalog_unchanged(self) -> bool:
+        """Check that a catalog capability still describes this exact view."""
+        original = getattr(self, "_faninsar_looks_variables", {})
+        return original.keys() == self._variables.keys() and all(
+            self._variables[name] is variable and variable._data is data
+            for name, (variable, data) in original.items()
+        )
+
+    def _select_catalog(
+        self, operation: str, indexers: Mapping[Any, Any], **options: Any
+    ) -> InterferogramDataset:
+        """Resolve a fresh catalog look selector against all committed grids."""
+        provider = self._faninsar_looks_provider
+        if not self._catalog_unchanged():
+            message = "catalog look selection requires an unchanged view"
+            logger.error(message)
+            raise ValueError(message)
+        remaining = dict(indexers)
+        looks = remaining.pop("looks")
+        from faninsar.core.sar_tools import normalize_look_selection
+        from faninsar.network.readers._product_indexes import bind_look_index
+
+        available = provider.available_looks
+        scalar = isinstance(looks, int | np.integer) and not isinstance(looks, bool)
+        if operation == "sel":
+            normalized, scalar = normalize_look_selection(looks)
+            if (
+                options.get("method") is not None
+                or options.get("tolerance") is not None
+            ):
+                message = "look selection supports exact labels only"
+                logger.error(message)
+                raise ValueError(message)
+            look = normalized[0] if scalar else None
+        else:
+            look = available[looks] if scalar else None
+        if scalar:
+            if look not in available:
+                logger.error("look is unavailable: %s", look)
+                raise KeyError(look)
+            if look == provider.looks and "pairs" in self.coords:
+                leaf = self
+            else:
+                selected_provider = provider.sel(looks=look)
+                leaf = _catalog_leaf(provider._stack, selected_provider)
+            source = getattr(leaf, "_faninsar_source", None)
+            supports = getattr(leaf, "_faninsar_supports", {})
+            selected = InterferogramDataset.from_dataset(
+                bind_look_index(leaf, [look], scalar=True),
+                source=source,
+                supports=supports,
+            )
+        else:
+            inventory = build_stack_look_inventory(provider._stack, provider)
+            selected = getattr(inventory, operation)({"looks": looks}, **options)
+        if remaining:
+            selected = getattr(selected, operation)(remaining, **options)
+        return selected
 
     def _select_inventory(
         self, operation: str, indexers: Mapping[Any, Any] | None, **options: Any
@@ -4900,6 +4962,18 @@ class InterferogramDataset(_ProductDataset):
         **indexers_kwargs: Any,
     ) -> Self:
         """Select inventory positions or raster positions on a single grid."""
+        combined = dict(indexers or {})
+        combined.update(indexers_kwargs)
+        if (
+            "looks" in combined
+            and getattr(self, "_faninsar_looks_provider", None) is not None
+        ):
+            return cast(
+                "Self",
+                self._select_catalog(
+                    "isel", combined, drop=drop, missing_dims=missing_dims
+                ),
+            )
         if getattr(self, "_faninsar_look_leaves", None) is not None:
             return cast(
                 "Self",
@@ -4946,41 +5020,14 @@ class InterferogramDataset(_ProductDataset):
                 drop=drop,
                 **indexers_kwargs,
             )
-        if isinstance(self.xindexes.get("looks"), BoundLooks):
-            return super().sel(combined, method=method, tolerance=tolerance, drop=drop)
-        combined = dict(combined)
-        looks = combined.pop("looks")
-        provider = getattr(self, "_faninsar_looks_provider", None)
-        original = getattr(self, "_faninsar_looks_variables", {})
-        unchanged = original.keys() == self._variables.keys() and all(
-            self._variables[name] is variable and variable._data is data
-            for name, (variable, data) in original.items()
-        )
-        if provider is None or not unchanged:
-            message = "switching looks requires an unsliced Stack interferogram view"
-            logger.error(message)
-            raise ValueError(message)
-        from faninsar.core import coerce_looks
-
-        try:
-            resolved = coerce_looks(looks)
-        except (TypeError, ValueError):
-            logger.exception("invalid range-first looks: %r", looks)
-            raise
-        selected_provider = provider.sel(looks=resolved)
-        collection = build_interferogram_collection(provider._stack, selected_provider)
-        result = cast("InterferogramDataset", collection.as_dataset())
-        if not result.data_vars:
-            message = f"no committed interferograms for looks {resolved} in this Stack"
-            logger.error(message)
-            raise ValueError(message)
-        result._bind_looks_provider(selected_provider)
-        if combined:
+        if getattr(self, "_faninsar_looks_provider", None) is not None:
             return cast(
                 "Self",
-                result.sel(combined, method=method, tolerance=tolerance, drop=drop),
+                self._select_catalog(
+                    "sel", combined, method=method, tolerance=tolerance, drop=drop
+                ),
             )
-        return cast("Self", result)
+        return super().sel(combined, method=method, tolerance=tolerance, drop=drop)
 
     if TYPE_CHECKING:
         bursts: xr.DataArray
@@ -5055,6 +5102,21 @@ def build_look_inventory(
     return result
 
 
+def _catalog_leaf(
+    stack: Stack, provider: StackInterferogramCollection
+) -> InterferogramDataset:
+    """Open one catalog grid, representing absent planned rows explicitly."""
+    leaf = cast(
+        "InterferogramDataset",
+        build_interferogram_collection(stack, provider).as_dataset(),
+    )
+    if "pairs" not in leaf.coords:
+        leaf = InterferogramDataset.from_dataset(
+            leaf.assign_coords(pairs=("pairs", np.array([], dtype=str)))
+        )
+    return leaf
+
+
 def build_stack_look_inventory(
     stack: Stack, provider: StackInterferogramCollection
 ) -> InterferogramDataset:
@@ -5062,8 +5124,7 @@ def build_stack_look_inventory(
     leaves = {}
     for look in provider.available_looks:
         selected = provider.sel(looks=look)
-        collection = build_interferogram_collection(stack, selected)
-        leaves[look] = cast("InterferogramDataset", collection.as_dataset())
+        leaves[look] = _catalog_leaf(stack, selected)
     return build_look_inventory(leaves)
 
 
