@@ -39,7 +39,7 @@ from typing import (
 import numpy as np
 import xarray as xr
 
-from faninsar.core.sar_tools import Look, coerce_looks, normalize_look_selection
+from faninsar.core.sar_tools import Look, Looks, coerce_looks, normalize_look_selection
 from faninsar.io.storage.ifg_store import (
     BURST_REPRESENTATION,
     MERGED_REPRESENTATION,
@@ -116,7 +116,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence
 
     from faninsar.core.acquisition import Acquisition
-    from faninsar.core.pair import Pairs
+    from faninsar.core.pair import Pair, Pairs
     from faninsar.data.query import BoundingBox, Points, Polygons
     from faninsar.io.storage.ifg_store import InterferogramArtifactStore
     from faninsar.io.storage.product import Product
@@ -1374,14 +1374,101 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
         """Return the installed local acquisition catalog."""
         return self._resolved_inputs().catalog
 
+    def _active_plan(self) -> tuple[tuple[str, ...], Pairs]:
+        """Read one atomically published plan, or the prepared defaults."""
+        from faninsar.core.pair import Pairs
+
+        inputs = self._resolved_inputs()
+        path = self.config.work_dir / "plan.json"
+        if not path.is_file():
+            return tuple(inputs.catalog.dates), inputs.pairs
+        with path.open(encoding="utf-8") as stream:
+            document = json.load(stream)
+        return tuple(document["dates"]), Pairs.from_names(document["pairs"])
+
+    @property
+    def dates(self) -> tuple[str, ...]:
+        """Return the dates in the active processing plan."""
+        return self._active_plan()[0]
+
     @property
     def pairs(self) -> Pairs:
-        """Return the resolved interferogram network."""
-        return self._resolved_inputs().pairs
+        """Return the interferogram graph in the active processing plan."""
+        return self._active_plan()[1]
 
-    @pairs.setter
-    def pairs(self, value: Pairs) -> None:
-        self._inputs_state = replace(self._resolved_inputs(), pairs=value)
+    def set_plan(
+        self,
+        *,
+        dates: Sequence[str] | None = None,
+        pairs: Pair | Pairs | str | Iterable[Pair | str] | None = None,
+    ) -> Self:
+        """Atomically replace the default dates and interferogram graph.
+
+        Parameters
+        ----------
+        dates : sequence of str, optional
+            Unique available dates. Omission retains the current dates.
+        pairs : Pair, Pairs, str, or iterable of Pair or str, optional
+            Unique non-self edges within the resulting dates. Omission retains
+            existing edges whose endpoints remain in the selected dates.
+
+        Returns
+        -------
+        Stack
+            This Stack with the new durable plan.
+
+        Raises
+        ------
+        ValueError
+            If dates or edges are invalid or unavailable.
+
+        """
+        from faninsar.core.pair import normalize_pair_selection
+        from faninsar.stack.identity import _write_stack_document
+        from faninsar.stack.preparation import reentrant_writer_guard
+
+        with reentrant_writer_guard(self.config.work_dir):
+            current_dates, current_pairs = self._active_plan()
+            selected = list(current_dates if dates is None else dates)
+            if any(not isinstance(date, str) for date in selected):
+                reject("plan dates must be date strings", ValueError, logger=logger)
+            if len(set(selected)) != len(selected):
+                reject("plan dates must be unique", ValueError, logger=logger)
+            unavailable = set(selected) - set(self.catalog.dates)
+            if unavailable:
+                reject(
+                    f"plan dates are unavailable: {sorted(unavailable)}",
+                    ValueError,
+                    logger=logger,
+                )
+            selected = sorted(selected)
+            if pairs is None:
+                edges = [
+                    edge
+                    for edge in _iter_pair_dates(current_pairs)
+                    if set(edge) <= set(selected)
+                ]
+            else:
+                graph, _ = normalize_pair_selection(pairs, unique=True)
+                edges = _iter_pair_dates(graph)
+            if any(first == second for first, second in edges):
+                reject("plan pairs must not be self edges", ValueError, logger=logger)
+            if len(set(edges)) != len(edges):
+                reject("plan pairs must be unique", ValueError, logger=logger)
+            if any(
+                first not in selected or second not in selected
+                for first, second in edges
+            ):
+                reject(
+                    "plan pair endpoints must belong to plan dates",
+                    ValueError,
+                    logger=logger,
+                )
+            _write_stack_document(
+                self.config.work_dir / "plan.json",
+                {"dates": selected, "pairs": [f"{a}_{b}" for a, b in sorted(edges)]},
+            )
+        return self
 
     @property
     def misreg_pairs(self) -> Pairs:
@@ -2240,7 +2327,7 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
             "work_dir": str(work),
             "reference": self.reference,
         }
-        planned_dates = sorted(self.catalog.paths)
+        planned_dates = list(self.dates)
         scene_stale: list[str] = []
         scene_committed: list[str] = []
         try:
@@ -6075,6 +6162,10 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
         persisted secondary is reused only while it is bound to the current
         Reference and its coregistration identity matches this request.
 
+        With no ``dates`` argument, process non-Reference dates in the active
+        plan. Explicit available dates override that default for this call
+        without changing the plan. The Reference remains an internal anchor.
+
         This stage does **not** form interferograms and never measures NESD.
         ``coreg_mode="nesd"`` requires :attr:`date_misreg` unless measure
         warned and skipped because the selection had no overlap windows.
@@ -6083,6 +6174,24 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
         ``merge=True`` publishes a distinct ``coreg/merged/<date>`` product
         through ``merge_bursts`` without overwriting the burst inputs.
         """
+        target_dates = (
+            list(dates)
+            if dates is not None
+            else [d for d in self.dates if d != self.reference]
+        )
+        if len(set(target_dates)) != len(target_dates) or any(
+            date not in self.catalog.paths for date in target_dates
+        ):
+            reject(
+                "coregistration dates must be unique and available",
+                ValueError,
+                logger=logger,
+            )
+        if self.reference in target_dates:
+            reject_invalid_state(
+                "coregister_scenes dates must not include the Reference; its "
+                "scene product is computed once for the whole Stack"
+            )
         if merge:
             self._require_scene_merge_kernel()
         self._ensure_prepared()
@@ -6104,16 +6213,6 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
                     retry="rerun measure_misreg to retry only this edge",
                 )
         blocked_dates = set(self._misreg_blocked_dates())
-        target_dates = (
-            list(dates)
-            if dates is not None
-            else [d for d in self.catalog.dates if d != self.reference]
-        )
-        if self.reference in target_dates:
-            reject_invalid_state(
-                "coregister_scenes dates must not include the Reference; its "
-                "scene product is computed once for the whole Stack"
-            )
         orbit_paths = self.config.extra.get("orbit_paths")
         if orbit_paths is not None and not isinstance(orbit_paths, dict):
             reject_invalid_state(
@@ -6624,25 +6723,6 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
         current = self._date_correction_signature(date_id)
         return stored is not None and current is not None and stored == current
 
-    def _bind_multilook(self, looks: Look | tuple[int, int]) -> None:
-        """Adopt one range-first look pair as the session default and persist it.
-
-        ``form_interferograms(multilook=...)`` is a per-call override that
-        used to leave :attr:`StackConfig.multilook` (and ``stack.json``) on
-        the construction default.  Reopen then looked for the default
-        ``ifg/ml_RxA`` while products lived under the explicit view.  A single
-        explicit look pair becomes the science value for later unwrap,
-        inversion, and identity.
-        """
-        adopted = coerce_looks(looks)
-        current = self.config.multilook
-        if adopted == current:
-            return
-        self.config.multilook = adopted
-        from faninsar.stack.identity import save_stack_identity
-
-        save_stack_identity(self)
-
     def _persist_nlooks_divisor(self) -> None:
         """Write the live unwrap coefficient into ``stack.json``.
 
@@ -6660,25 +6740,27 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
     def form_interferograms(
         self,
         *,
-        pairs: Pairs | None = None,
-        multilook: (
-            Look | tuple[int, int] | list[Look | tuple[int, int]] | None
-        ) = None,
+        pairs: Pair | Pairs | str | Iterable[Pair | str] | None = None,
+        multilook: Look
+        | Looks
+        | tuple[int, int]
+        | Iterable[Look | tuple[int, int]]
+        | None = None,
         coherence_window: tuple[int, int] | None = None,
         phase_filter: PhaseFilter | None = _DEFAULT_PHASE_FILTER,
         goldstein_alpha: float | None = None,
         overwrite: bool = False,
         merge: bool = True,
-    ) -> Self:
+    ) -> InterferogramDataset:
         """Form wrapped interferograms from persisted Reference-aligned scenes.
 
         Parameters
         ----------
-        pairs : Pairs, optional
-            Pair graph to form. ``None`` uses the Stack graph fixed at
-            construction. Pair endpoints are acquisition dates; their order is
-            canonicalized by :class:`~faninsar.core.pair.Pairs`.
-        multilook : Look, tuple[int, int], or list of them, optional
+        pairs : Pair, Pairs, str, or iterable, optional
+            Pair graph to form. ``None`` uses the active Stack plan; an
+            explicit graph is a per-call override and does not change the plan.
+            Pair endpoints are acquisition dates, ordered chronologically.
+        multilook : Look, Looks, tuple, or iterable, optional
             One or more range-first true boxcar look factors: range looks
             apply to columns and azimuth looks to rows. ``None`` uses
             :attr:`StackConfig.multilook`, whose default is
@@ -6722,9 +6804,9 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
 
         Returns
         -------
-        Stack
-            This Stack, with complete IFG product directories appended to its
-            product set.
+        InterferogramDataset
+            The newly selected product. Scalar looks return a grid leaf;
+            look vectors return an inventory of independent grids.
 
         Raises
         ------
@@ -6761,22 +6843,34 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
         coherence_window = validate_coherence_window(coherence_window)
         self._resolved_inputs()
 
+        from faninsar.core.pair import normalize_pair_selection
         from faninsar.processing.runtime.resources import (
             ResourceAdmissionLedger,
             estimate_formation_resources,
             reserve_estimate,
         )
 
-        # A subset of the plan forms only the requested Pairs; Pairs outside
-        # the plan extend it (and rewrite stack.json) first.
-        if pairs is not None:
-            self._extend_plan(pairs)
-            use_pairs = pairs
-        else:
-            use_pairs = self.pairs
-        looks_list = _normalize_multilook(multilook or self.config.multilook)
-        if multilook is not None and len(looks_list) == 1:
-            self._bind_multilook(looks_list[0])
+        use_pairs, _ = normalize_pair_selection(
+            pairs if pairs is not None else self.pairs, unique=True
+        )
+        edges = _iter_pair_dates(use_pairs)
+        if len(set(edges)) != len(edges) or any(a == b for a, b in edges):
+            reject(
+                "formation pairs must be unique non-self edges",
+                ValueError,
+                logger=logger,
+            )
+        if any(
+            a not in self.catalog.paths or b not in self.catalog.paths for a, b in edges
+        ):
+            reject(
+                "formation pair endpoints must be available", ValueError, logger=logger
+            )
+        looks_list, scalar_look = normalize_look_selection(
+            multilook if multilook is not None else self.config.multilook
+        )
+        if not looks_list:
+            reject("formation requires at least one look", ValueError, logger=logger)
         # ``goldstein_alpha`` remains an internal transition path for existing
         # callers.  The public MVP API is ``phase_filter``; an explicit filter
         # (including None) always takes precedence over the old scalar option.
@@ -7108,29 +7202,42 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
                             ),
                         )
                         self.ifg_dirs.append(sub)
-        return self
+        return self._formation_result(use_pairs, looks_list, scalar_look, merge=merge)
 
-    def _extend_plan(self, pairs: Pairs) -> None:
-        """Add Pairs outside the plan to the planned Pair network.
-
-        A subset of the plan never shrinks it; the identity is rewritten so
-        the extended plan survives a reopen.
-        """
-        from faninsar import Pairs as PairsType
-
-        current = set(_iter_pair_dates(self.pairs))
-        requested = _iter_pair_dates(pairs)
-        added = [pair for pair in requested if pair not in current]
-        if not added:
-            return
-        merged = sorted(current | set(requested))
-        self.pairs = PairsType.from_names([f"{a}_{b}" for a, b in merged])
-        logger.info(
-            "Extended the planned Pair network with %s", [f"{a}_{b}" for a, b in added]
+    def _formation_result(
+        self, pairs: Pairs, looks: Looks, scalar: bool, *, merge: bool
+    ) -> InterferogramDataset:
+        """Open exactly the products produced by this call, including overrides."""
+        from faninsar.network.readers._indexed import (
+            InterferogramDataset,
+            build_interferogram_collection,
+            build_look_inventory,
         )
-        from faninsar.stack.identity import save_stack_identity
+        from faninsar.network.readers._product_indexes import bind_look_index
+        from faninsar.network.readers.stack import (
+            StackInterferogramCollection,
+            _Selection,
+        )
 
-        save_stack_identity(self)
+        leaves = {}
+        for look in looks:
+            provider = StackInterferogramCollection(
+                self,
+                _Selection(
+                    looks=look,
+                    pairs=pairs.copy(),
+                    representation="merged" if merge else "burst",
+                ),
+            )
+            leaves[look] = build_interferogram_collection(self, provider).as_dataset()
+        if not scalar:
+            return build_look_inventory(leaves)
+        leaf = leaves[looks[0]]
+        return InterferogramDataset.from_dataset(
+            bind_look_index(leaf, [looks[0]], scalar=True),
+            source=getattr(leaf, "_faninsar_source", None),
+            supports=getattr(leaf, "_faninsar_supports", {}),
+        )
 
     def _refresh_network(self) -> None:
         """Rebuild the Network index from the committed products.
@@ -8234,13 +8341,6 @@ def _network_snapshot_id(stores: Sequence[InterferogramArtifactStore]) -> str:
         if store.has_unwrap_ion():
             components.append(f"unwrap_ion:{store.unwrap_ion_product().write_id}")
     return hashlib.sha256("|".join(sorted(components)).encode("utf-8")).hexdigest()
-
-
-def _normalize_multilook(
-    multilook: Look | tuple[int, int] | Iterable[Look | tuple[int, int]],
-) -> list[Look]:
-    """Accept one range-first look pair or an iterable of look pairs."""
-    return list(normalize_look_selection(multilook)[0])
 
 
 def _scale_geo_artifact_transform(

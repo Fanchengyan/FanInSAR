@@ -315,10 +315,10 @@ def test_verify_detects_a_damaged_payload(tmp_path: Path) -> None:
     assert problems == [f"{scene}: f0_IW1_b0"]
 
 
-def test_form_interferograms_pairs_outside_the_plan_extend_it(
+def test_form_interferograms_pairs_outside_the_plan_are_per_call(
     tmp_path: Path,
 ) -> None:
-    """``pairs=`` with a Pair outside the plan extends it and rewrites stack.json."""
+    """An explicit Pair outside the plan does not change durable defaults."""
     from faninsar.processing.unwrapping.irls import SpatialIRLS
 
     stack = _stack(tmp_path, dates=("20240101", "20240113", "20240125"), name="extend")
@@ -328,18 +328,13 @@ def test_form_interferograms_pairs_outside_the_plan_extend_it(
     )
     assert document["pairs"] == ["20240101_20240113", "20240113_20240125"]
 
-    # The requested Pair is outside the plan: the plan extends and the IFG
-    # product for the new Pair alone is committed.
+    # Only the requested out-of-plan Pair is committed.
     stack.form_interferograms(pairs=Pairs.from_names(["20240101_20240125"]))
 
     document = json.loads(
         (stack.config.work_dir / STACK_JSON_NAME).read_text(encoding="utf-8")
     )
-    assert sorted(document["pairs"]) == [
-        "20240101_20240113",
-        "20240101_20240125",
-        "20240113_20240125",
-    ]
+    assert sorted(document["pairs"]) == ["20240101_20240113", "20240113_20240125"]
     committed = sorted(
         path.parent.name
         for path in (stack.config.work_dir / "ifg" / "ml_1x1").glob("*/item.json")
