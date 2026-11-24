@@ -202,3 +202,4 @@ def test_displacement_export_units_are_metres(tmp_path: Path) -> None:
         np.testing.assert_allclose(dataset.displacement_cumulative_m, values)
         assert dataset.displacement_cumulative_m.attrs["units"] == "m"
         np.testing.assert_array_equal(dataset.valid_pixel_mask, result.valid_pixel_mask)
+        assert dataset.valid_pixel_mask.attrs["units"] == "1"

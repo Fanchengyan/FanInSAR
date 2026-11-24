@@ -76,6 +76,11 @@ def timeseries_properties(result: TimeSeries) -> dict[str, Any]:
         "faninsar:dates": list(result.dates),
     }
     metadata = _json_safe_metadata(dict(result.metadata))
+    if (
+        result.displacement_cumulative_m is not None
+        or result.displacement_increments_m is not None
+    ):
+        metadata["displacement_unit"] = "metre"
     if metadata:
         properties["faninsar:metadata"] = metadata
     if result.spatial is not None:
@@ -321,10 +326,16 @@ def write_timeseries_product(
         for name, field in _ARRAY_FIELDS.items()
         if getattr(result, field) is not None
     }
+    metadata = dict(result.metadata)
+    if (
+        result.displacement_cumulative_m is not None
+        or result.displacement_increments_m is not None
+    ):
+        metadata["displacement_unit"] = "metre"
     attrs: dict[str, Any] = {
         "pair_ids": list(result.pair_ids),
         "dates": list(result.dates),
-        "metadata": _json_safe_metadata(result.metadata),
+        "metadata": _json_safe_metadata(metadata),
     }
     if result.spatial is not None:
         attrs["spatial"] = result.spatial.to_dict()
@@ -348,13 +359,16 @@ def write_timeseries_product(
     return product.path
 
 
-def read_timeseries(path: str | Path) -> TimeSeries:
+def read_timeseries(path: str | Path, *, trusted_legacy_m: bool = False) -> TimeSeries:
     """Read one committed time-series product.
 
     Parameters
     ----------
     path : str or pathlib.Path
         Product directory written by :func:`write_timeseries_product`.
+    trusted_legacy_m : bool, optional
+        Explicitly trust unitless legacy canonical ``_m`` arrays as metres.
+        Use only for products whose FanInSAR provenance is independently known.
 
     Returns
     -------
@@ -389,10 +403,15 @@ def read_timeseries(path: str | Path) -> TimeSeries:
         reject_invalid_state(f"time-series product is missing arrays: {missing}")
     metadata = dict(attrs.get("metadata", {}))
     unit = metadata.get("displacement_unit")
-    if any(
+    has_displacement = any(
         name in group
         for name in ("displacement_increments_m", "displacement_cumulative_m")
-    ) and unit not in (None, "m", "metre", "meter"):
+    )
+    if has_displacement and unit is None and not trusted_legacy_m:
+        reject_invalid_state(
+            "unitless legacy displacement requires explicit trusted_legacy_m=True"
+        )
+    if has_displacement and unit not in (None, "m", "metre", "meter"):
         reject_invalid_state("canonical displacement _m arrays have conflicting units")
     spatial = attrs.get("spatial")
     return TimeSeries(

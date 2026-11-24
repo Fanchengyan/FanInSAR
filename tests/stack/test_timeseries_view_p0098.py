@@ -85,7 +85,7 @@ def test_committed_view_reference_selection_and_staleness(tmp_path: Path) -> Non
     view = stack.timeseries
     assert view is not None
     assert view.attrs["reference"]["policy"] == "common"
-    assert view.attrs["validity_status"] == "unknown"
+    assert view.attrs["validity_status"] == "available"
     assert (
         view.los_displacement.isel(dates=[2, 0]).attrs["reference"]["policy"]
         == "common"
@@ -133,3 +133,28 @@ def test_ion_branch_visibility(tmp_path: Path) -> None:
     assert stack.timeseries is not None
     stack.network.invert(phase="unwrapped_ion")
     assert stack.timeseries is not None
+
+
+def test_stack_reads_its_unitless_legacy_product(tmp_path: Path) -> None:
+    """A Stack can reopen its own legacy canonical result with bound inputs."""
+    import zarr
+
+    from faninsar.timeseries.io import read_timeseries
+
+    stack = _stack(tmp_path, dates=("20240101", "20240113"))
+    _write_geo_unwrapped(stack, {"20240101_20240113": np.ones((1, 1))})
+    result = stack.invert_timeseries()
+    path = stack.config.work_dir / "timeseries"
+    group = zarr.open_group(str(path / "timeseries.zarr"), mode="a")
+    metadata = dict(group.attrs["metadata"])
+    metadata.pop("displacement_unit")
+    group.attrs["metadata"] = metadata
+    with pytest.raises(InvalidProcessingStateError, match="trusted_legacy_m"):
+        read_timeseries(path)
+    np.testing.assert_allclose(
+        stack.timeseries.los_displacement, result.los_displacement
+    )
+    np.testing.assert_allclose(
+        Stack.open(stack.config.work_dir).timeseries.los_displacement,
+        result.los_displacement,
+    )

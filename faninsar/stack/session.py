@@ -1905,7 +1905,7 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
         if not (target / "item.json").is_file():
             return None
         product = open_product(target, kind="timeseries")
-        result = read_timeseries(target)
+        result = read_timeseries(target, trusted_legacy_m=True)
         if (
             not product.inputs
             or len(result.pair_ids) != len(set(result.pair_ids))
@@ -7685,7 +7685,7 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
                     requested_definition,
                 )
             ):
-                return read_timeseries(target)
+                return read_timeseries(target, trusted_legacy_m=True)
             reject_invalid_state(
                 "the time-series product is bound to other unwrap products or a "
                 "different reference-point definition; pass overwrite=True to "

@@ -208,3 +208,29 @@ def test_conflicting_legacy_unit_is_rejected(tmp_path: Path) -> None:
     group.attrs["metadata"] = {"displacement_unit": "mm"}
     with pytest.raises(InvalidProcessingStateError, match="conflicting units"):
         read_timeseries(path)
+
+
+def test_unitless_legacy_requires_explicit_trust(tmp_path: Path) -> None:
+    """The public reader accepts legacy metres only with explicit provenance trust."""
+    import zarr
+
+    from faninsar.processing.errors import InvalidProcessingStateError
+
+    original = _result()
+    path = write_timeseries_product(original, tmp_path / "legacy")
+    group = zarr.open_group(str(path / "timeseries.zarr"), mode="a")
+    metadata = dict(group.attrs["metadata"])
+    metadata.pop("displacement_unit")
+    group.attrs["metadata"] = metadata
+    with pytest.raises(InvalidProcessingStateError, match="trusted_legacy_m"):
+        read_timeseries(path)
+    trusted = read_timeseries(path, trusted_legacy_m=True)
+    np.testing.assert_allclose(
+        trusted.los_displacement, original.los_displacement, equal_nan=True
+    )
+    rewritten = write_timeseries_product(trusted, tmp_path / "rewritten")
+    np.testing.assert_allclose(
+        read_timeseries(rewritten).los_displacement,
+        original.los_displacement,
+        equal_nan=True,
+    )

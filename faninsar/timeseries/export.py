@@ -301,7 +301,11 @@ def _write_netcdf(result: TimeSeries, root: Path, *, overwrite: bool) -> Path:
     )
     for name in dataset.data_vars:
         dataset[name].attrs["units"] = (
-            "m" if name.startswith("displacement_") else "rad"
+            "m"
+            if name.startswith("displacement_")
+            else "1"
+            if name == "valid_pixel_mask"
+            else "rad"
         )
     dataset.to_netcdf(root / "timeseries.nc")
     _write_stac(result, root, {"timeseries": ("timeseries.nc", "application/netcdf")})
