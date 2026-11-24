@@ -60,3 +60,21 @@ def test_manual_timeseries_and_units(tmp_path):
     leaf = stack.timeseries.trial
     np.testing.assert_array_equal(leaf.los_displacement.values, [1, 2])
     assert leaf.los_displacement.attrs["units"] == "mm"
+
+
+def test_corrected_product_normal_workflow(tmp_path):
+    """A corrected named scene forms and publishes an analyzable IFG."""
+    from faninsar import VariableRole
+
+    stack = _stack_with_ifg(tmp_path)
+    source = stack.scenes.default
+    corrected = stack.add_scenes("corrected", source)
+    corrected = corrected.add_variable(
+        "phase_corrected", source.phase, role=VariableRole.PHASE
+    )
+    trial = corrected.form_interferograms(phase="phase_corrected", multilook=(1, 1))
+    committed = stack.add_interferograms("corrected", trial)
+    unwrapped = committed.unwrap(method="irls", irls_kwargs={"device": "cpu"})
+    result = unwrapped.invert_timeseries()
+    output = stack.add_timeseries("corrected", result.to_dataset())
+    assert output.identical(stack.timeseries["corrected"])
