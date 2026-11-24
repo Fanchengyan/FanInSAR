@@ -1335,7 +1335,12 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
                     group = self._product_group(name)
                     for product_name in group:
                         group_children[product_name] = xr.DataTree(group[product_name])
-                    children[name] = xr.DataTree(children=group_children)
+                    group_data = (
+                        dataset
+                        if dataset.attrs.get("representation") == "unavailable"
+                        else None
+                    )
+                    children[name] = xr.DataTree(group_data, children=group_children)
                 timeseries_children = {}
                 current_timeseries = self._default_timeseries()
                 if current_timeseries is not None:

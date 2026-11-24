@@ -109,8 +109,10 @@ def test_configured_stack_can_show_an_empty_tree(tmp_path: Path) -> None:
     assert isinstance(reopened, xr.DataTree)
     _assert_stack_headers(reopened)
     assert not reopened.data_ready
-    assert not reopened.scenes.data_vars
-    assert not reopened.interferograms.data_vars
+    with pytest.raises(KeyError, match="No default"):
+        _ = reopened.scenes.default
+    with pytest.raises(KeyError, match="No default"):
+        _ = reopened.interferograms.default
     for width in (35, 40, 80):
         for max_rows in (4, 12):
             with xr.set_options(display_width=width, display_max_rows=max_rows):
@@ -119,8 +121,8 @@ def test_configured_stack_can_show_an_empty_tree(tmp_path: Path) -> None:
                         repr(reopened).partition("\n")[2]
                         == xr.DataTree.__repr__(reopened).partition("\n")[2]
                     )
-    assert reopened["/scenes"].dataset.identical(reopened.scenes)
-    assert reopened["/interferograms"].dataset.identical(reopened.interferograms)
+    assert not reopened["/scenes"].children
+    assert not reopened["/interferograms"].children
 
 
 def test_stack_display_preserves_native_tree_body_and_escapes_name(
@@ -165,14 +167,14 @@ def test_s1_tree_and_typed_leaves_compute_only_on_request(
     stack = S1Stack.open(s1_stack.config.work_dir)
 
     assert isinstance(stack, xr.DataTree)
-    assert isinstance(stack.scenes, xr.Dataset)
-    assert isinstance(stack.interferograms, xr.Dataset)
-    assert isinstance(stack.scenes.slc, xr.DataArray)
-    assert isinstance(stack.interferograms.wrapped_phase, xr.DataArray)
-    assert callable(stack.scenes.fis.merge_bursts)
-    assert callable(stack.interferograms.fis.to_cog)
-    assert is_dask_collection(stack.scenes.slc.data)
-    assert is_dask_collection(stack.interferograms.wrapped_phase.data)
+    assert isinstance(stack.scenes.default, xr.Dataset)
+    assert isinstance(stack.interferograms.default, xr.Dataset)
+    assert isinstance(stack.scenes.default.slc, xr.DataArray)
+    assert isinstance(stack.interferograms.default.wrapped_phase, xr.DataArray)
+    assert callable(stack.scenes.default.fis.merge_bursts)
+    assert callable(stack.interferograms.default.fis.to_cog)
+    assert is_dask_collection(stack.scenes.default.slc.data)
+    assert is_dask_collection(stack.interferograms.default.wrapped_phase.data)
     for width in (35, 40, 80):
         for max_rows in (4, 12):
             with xr.set_options(display_width=width, display_max_rows=max_rows):
@@ -184,16 +186,16 @@ def test_s1_tree_and_typed_leaves_compute_only_on_request(
     for display in (repr(stack), stack._repr_html_()):
         assert "scenes" in display
         assert "interferograms" in display
-    scenes = stack["/scenes"].to_dataset()
-    ifgs = stack["/interferograms"].to_dataset()
-    phase = stack.interferograms.wrapped_phase.sel(pairs=PAIR).isel(y=1, x=1)
+    scenes = stack["/scenes/default"].to_dataset()
+    ifgs = stack["/interferograms/default"].to_dataset()
+    phase = stack.interferograms.default.wrapped_phase.sel(pairs=PAIR).isel(y=1, x=1)
     assert is_dask_collection(phase.data)
     assert not reads
 
     np.testing.assert_allclose(phase.compute(), -np.pi / 2)
     assert reads
-    assert scenes.identical(stack.scenes)
-    assert ifgs.identical(stack.interferograms)
+    assert scenes.identical(stack.scenes.default)
+    assert ifgs.identical(stack.interferograms.default)
 
 
 def test_stack_rendering_refreshes_product_nodes_once(
@@ -322,14 +324,14 @@ def test_xarray_tree_operations_return_detached_snapshots(s1_stack: S1Stack) -> 
     assert snapshot.identical(s1_stack)
     assert copied.identical(s1_stack)
     assert "dates" not in selected["/scenes"].sizes
-    assert is_dask_collection(selected["/scenes/slc"].data)
+    assert is_dask_collection(selected["/scenes/default/slc"].data)
     assert mapped["/scenes"].attrs["mapped"]
     assert "mapped" not in s1_stack["/scenes"].attrs
 
     snapshot["/scenes"].attrs["local_edit"] = True
-    snapshot["/scenes"].coords["x"].attrs["local_edit"] = True
+    snapshot["/scenes/default"].coords["x"].attrs["local_edit"] = True
     assert "local_edit" not in s1_stack["/scenes"].attrs
-    assert "local_edit" not in s1_stack["/scenes"].coords["x"].attrs
+    assert "local_edit" not in s1_stack["/scenes/default"].coords["x"].attrs
 
 
 def test_successful_stage_updates_live_tree_and_failed_stage_preserves_it(
@@ -341,7 +343,7 @@ def test_successful_stage_updates_live_tree_and_failed_stage_preserves_it(
 
     s1_stack.form_interferograms(phase_filter=None)
 
-    assert s1_stack["/interferograms"].coords["pairs"].values.tolist() == [PAIR]
+    assert s1_stack["/interferograms/default"].coords["pairs"].values.tolist() == [PAIR]
     assert not initial["/interferograms"].data_vars
     committed = s1_stack.copy()
 
@@ -349,7 +351,9 @@ def test_successful_stage_updates_live_tree_and_failed_stage_preserves_it(
         s1_stack.form_interferograms()
 
     assert s1_stack.identical(committed)
-    assert s1_stack["/interferograms"].dataset.identical(s1_stack.interferograms)
+    assert s1_stack["/interferograms/default"].dataset.identical(
+        s1_stack.interferograms.default
+    )
 
 
 def test_lazy_snapshot_cannot_silently_read_a_replacement_generation(
@@ -358,7 +362,9 @@ def test_lazy_snapshot_cannot_silently_read_a_replacement_generation(
     """A deferred raster read fails after its generation is replaced."""
     s1_stack.form_interferograms(phase_filter=None)
     snapshot = s1_stack.copy()
-    phase_before = snapshot["/interferograms/wrapped_phase"].isel(pairs=0, y=1, x=1)
+    phase_before = snapshot["/interferograms/default/wrapped_phase"].isel(
+        pairs=0, y=1, x=1
+    )
     write_test_scene(
         s1_stack.config.work_dir,
         date_id=DATES[1],
@@ -366,7 +372,7 @@ def test_lazy_snapshot_cannot_silently_read_a_replacement_generation(
         payload=np.full((3, 4), -1j, dtype=np.complex64),
     )
     s1_stack.form_interferograms(phase_filter=None, overwrite=True)
-    phase_after = s1_stack.interferograms.wrapped_phase.isel(pairs=0, y=1, x=1)
+    phase_after = s1_stack.interferograms.default.wrapped_phase.isel(pairs=0, y=1, x=1)
 
     np.testing.assert_allclose(phase_after.compute(), np.pi / 2)
     with pytest.raises(InvalidProcessingStateError, match="replaced source"):
@@ -378,7 +384,7 @@ def test_stale_ifg_does_not_block_inspection_of_the_scene_tree(
 ) -> None:
     """A stale product is visible in the tree without breaking its siblings."""
     s1_stack.form_interferograms(phase_filter=None)
-    assert s1_stack.interferograms.sizes["pairs"] == 1
+    assert s1_stack.interferograms.default.sizes["pairs"] == 1
     write_test_scene(
         s1_stack.config.work_dir,
         date_id=DATES[1],
@@ -387,12 +393,12 @@ def test_stale_ifg_does_not_block_inspection_of_the_scene_tree(
     )
 
     assert "scenes" in repr(s1_stack)
-    assert s1_stack["/scenes"].sizes["dates"] == 2
+    assert s1_stack["/scenes/default"].sizes["dates"] == 2
     unavailable = s1_stack["/interferograms"]
     assert unavailable.attrs["representation"] == "unavailable"
     assert not unavailable.data_vars
     with pytest.raises(InvalidProcessingStateError, match="recompute the IFG"):
-        _ = s1_stack.interferograms
+        _ = s1_stack.interferograms.default
 
 
 def test_concurrent_initial_product_reads_return_complete_nodes(
@@ -411,11 +417,11 @@ def test_concurrent_initial_product_reads_return_complete_nodes(
 
     def observe() -> xr.Dataset:
         observing.set()
-        return s1_stack.scenes
+        return s1_stack.scenes.default
 
     monkeypatch.setattr(s1_stack, "_scene_collection", delayed_collection)
     with ThreadPoolExecutor(max_workers=2) as executor:
-        first = executor.submit(lambda: s1_stack.scenes)
+        first = executor.submit(lambda: s1_stack.scenes.default)
         try:
             assert building.wait(timeout=5), "collection admission did not start"
             second = executor.submit(observe)
@@ -445,9 +451,11 @@ def test_nisar_reopen_exposes_the_same_tree_paths(
         "<div class='xr-obj-type'>faninsar.NISARStack</div>" in reopened._repr_html_()
     )
     assert isinstance(reopened, xr.DataTree)
-    assert reopened.scenes.slc.dims == ("dates", "y", "x")
-    assert reopened.interferograms.wrapped_phase.dims == ("pairs", "y", "x")
-    assert is_dask_collection(reopened.scenes.slc.data)
-    assert is_dask_collection(reopened.interferograms.wrapped_phase.data)
-    assert reopened["/scenes"].dataset.identical(reopened.scenes)
-    assert reopened["/interferograms"].dataset.identical(reopened.interferograms)
+    assert reopened.scenes.default.slc.dims == ("dates", "y", "x")
+    assert reopened.interferograms.default.wrapped_phase.dims == ("pairs", "y", "x")
+    assert is_dask_collection(reopened.scenes.default.slc.data)
+    assert is_dask_collection(reopened.interferograms.default.wrapped_phase.data)
+    assert reopened["/scenes/default"].dataset.identical(reopened.scenes.default)
+    assert reopened["/interferograms/default"].dataset.identical(
+        reopened.interferograms.default
+    )
