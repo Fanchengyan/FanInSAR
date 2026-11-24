@@ -279,3 +279,49 @@ except RuntimeError:
             for stream in (process.stdin, process.stdout, process.stderr):
                 if stream is not None:
                     stream.close()
+
+
+def test_direct_write_streams_lazy_chunks(tmp_path: Path) -> None:
+    """Consume each lazy source chunk once without computing the full array."""
+    from dask import delayed
+
+    calls: list[int] = []
+
+    @delayed
+    def block(value: int) -> np.ndarray:
+        calls.append(value)
+        return np.full((4, 4), value, dtype="float32")
+
+    arrays = [
+        da.from_delayed(block(i), shape=(4, 4), dtype="float32") for i in range(4)
+    ]
+    data = xr.Dataset(
+        {"v": (("y", "x"), da.block([[arrays[0], arrays[1]], [arrays[2], arrays[3]]]))}
+    )
+    result = NamedProductStore(tmp_path).add("item", data)
+    assert sorted(calls) == [0, 1, 2, 3]
+    np.testing.assert_array_equal(
+        result.dataset.v.compute(),
+        np.block(
+            [
+                [np.zeros((4, 4)), np.ones((4, 4))],
+                [np.full((4, 4), 2), np.full((4, 4), 3)],
+            ]
+        ),
+    )
+
+
+def test_rejects_unsafe_names_and_symlinked_assets(tmp_path: Path) -> None:
+    """Reject traversal and symlinks before following an asset."""
+    store = NamedProductStore(tmp_path)
+    data = xr.Dataset({"v": (("x",), np.arange(3, dtype="float32"))})
+    for name in ("../escape", "/absolute", ".hidden", "manifest.json"):
+        with pytest.raises(ValueError, match="Unsafe"):
+            store.add(name, data)
+    snapshot = store.add("good", data)
+    asset = tmp_path / store._manifest(snapshot.version)["variables"]["v"]["asset"]
+    outside = tmp_path / "outside"
+    asset.rename(outside)
+    asset.symlink_to(outside, target_is_directory=True)
+    with pytest.raises(ValueError, match="Symlink"):
+        store.open("good")
