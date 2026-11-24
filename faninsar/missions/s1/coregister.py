@@ -2585,32 +2585,44 @@ def _stage_reference_footprint(
 ) -> None:
     """Persist burst footprints as one GeoJSON asset on the Reference scene."""
     import geopandas as gpd
-    from shapely.geometry import Polygon
 
     from faninsar.missions.s1.merge_layout import physical_burst_id
-    from faninsar.missions.s1.scene_bursts import official_absolute_burst_id
+    from faninsar.missions.s1.scene_bursts import (
+        _BoundSolve,
+        _burst_radar_corners,
+        _group_key,
+        _model_for_swath,
+        _polygons_from_groups,
+        official_absolute_burst_id,
+    )
 
-    rows: list[dict[str, object]] = []
-    for tag, unit in units.items():
-        ring = getattr(getattr(unit.scene, "burst", None), "footprint", None)
-        if not isinstance(ring, (list, tuple)) or len(ring) < 3:
+    entries = list(units.items())
+    solves = []
+    for index, (_, unit) in enumerate(entries):
+        swath, burst = unit.scene.swath, unit.scene.burst
+        model = _model_for_swath(swath)
+        if model is None:
             continue
-        geometry = Polygon(ring)
-        if geometry.is_empty:
+        corners = _burst_radar_corners(model, swath, burst)
+        if corners is None:
             continue
-        rows.append(
-            {
-                "tag": tag,
-                "burst_id": physical_burst_id(unit),
-                "absolute_burst_id": official_absolute_burst_id(
-                    getattr(unit.scene, "burst", None)
-                ),
-                "geometry": geometry,
-            }
+        solves.append(_BoundSolve(index, model, _group_key(model, swath), *corners))
+    geometries = _polygons_from_groups(solves, len(entries))
+    rows = [
+        {
+            "tag": tag,
+            "burst_id": physical_burst_id(unit),
+            "absolute_burst_id": official_absolute_burst_id(unit.scene.burst),
+            "geometry_method": "rdr2geo_four_corners",
+            "geometry": geometry,
+        }
+        for (tag, unit), geometry in zip(entries, geometries, strict=True)
+        if geometry is not None
+    ]
+    if rows:
+        writer.add_footprint(
+            gpd.GeoDataFrame(rows, geometry="geometry", crs="EPSG:4326")
         )
-    if not rows:
-        return
-    writer.add_footprint(gpd.GeoDataFrame(rows, geometry="geometry", crs="EPSG:4326"))
 
 
 def coregister_s1_scene(

@@ -105,9 +105,9 @@ def test_scene_merge_bursts_preserves_selected_physical_subset(
     stack = _scene_stack(tmp_path)
     view = stack.scenes
     assert isinstance(view, xr.Dataset)
-    assert view.indexes["bursts"].names == ["subswath", "burst_id"]
+    assert view.indexes["bursts"].names == ["bursts"]
 
-    selected = view.sel(bursts=[("IW1", FIRST_ID)]).isel(x=slice(0, 10))
+    selected = view.sel(bursts=[FIRST_ID]).isel(x=slice(0, 10))
     merged = selected.merge_bursts()
     assert isinstance(merged, xr.Dataset)
     assert "bursts" not in merged.dims
@@ -121,9 +121,8 @@ def test_scene_merge_bursts_preserves_selected_physical_subset(
     assert not support[:, 8:].any()
     assert not np.isclose(values, 2.0).any()
 
-    reduced = view.sel(subswath="IW1")
-    assert "burst_id" in reduced.dims
-    assert "bursts" not in reduced.dims
+    reduced = view.isel(bursts=view.subswath == "IW1")
+    assert "bursts" in reduced.dims
     reduced_merged = reduced.merge_bursts()
     reduced_values = reduced_merged.sel(dates=np.datetime64("2024-01-13"))["slc"].values
     np.testing.assert_allclose(reduced_values[:, :8], 1.0)
@@ -131,7 +130,7 @@ def test_scene_merge_bursts_preserves_selected_physical_subset(
 
     scalar = view.sel(dates=np.datetime64("2024-01-13"), drop=True)
     assert "dates" not in scalar.dims
-    scalar_merged = scalar.sel(bursts=[("IW1", FIRST_ID)]).merge_bursts()
+    scalar_merged = scalar.sel(bursts=[FIRST_ID]).merge_bursts()
     assert "dates" not in scalar_merged.dims
     assert scalar_merged.dims == {"y": 8, "x": 16}
     scalar_values = scalar_merged["slc"].values
@@ -148,11 +147,8 @@ def test_interferograms_expose_native_burst_axis_when_only_bursts_committed(
     view = stack.interferograms
     assert isinstance(view, xr.Dataset)
     assert view.dims == {"pairs": 1, "bursts": 2, "y": 8, "x": 16}
-    assert view.indexes["bursts"].names == ["subswath", "burst_id"]
-    assert view.indexes["bursts"].tolist() == [
-        ("IW1", FIRST_ID),
-        ("IW2", SECOND_ID),
-    ]
+    assert view.indexes["bursts"].names == ["bursts"]
+    assert view.indexes["bursts"].tolist() == [FIRST_ID, SECOND_ID]
     assert view.attrs["representation"] == "burst"
     assert "available_complex" not in view.coords
     assert view.available("complex").dims == ("pairs", "bursts")
@@ -165,9 +161,8 @@ def test_interferograms_expose_native_burst_axis_when_only_bursts_committed(
     np.testing.assert_allclose(second[:, 8:], 2.0)
     assert np.isnan(second[:, :8]).all()
 
-    subswath = view.sel(subswath="IW1")
-    assert "burst_id" in subswath.dims
-    assert subswath.indexes["burst_id"].tolist() == [FIRST_ID]
+    subswath = view.isel(bursts=view.subswath == "IW1")
+    assert subswath.indexes["bursts"].tolist() == [FIRST_ID]
 
     merged = view.merge_bursts()
     assert "bursts" not in merged.dims
@@ -176,7 +171,7 @@ def test_interferograms_expose_native_burst_axis_when_only_bursts_committed(
     np.testing.assert_allclose(merged_values[:, :8], 1.0)
     np.testing.assert_allclose(merged_values[:, 8:], 2.0)
 
-    selected = view.sel(bursts=[("IW1", FIRST_ID)])
+    selected = view.sel(bursts=[FIRST_ID])
     selected_merged = selected.merge_bursts()
     assert "bursts" not in selected_merged.dims
     selected_values = selected_merged.isel(pairs=0)["complex"].values

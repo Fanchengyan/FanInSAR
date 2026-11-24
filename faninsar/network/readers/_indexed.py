@@ -3,7 +3,7 @@
 The public :attr:`Stack.scenes` and :attr:`Stack.interferograms` views compose a
 real :class:`xarray.Dataset`: acquisition dates or canonical pairs live on
 dimensions, scientific quantities are data variables, and mission-native burst
-organization is a genuine :class:`pandas.MultiIndex`.  The existing collection
+organization uses complete physical burst IDs.  The existing collection
 classes remain private providers that own complete product semantics; this
 module only binds their lazy layers into one indexed view.
 
@@ -35,6 +35,7 @@ import pandas as pd
 import xarray as xr
 
 from faninsar.core.sar_tools import coerce_looks
+from faninsar.core.variable_role import VariableRole, validate_variable_role
 from faninsar.logging import setup_logger
 from faninsar.network.products import AssetKind
 from faninsar.network.readers._product_indexes import (
@@ -714,28 +715,15 @@ class IndexedCollection:
             burst_index = dataset.indexes.get(_BURST_AXIS)
             if isinstance(burst_index, pd.MultiIndex):
                 return [tuple(value) for value in burst_index.tolist()]
-            if "burst_id" in coordinates:
-                values = np.atleast_1d(np.asarray(coordinates["burst_id"].values))
-                if "subswath" in coordinates:
-                    raw_swath = coordinates["subswath"].values
-                    if np.ndim(raw_swath) == 0:
-                        swaths = [str(raw_swath)] * values.size
-                    else:
-                        raw_swaths = np.atleast_1d(np.asarray(raw_swath))
-                        if raw_swaths.size != values.size:
-                            reject_invalid_state(
-                                "burst subswath and burst_id axes do not align"
-                            )
-                        swaths = [str(value) for value in raw_swaths.tolist()]
-                else:
-                    swaths = [None] * values.size
-                return list(zip(swaths, values.tolist(), strict=True))
             if _BURST_AXIS in coordinates:
-                raw = coordinates[_BURST_AXIS].values
-                return [
-                    tuple(value) if isinstance(value, tuple) else (None, value)
-                    for value in np.atleast_1d(raw).tolist()
-                ]
+                values = np.atleast_1d(np.asarray(coordinates[_BURST_AXIS].values))
+                swath = coordinates.get("subswath")
+                if swath is None:
+                    return [(None, str(value)) for value in values]
+                swaths = np.atleast_1d(np.asarray(swath.values))
+                if len(swaths) != len(values):
+                    reject_invalid_state("burst subswath and ID axes do not align")
+                return [(str(a), str(b)) for a, b in zip(swaths, values, strict=True)]
         return None
 
     # ---- lazy value reads ----------------------------------------------
@@ -948,16 +936,8 @@ class IndexedCollection:
             elif axis == _PAIR_AXIS:
                 coords[axis] = (_PAIR_AXIS, [str(value) for value in labels])
             elif axis == _BURST_AXIS:
-                index = pd.MultiIndex.from_tuples(
-                    [
-                        (str(item[0]), str(item[1]))
-                        if isinstance(item, tuple) and len(item) == 2
-                        else (None, item)
-                        for item in labels
-                    ],
-                    names=("subswath", "burst_id"),
-                )
-                coords[axis] = (_BURST_AXIS, index)
+                coords[axis] = (_BURST_AXIS, [str(item[1]) for item in labels])
+                coords["subswath"] = (_BURST_AXIS, [str(item[0]) for item in labels])
         include_local = any("local_tag" in record for record in records.values())
         names = ["source_write_id"] + (["local_tag"] if include_local else [])
         shape = tuple(len(labels) for labels in labels_per_axis)
@@ -1124,9 +1104,33 @@ def _scene_selected_unit_tags(
     )
 
 
+def _assign_builtin_roles(specs: dict[str, _VariableSpec]) -> None:
+    """Record roles only for variables defined by the committed reader."""
+    roles = {
+        "slc": VariableRole.COMPLEX,
+        "complex": VariableRole.COMPLEX,
+        "complex_ion": VariableRole.COMPLEX,
+        "phase": VariableRole.PHASE,
+        "wrapped_phase": VariableRole.PHASE,
+        "wrapped_ion": VariableRole.PHASE,
+        "unwrapped_phase": VariableRole.UNWRAPPED_PHASE,
+        "unwrapped_ion": VariableRole.UNWRAPPED_PHASE,
+        "amplitude": VariableRole.AMPLITUDE,
+        "amplitude_ion": VariableRole.AMPLITUDE,
+        "intensity": VariableRole.INTENSITY,
+        "coherence": VariableRole.COHERENCE,
+        "connected_components": VariableRole.LABELS,
+        "connected_components_ion": VariableRole.LABELS,
+        "valid_mask": VariableRole.MASK,
+    }
+    for name, spec in specs.items():
+        if name in roles:
+            spec.attrs["faninsar:role"] = roles[name].value
+
+
 def _scene_specs() -> dict[str, _VariableSpec]:
     """Return the public scene variable vocabulary and validity fills."""
-    return {
+    specs = {
         "slc": _VariableSpec(
             np.dtype(np.complex64),
             np.complex64(np.nan + 1j * np.nan),
@@ -1163,6 +1167,9 @@ def _scene_specs() -> dict[str, _VariableSpec]:
             np.dtype(np.bool_), False, {"long_name": "Valid pixel mask"}
         ),
     }
+
+    _assign_builtin_roles(specs)
+    return specs
 
 
 def _scene_source(
@@ -1456,21 +1463,27 @@ def build_scene_collection(
     return collection
 
 
+def _validate_burst_keys(keys: list[tuple[str, Any]]) -> None:
+    """Reject ambiguous physical IDs before constructing a public index."""
+    ids = [str(item[1]) for item in keys]
+    if len(ids) != len(set(ids)):
+        reject_invalid_state("duplicate physical burst IDs in the committed inventory")
+
+
 def _scene_burst_coords(
     ordered: Mapping[str, Any],
     burst_keys: list[tuple[str, Any]],
     attrs: dict[str, Any],
     frame: _SpatialFrame,
 ) -> dict[str, Any]:
-    """Return scene coordinates with a genuine burst MultiIndex."""
+    """Return scene coordinates with unique physical burst labels."""
     dates = [_datetime64(date) for date in ordered]
-    index = pd.MultiIndex.from_tuples(
-        [(swath, burst_id) for swath, burst_id in burst_keys],
-        names=("subswath", "burst_id"),
-    )
+    _validate_burst_keys(burst_keys)
+    index = [str(burst_id) for _, burst_id in burst_keys]
     return {
         _DATE_AXIS: (_DATE_AXIS, np.asarray(dates, dtype="datetime64[ns]")),
         _BURST_AXIS: (_BURST_AXIS, index),
+        "subswath": (_BURST_AXIS, [str(swath) for swath, _ in burst_keys]),
         **{name: (name, values) for name, values in frame.pixel_coords().items()},
         "reference": _datetime64(attrs["reference"]),
     }
@@ -1770,6 +1783,7 @@ def _ifg_specs(available: Iterable[str]) -> dict[str, _VariableSpec]:
     for name, (dtype, fill, attrs) in optional.items():
         if name in available:
             specs[name] = _VariableSpec(dtype, fill, attrs)
+    _assign_builtin_roles(specs)
     return specs
 
 
@@ -2012,7 +2026,10 @@ def _ifg_burst_lookup(stack: Stack) -> dict[str, tuple[str, str]]:
         )
     lookup: dict[str, tuple[str, str]] = {}
     for identity in identities.values():
-        lookup.setdefault(str(identity[1]), (str(identity[0]), str(identity[1])))
+        key = str(identity[1])
+        if key in lookup:
+            reject_invalid_state(f"duplicate physical burst ID {key!r} in Reference")
+        lookup[key] = (str(identity[0]), key)
     return lookup
 
 
@@ -2129,10 +2146,8 @@ def _build_burst_interferogram_collection(
         for label in pair_labels:
             for burst_key in burst_keys:
                 mapping.setdefault((label, burst_key), None)
-    index = pd.MultiIndex.from_tuples(
-        [(swath, burst_id) for swath, burst_id in burst_keys],
-        names=("subswath", "burst_id"),
-    )
+    _validate_burst_keys(burst_keys)
+    index = [str(burst_id) for _, burst_id in burst_keys]
     frame = _SpatialFrame(
         shape=grid_shape,
         domain=first_store.domain,
@@ -2150,6 +2165,7 @@ def _build_burst_interferogram_collection(
     coords: dict[str, Any] = {
         _PAIR_AXIS: (_PAIR_AXIS, pair_labels),
         _BURST_AXIS: (_BURST_AXIS, index),
+        "subswath": (_BURST_AXIS, [str(swath) for swath, _ in burst_keys]),
         **{name: (name, values) for name, values in frame.pixel_coords().items()},
         "primary": (_PAIR_AXIS, np.asarray(primary)),
         "secondary": (_PAIR_AXIS, np.asarray(secondary)),
@@ -3418,7 +3434,7 @@ def _has_scientific_capability(view: Any, operation: str) -> bool:
     if operation == "geocode":
         return source._frame.domain == "radar" and source._frame.crs is None
     if source._burst_axis_size() == 0:
-        return bool(source._attrs.get("_faninsar_merged_bursts"))
+        return False
     return source._layout_generation is not None
 
 
@@ -3840,8 +3856,46 @@ class InSARDataArray(FanInSARDisplayMixin, xr.DataArray):
             **indexers_kwargs,
         )
 
+    @property
+    def role(self) -> VariableRole | None:
+        """Return the validated role, or None for an unqualified variable."""
+        role = self.attrs.get("faninsar:role")
+        return None if role is None else validate_variable_role(self, role)
+
+    def circular_mean(
+        self, dim: str | list[str] | None = None, *, min_resultant: float = 1e-7
+    ) -> InSARDataArray:
+        """Average circular radians over valid samples using unit phasors.
+
+        Resultants at or below ``min_resultant`` are masked. This operation is
+        distinct from xarray's ordinary numeric mean.
+        """
+        if self.role != VariableRole.PHASE:
+            reject_invalid_state("circular_mean requires a phase role")
+        if not 0 <= min_resultant <= 1:
+            reject_invalid_state("min_resultant must be between zero and one")
+        raw = xr.DataArray(
+            self.variable,
+            self._coords,
+            name=self.name,
+            indexes=self._indexes,
+            fastpath=True,
+        )
+        support = getattr(self, "_faninsar_support", None)
+        if support is not None:
+            raw = raw.where(support)
+        phasor = np.exp(1j * raw).mean(dim=dim, skipna=True)
+        magnitude = abs(phasor)
+        output = xr.apply_ufunc(np.angle, phasor, dask="allowed").where(
+            magnitude > min_resultant
+        )
+        output.attrs = dict(self.attrs)
+        return InSARDataArray.from_array(output, support=magnitude > min_resultant)
+
     def _binary_op(self, other: Any, f: Any, reflexive: bool = False) -> InSARDataArray:
         result = super()._binary_op(other, f, reflexive)
+        result.attrs = dict(result.attrs)
+        result.attrs.pop("faninsar:role", None)
         result._faninsar_source = getattr(self, "_faninsar_source", None)
         result._faninsar_support = getattr(self, "_faninsar_support", None)
         if isinstance(other, xr.DataArray):
@@ -3928,6 +3982,17 @@ class GeoDataArray(InSARDataArray):
     """A qualified geographic-grid array."""
 
     __slots__ = ()
+
+    @property
+    def geogrid(self) -> Any:
+        """Return the selected geographic grid without reading its samples."""
+        from faninsar.data.datasets.geogrid import GeoGrid
+
+        return GeoGrid(
+            shape=(self.sizes["y"], self.sizes["x"]),
+            transform=self.rio.transform(),
+            crs=self.rio.crs,
+        )
 
 
 class BurstMixin:
@@ -4179,10 +4244,8 @@ class _ProductDataset(FanInSARDisplayMixin, xr.Dataset):
                     ),
                 )
             elif axis == _BURST_AXIS:
-                coords[axis] = (
-                    axis,
-                    pd.MultiIndex.from_tuples(labels, names=("subswath", "burst_id")),
-                )
+                coords[axis] = (axis, [str(item[1]) for item in labels])
+                coords["subswath"] = (axis, [str(item[0]) for item in labels])
             else:
                 coords[axis] = (axis, labels)
         result = xr.DataArray(values, dims=source._obs_dims, coords=coords)

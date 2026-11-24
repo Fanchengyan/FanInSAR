@@ -112,7 +112,7 @@ def test_public_axes_are_plural_and_singular_aliases_are_rejected(
     assert "burst" not in scenes.dims
     assert "dates" in scenes.coords
     assert "bursts" in scenes.indexes
-    assert scenes.indexes["bursts"].names == ["subswath", "burst_id"]
+    assert scenes.indexes["bursts"].names == ["bursts"]
     dataset = scenes.to_xarray()
     assert "dates" in dataset.dims
     assert "date" not in dataset.dims
@@ -125,9 +125,8 @@ def test_public_axes_are_plural_and_singular_aliases_are_rejected(
     dropped = scenes.sel(dates=np.datetime64("2024-01-13"), drop=True)
     assert "dates" not in dropped.dims
     assert "dates" not in dropped.coords
-    reduced = scenes.sel(subswath="IW1")
-    assert "burst_id" in reduced.dims
-    assert "bursts" not in reduced.dims
+    reduced = scenes.isel(bursts=scenes.subswath == "IW1")
+    assert reduced.sizes["bursts"] == 1
     empty = scenes.sel(dates=slice("2030-01-01", "2030-12-31"))
     assert empty.sizes["dates"] == 0
     with pytest.raises(
@@ -355,7 +354,7 @@ def test_provenance_is_detached_selection_aligned_metadata(
         ),
     )
 
-    reduced = view.sel(subswath="IW1").provenance
+    reduced = view.isel(bursts=view.subswath == "IW1").provenance
     assert reduced.sizes["dates"] == 2
     np.testing.assert_array_equal(
         np.atleast_1d(reduced["local_tag"].values).ravel(),
@@ -572,7 +571,7 @@ def test_ifg_and_merged_provenance_follows_committed_layout(tmp_path: Path) -> N
     assert "source_write_id" in burst_prov
     assert burst_prov.sizes["pairs"] == 1
     assert burst_prov.sizes["bursts"] == 2
-    _, first_burst = burst_ifgs.indexes["bursts"][0]
+    first_burst = burst_ifgs.indexes["bursts"][0]
     first_path = ifg_artifact_dir(
         burst_stack.config.work_dir,
         (1, 1),

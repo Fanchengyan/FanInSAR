@@ -52,7 +52,9 @@ class _DisplayBurst(NamedTuple):
     cy: float
 
 
-def _unique_display_bursts(plottable: Any) -> list[_DisplayBurst]:
+def _unique_display_bursts(
+    plottable: Any, *, physical_ids: bool = False
+) -> list[_DisplayBurst]:
     """Collapse identical two-line annotations to one display burst.
 
     Scientific rows stay untouched; only the drawn label set is reduced.
@@ -61,7 +63,11 @@ def _unique_display_bursts(plottable: Any) -> list[_DisplayBurst]:
     groups: dict[str, list[tuple[float, float]]] = {}
     order: list[str] = []
     for _, row in plottable.iterrows():
-        text = _identity_text(row.burst, row.absolute_burst_id)
+        text = (
+            str(row.burst_id)
+            if physical_ids
+            else _identity_text(row.burst, row.absolute_burst_id)
+        )
         centroid = row.geometry.centroid
         point = (float(centroid.x), float(centroid.y))
         if text not in groups:
@@ -248,7 +254,11 @@ def _place_callouts(
 
 
 def plot_burst_footprints(
-    footprints: Any, ax: Axes | None = None, **kwargs: Any
+    footprints: Any,
+    ax: Axes | None = None,
+    *,
+    physical_ids: bool = False,
+    **kwargs: Any,
 ) -> Axes:
     """Plot source-coverage burst polygons with the P0084 two-line labels.
 
@@ -263,6 +273,8 @@ def plot_burst_footprints(
         EPSG:4326 table with ``burst``, ``absolute_burst_id``, and ``geometry``.
     ax : matplotlib.axes.Axes, optional
         Target axes; a new 6-inch-wide figure is created when omitted.
+    physical_ids : bool, optional
+        Label with exact physical IDs instead of the legacy two-line label.
     **kwargs
         Forwarded to :meth:`geopandas.GeoDataFrame.plot`.
 
@@ -293,7 +305,7 @@ def plot_burst_footprints(
         logger.error(message)
         raise ValueError(message)
 
-    bursts = _unique_display_bursts(plottable)
+    bursts = _unique_display_bursts(plottable, physical_ids=physical_ids)
     owns_figure = ax is None
     if ax is None:
         _, ax = plt.subplots(figsize=_owned_figsize(len(bursts)))

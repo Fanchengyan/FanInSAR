@@ -12,6 +12,7 @@ from faninsar.core.baseline import Baselines
 from faninsar.core.pair import Pair, Pairs
 from faninsar.core.sar_property import Frequency, Wavelength
 from faninsar.core.sar_tools import Look, Looks
+from faninsar.core.variable_role import VariableRole
 
 # Defined before the grouped facades: dataset modules may read the package
 # version while ``faninsar`` itself is still initializing.
@@ -34,6 +35,7 @@ __all__ = [
     "Network",
     "Pair",
     "Pairs",
+    "VariableRole",
     "Wavelength",
     "data",
     "network",

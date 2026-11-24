@@ -1203,10 +1203,10 @@ def test_public_scenes_merge_bursts_sel_date_matches_raw_layout(
     native = stack.scenes
     assert isinstance(native, xr.Dataset)
     assert "bursts" in native.dims
-    assert native.indexes["bursts"].names == ["subswath", "burst_id"]
+    assert native.indexes["bursts"].names == ["bursts"]
     assert list(native.indexes["bursts"].tolist()) == [
-        ("IW1", "IW1-anx1000000"),
-        ("IW2", "IW2-anx2000000"),
+        "IW1-anx1000000",
+        "IW2-anx2000000",
     ]
     assert list(native.data_vars) == [
         "slc",

@@ -2061,6 +2061,13 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
         return found
 
     @property
+    def bursts(self) -> Any:
+        """Return committed physical burst footprints without reading rasters."""
+        from faninsar.stack.bursts import stack_bursts
+
+        return stack_bursts(self)
+
+    @property
     def reference_scene(self) -> CoregisteredSceneStore | None:
         """Return the committed Reference scene product, if any."""
         return self._reference_scene_for(None)

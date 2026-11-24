@@ -33,8 +33,8 @@ def test_types_follow_selection_and_current_values(tmp_path: Path) -> None:
     assert isinstance(result, BurstRadarDataArray)
     assert result.data.chunks is not None
     merged = result.merge_bursts()
-    assert isinstance(merged, BurstRadarDataArray)
-    assert merged.merge_bursts() is merged
+    assert isinstance(merged, RadarDataArray)
+    assert not hasattr(merged, "merge_bursts")
     assert type(merged.isel(x=0, y=0)) is InSARDataArray
     assert not hasattr(merged.isel(x=0, y=0), "geocode")
 

@@ -33,7 +33,7 @@ def test_capabilities_follow_physical_selection(tmp_path: Path) -> None:
     assert dropped.valid_mask.sizes == dropped.sizes
     assert hasattr(dropped, "merge_bursts")
     merged = array.merge_bursts()
-    assert merged.merge_bursts() is merged
+    assert not hasattr(merged, "merge_bursts")
 
 
 def test_binary_source_identity_uses_layout_generation(tmp_path: Path) -> None:

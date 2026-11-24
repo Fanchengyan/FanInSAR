@@ -111,11 +111,13 @@ def test_scene_metadata_is_a_real_dataset_without_reads(
         "phase",
         "valid_mask",
     ]
+    assert view.phase.role.value == "phase"
+    assert view.slc.role.value == "complex"
     assert "dates" in view.coords
-    assert view.indexes["bursts"].names == ["subswath", "burst_id"]
+    assert view.indexes["bursts"].names == ["bursts"]
     assert list(view.indexes["bursts"].tolist()) == [
-        ("IW1", "IW1-100"),
-        ("IW2", "IW2-200"),
+        "IW1-100",
+        "IW2-200",
     ]
     np.testing.assert_array_equal(
         view.available().values,
@@ -200,12 +202,11 @@ def test_scene_multiindex_subswath_and_full_tuple_selection(tmp_path: Path) -> N
     """Standard MultiIndex level selection and full-tuple selection both work."""
     stack = _stack_with_bursts(tmp_path)
     view = stack.scenes
-    subswath = view.sel(subswath="IW1")
-    assert "burst_id" in subswath.dims
-    assert subswath.dims["burst_id"] == 1
-    full = view.sel(bursts=[("IW2", "IW2-200")])
+    subswath = view.isel(bursts=view.subswath == "IW1")
+    assert subswath.sizes["bursts"] == 1
+    full = view.sel(bursts=["IW2-200"])
     assert full.dims["bursts"] == 1
-    assert full.indexes["bursts"].tolist() == [("IW2", "IW2-200")]
+    assert full.indexes["bursts"].tolist() == ["IW2-200"]
     positional = view.sel({"dates": np.datetime64("2024-01-13")})
     assert positional.dims == {"bursts": 2, "y": 4, "x": 6}
 
@@ -284,7 +285,7 @@ def test_scene_merge_bursts_is_a_new_merged_view(tmp_path: Path) -> None:
     merged = stack.scenes.merge_bursts()
     assert merged.dims == {"dates": 2, "y": 4, "x": 6}
     assert merged.attrs["representation"] == "merged"
-    assert merged.merge_bursts() is merged
+    assert not hasattr(merged, "merge_bursts")
 
 
 def test_scene_drop_true_bindings_survive_export(tmp_path: Path) -> None:
