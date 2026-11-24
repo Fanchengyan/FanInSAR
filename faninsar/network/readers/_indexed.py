@@ -4824,6 +4824,9 @@ class InterferogramDataset(_ProductDataset):
         return result
 
     readers = ReaderRegistry()
+    from faninsar.network.readers.netcdf import NetCDFInterferogramReader
+
+    readers.register("netcdf", NetCDFInterferogramReader)
 
     def unwrap(self, **kwargs: Any) -> Any:
         """Unwrap selected interferograms using a supported spatial backend."""

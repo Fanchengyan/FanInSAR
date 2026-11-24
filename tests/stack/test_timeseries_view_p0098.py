@@ -20,27 +20,19 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
-def test_network_timeseries_roundtrip_and_rebind(tmp_path: Path) -> None:
-    """Network retains scientific results through binding and reopening."""
+def test_stack_timeseries_roundtrip(tmp_path: Path) -> None:
+    """Public Stack time-series leaves survive persistence and reopening."""
     stack = _stack(tmp_path, dates=("20240101", "20240113"))
     _write_geo_unwrapped(stack, {"20240101_20240113": np.ones((1, 1))})
     result = stack.invert_timeseries()
-    stack._refresh_network()
-    network = stack._legacy_network
-    assert network is not None
-    stack._refresh_network()
-    assert stack._legacy_network is network
     for view in (
-        network,
-        Stack.open(stack.config.work_dir)._legacy_network,
-        Network.open(stack.config.work_dir),
+        stack.timeseries.default,
+        Stack.open(stack.config.work_dir).timeseries.default,
     ):
         assert view is not None
-        assert isinstance(view.timeseries, TimeSeries)
-        np.testing.assert_equal(
-            view.timeseries.phase_cumulative_rad, result.phase_cumulative_rad
+        np.testing.assert_allclose(
+            view.cumulative_phase.values, result.phase_cumulative_rad
         )
-    assert stack.timeseries.default is not None
 
 
 def test_network_rebind_hides_stale_and_surfaces_corruption(tmp_path: Path) -> None:

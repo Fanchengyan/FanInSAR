@@ -23,8 +23,19 @@ A standalone external product requires an explicit reader that returns an
 
    from faninsar import InterferogramDataset
 
-   ifgs = InterferogramDataset.open(path, reader=MyReader)
+   ifgs = InterferogramDataset.open(path, reader="netcdf")
    time_series = ifgs.invert_timeseries()
+
+The built-in ``netcdf`` reader accepts a labeled NetCDF file containing
+``unwrapped_phase`` and boolean ``valid_mask`` on ``(pairs, y, x)``. The phase
+must declare ``units="rad"`` and ``faninsar:role="unwrapped_phase"``. Signed
+LOS requires its ``faninsar:phase_convention`` attribute to be
+``primary_minus_secondary``; without this declaration only phase inversion is
+available. Optional ``faninsar:source_version``, ``faninsar:source_uri`` and
+``faninsar:spatial_reference`` variable attributes carry external provenance.
+Other layouts require a reader implementing ``read(path)`` that returns an
+``InterferogramDataset``. Readers can be registered on
+``InterferogramDataset.readers`` or supplied through an isolated registry.
 
 The former ``Network.open`` and ``stack.network.invert`` entry points are
 retired. Open a Stack with its mission class to access its stored products, or
@@ -37,8 +48,10 @@ constructor. ``Interferogram`` is available from ``faninsar.network`` and
 Reference points
 ----------------
 
-Configure geographic reference points once on the Stack. SBAS subtracts each
-pair's valid-point arithmetic mean from a copy before inversion; plots of
+Configure geographic reference points once on the Stack. Stack production
+inversion subtracts each pair's valid-point arithmetic mean from a copy;
+leaf inversion records source reference information but does not apply Stack
+reference points automatically. In Stack production, plots of
 unwrapped phase and displacement do the same for display. Original rasters are
 unchanged. The mean does not independently align unwrap components.
 
@@ -48,7 +61,7 @@ unchanged. The mean does not independently align unwrap components.
 
    stack.set_ref_points(Points([[100.12, 31.45], [100.18, 31.50]]))
    time_series = stack.invert_timeseries()
-   stack.interferograms.sel(pairs="20240101_20240113").unwrapped_phase.plot()
+   stack.interferograms.default.sel(pairs="20240101_20240113").unwrapped_phase.plot()
 
    stack.set_ref_points(None)
 

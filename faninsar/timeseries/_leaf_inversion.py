@@ -72,16 +72,9 @@ def invert_leaf(
     ):
         reject("wavelength_m must be finite and positive", ValueError, logger=logger)
 
-    if (
-        wavelength_m is not None
-        and source is None
-        and array.attrs.get("faninsar:phase_convention") != "primary_minus_secondary"
-    ):
-        reject(
-            "detached displacement requires primary_minus_secondary phase convention",
-            ValueError,
-            logger=logger,
-        )
+    from faninsar.timeseries._leaf_lineage import inversion_lineage
+
+    lineage = inversion_lineage(original, source, labels, wavelength_m)
     coherence_support = None
     if coherence is not None:
         if coherence.attrs.get("faninsar:role") != VariableRole.COHERENCE:
@@ -283,6 +276,8 @@ def invert_leaf(
         spatial=spatial,
         valid_pixel_mask=np.isfinite(cumulative[0]),
         metadata={
+            **lineage,
+            "temporal_reference": str(pd.Timestamp(pairs.dates[0]).strftime("%Y%m%d")),
             "method": "nsbas" if model is not None else "sbas",
             "source_pairs": labels,
             "spatial_coordinates": spatial_coordinates,

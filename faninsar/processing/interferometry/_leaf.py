@@ -483,7 +483,17 @@ def unwrap_leaf(dataset: xr.Dataset, *, method: str = "snaphu", **kwargs: Any) -
         output_dtypes=[np.float32, np.int32],
         dask_gufunc_kwargs={"allow_rechunk": True},
     )
-    phase.attrs = {**raw.attrs, "faninsar:role": "unwrapped_phase", "units": "rad"}
+    from faninsar.timeseries._leaf_lineage import unwrap_input_lineage
+
+    source_lineage = unwrap_input_lineage(
+        array, [str(value) for value in raw.coords["pairs"].values]
+    )
+    phase.attrs = {
+        **raw.attrs,
+        **source_lineage,
+        "faninsar:role": "unwrapped_phase",
+        "units": "rad",
+    }
     components.attrs = {"faninsar:role": "labels"}
     effective = support & np.isfinite(phase) & (components > 0)
     plain = xr.Dataset(

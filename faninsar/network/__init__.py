@@ -41,6 +41,7 @@ _ARRAY_EXPORTS = {
 }
 _READER_EXPORTS = {
     "InterferogramCollection",
+    "NetCDFInterferogramReader",
     "NetworkReader",
     "ReaderRegistry",
     "ENTRY_POINT_GROUP",
@@ -58,6 +59,10 @@ def __getattr__(name: str) -> Any:
             from .readers.interferogram import InterferogramCollection
 
             return InterferogramCollection
+        if name == "NetCDFInterferogramReader":
+            from .readers.netcdf import NetCDFInterferogramReader
+
+            return NetCDFInterferogramReader
         if name == "NetworkReader":
             from .protocols import NetworkReader
 
@@ -85,6 +90,7 @@ __all__ = [
     "Interferogram",
     "InterferogramCollection",
     "InterferogramDataset",
+    "NetCDFInterferogramReader",
     "NetworkProduct",
     "NetworkProductIndex",
     "NetworkProductKey",
