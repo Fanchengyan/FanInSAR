@@ -4,7 +4,10 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from threading import Barrier
 from typing import TYPE_CHECKING
 
@@ -14,9 +17,6 @@ import pytest
 import xarray as xr
 
 from faninsar.io.storage.named_products import NamedProductStore
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 def test_direct_fork_and_variable_snapshot(tmp_path: Path) -> None:
@@ -149,3 +149,78 @@ def test_concurrent_writers_publish_only_one(tmp_path: Path) -> None:
     assert sorted(results) == [False, True]
     assert len(store.open("item").dataset.data_vars) == 2
     assert list((tmp_path / "staging").iterdir()) == []
+
+
+def test_codec_and_snapshot_metadata(tmp_path: Path) -> None:
+    """Round-trip explicit codecs and snapshot-owned metadata."""
+
+    def encode(value: xr.Dataset) -> xr.Dataset:
+        result = value.copy()
+        result.attrs["encoded"] = True
+        return result
+
+    def decode(value: xr.Dataset) -> xr.Dataset:
+        result = value.copy()
+        result.attrs["decoded"] = True
+        return result
+
+    store = NamedProductStore(tmp_path, encode=encode, decode=decode)
+    data = xr.Dataset({"v": (("x",), np.arange(3, dtype="float32"))})
+    first = store.add("a", data, metadata={"lineage": {"source": "original"}})
+    second = store.add("b", first, metadata={"lineage": {"source": "fork"}})
+    assert first.dataset.attrs["decoded"]
+    assert second.metadata["lineage"]["source"] == "fork"
+    assert first.metadata["lineage"]["source"] == "original"
+    first.metadata["lineage"]["source"] = "local mutation"
+    assert store.open("a").metadata["lineage"]["source"] == "original"
+
+
+def test_recovery_preserves_active_transaction(tmp_path: Path) -> None:
+    """Remove abandoned staging but never a leased active transaction."""
+    store = NamedProductStore(tmp_path)
+    data = xr.Dataset({"v": (("x",), np.arange(3, dtype="float32"))})
+    abandoned = tmp_path / "staging" / ("a" * 32)
+    abandoned.mkdir()
+    with store.create("active", like=data) as dst:
+        other = NamedProductStore(tmp_path)
+        assert not abandoned.exists()
+        assert dst.stage.exists()
+        for region in dst["v"].regions():
+            dst["v"][region] = data.v.data[region]
+    assert other.open("active").dataset.v.size == 3
+
+
+def test_recovery_after_writer_process_dies(tmp_path: Path) -> None:
+    """Recover a stage after its process dies without a clean exit."""
+    script = """
+import sys, time
+from pathlib import Path
+import numpy as np
+import xarray as xr
+from faninsar.io.storage.named_products import NamedProductStore
+store = NamedProductStore(Path(sys.argv[1]))
+data = xr.Dataset({'v': (('x',), np.zeros(4, dtype='float32'))})
+writer = store.create('item', like=data)
+writer.__enter__()
+print(writer.stage, flush=True)
+time.sleep(30)
+"""
+    process = subprocess.Popen(
+        [sys.executable, "-c", script, str(tmp_path)],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert process.stdout is not None
+        stage = Path(process.stdout.readline().strip())
+        assert stage.exists()
+        store = NamedProductStore(tmp_path)
+        assert stage.exists()
+    finally:
+        process.kill()
+        process.wait(timeout=5)
+        if process.stdout is not None:
+            process.stdout.close()
+    store.recover_staging()
+    assert not stage.exists()
+    assert store.names() == []

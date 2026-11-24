@@ -94,6 +94,8 @@ class ProductSnapshot:
         Named product identity.
     root : pathlib.Path
         Originating product group root.
+    metadata : dict
+        Snapshot-specific scientific metadata and lineage.
 
     """
 
@@ -101,6 +103,7 @@ class ProductSnapshot:
     dataset: xr.Dataset
     name: str
     root: Path
+    metadata: dict[str, Any]
 
 
 class NamedProductStore:
@@ -131,6 +134,36 @@ class NamedProductStore:
             _fail("Product store root cannot be a symlink")
         for directory in ("versions", "heads", "staging"):
             _safe(self.root, directory).mkdir(exist_ok=True)
+        self.recover_staging()
+
+    def recover_staging(self) -> None:
+        """Remove abandoned staging directories while preserving active writers."""
+        lock_path = _safe(self.root, ".lock")
+        with lock_path.open("a+b") as management:
+            fcntl.flock(management, fcntl.LOCK_EX)
+            try:
+                for stage in (self.root / "staging").iterdir():
+                    if (
+                        stage.is_symlink()
+                        or not stage.is_dir()
+                        or len(stage.name) != 32
+                        or any(c not in "0123456789abcdef" for c in stage.name)
+                    ):
+                        _fail(f"Unsafe staging entry: {stage}")
+                    lease_path = stage / ".lease"
+                    if lease_path.is_symlink():
+                        _fail(f"Unsafe staging lease: {lease_path}")
+                    with lease_path.open("a+b") as lease:
+                        try:
+                            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        except BlockingIOError:
+                            continue
+                        try:
+                            shutil.rmtree(stage)
+                        finally:
+                            fcntl.flock(lease, fcntl.LOCK_UN)
+            finally:
+                fcntl.flock(management, fcntl.LOCK_UN)
 
     def names(self) -> list[str]:
         """Return committed product names in deterministic order."""
@@ -189,7 +222,9 @@ class NamedProductStore:
         dataset = xr.Dataset(variables, attrs=manifest["attrs"]).set_coords(
             manifest["coords"]
         )
-        return ProductSnapshot(version, self.decode(dataset), name, self.root)
+        return ProductSnapshot(
+            version, self.decode(dataset), name, self.root, manifest.get("metadata", {})
+        )
 
     def create(
         self,
@@ -256,6 +291,11 @@ class NamedProductStore:
                 and not template.coords[dim].identical(base.dataset.coords[dim])
             ):
                 _fail(f"Variable coordinate does not match product: {dim}")
+        for coord_name, coord in template.coords.items():
+            if coord_name not in base.dataset.coords or not coord.identical(
+                base.dataset.coords[coord_name]
+            ):
+                _fail(f"Variable coordinate does not match product: {coord_name}")
         # Coordinates are already represented in the immutable source manifest.
         encoded = self.encode(xr.Dataset({variable: template}))
         writer = ProductWriter(
@@ -347,6 +387,7 @@ class ProductWriter:
         self.template = template
         self.metadata = _json(dict(metadata or {}))
         self.lock = threading.Lock()
+        self._lease: Any = None
         self.specs: dict[str, Any] = {}
         self.arrays: dict[str, Any] = {}
         self.coverage: dict[str, list[Any]] = {}
@@ -354,7 +395,15 @@ class ProductWriter:
 
     def __enter__(self) -> Self:
         """Create staging arrays for this transaction."""
-        self.stage.mkdir()
+        management_path = _safe(self.store.root, ".lock")
+        with management_path.open("a+b") as management:
+            fcntl.flock(management, fcntl.LOCK_EX)
+            try:
+                self.stage.mkdir()
+                self._lease = (self.stage / ".lease").open("a+b")
+                fcntl.flock(self._lease, fcntl.LOCK_EX)
+            finally:
+                fcntl.flock(management, fcntl.LOCK_UN)
         try:
             if self.source is not None:
                 self.manifest = self.store._manifest(self.source.version)
@@ -414,8 +463,15 @@ class ProductWriter:
                             self[name][region] = self.template[name].data[region]
         except BaseException:
             shutil.rmtree(self.stage, ignore_errors=True)
+            self._release_lease()
             raise
         return self
+
+    def _release_lease(self) -> None:
+        if self._lease is not None:
+            fcntl.flock(self._lease, fcntl.LOCK_UN)
+            self._lease.close()
+            self._lease = None
 
     def __getitem__(self, name: str) -> ArrayWriter:
         """Return the writer for one array."""
@@ -476,6 +532,7 @@ class ProductWriter:
                             f"Concurrent version conflict for {self.name}", RuntimeError
                         )
                     target = _safe(self.store.root, f"versions/{self.version}")
+                    (self.stage / ".lease").unlink()
                     self.stage.rename(target)
                     temporary = _safe(self.store.root, f"heads/.{self.version}")
                     published = False
@@ -492,3 +549,4 @@ class ProductWriter:
             return False
         finally:
             shutil.rmtree(self.stage, ignore_errors=True)
+            self._release_lease()
