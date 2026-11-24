@@ -41,12 +41,7 @@ def result_to_dataset(result: TimeSeries) -> TimeSeriesDataset:
         If result axes or authoritative grid metadata conflict.
 
     """
-    value = result.displacement_cumulative_m
-    name = "los_displacement" if value is not None else "cumulative_phase"
-    units = "m" if value is not None else "rad"
-    if value is None:
-        value = result.phase_cumulative_rad
-    values = np.asarray(value)
+    values = result.phase_cumulative_rad
     if values.ndim not in (2, 3) or values.shape[0] != len(result.dates):
         reject(
             "time-series cumulative shape conflicts with dates",
@@ -107,10 +102,31 @@ def result_to_dataset(result: TimeSeries) -> TimeSeriesDataset:
     )
     if spatial is not None and gridded:
         attrs.update(spatial.to_dict())
+    # The public displacement view is millimetres; canonical _m fields remain
+    # metres. Scaling the backing array preserves lazy array implementations.
+    if result.displacement_cumulative_m is None:
+        attrs.pop("displacement_unit", None)
+    else:
+        displacement = result.displacement_cumulative_m
+        if displacement.shape != result.phase_cumulative_rad.shape:
+            reject(
+                "time-series displacement shape conflicts with phase",
+                ValueError,
+                logger=logger,
+            )
+        if gridded and displacement.ndim == 2:
+            displacement = displacement.reshape((len(result.dates), *shape))
+        attrs["displacement_unit"] = "mm"
     data_vars: dict[str, Any] = {
-        name: (dims, values, {**attrs, "units": units}),
+        "cumulative_phase": (dims, values, {**attrs, "units": "rad"}),
     }
-    residual = np.asarray(result.residual_phase_pairs_rad)
+    if result.displacement_cumulative_m is not None:
+        data_vars["los_displacement"] = (
+            dims,
+            displacement * 1000.0,
+            {**attrs, "units": "mm"},
+        )
+    residual = result.residual_phase_pairs_rad
     expected_residual_shape = (len(result.pair_ids), *shape)
     flat_residual_shape = (len(result.pair_ids), int(np.prod(shape)))
     if residual.shape != expected_residual_shape and not (
@@ -130,7 +146,7 @@ def result_to_dataset(result: TimeSeries) -> TimeSeriesDataset:
         {"units": "rad"},
     )
     if result.valid_pixel_mask is not None:
-        mask = np.asarray(result.valid_pixel_mask)
+        mask = result.valid_pixel_mask
         if mask.dtype.kind != "b" or (
             mask.shape != shape
             and not (

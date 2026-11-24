@@ -67,7 +67,7 @@ def test_in_memory_view_carries_dates_reference_and_validity() -> None:
     )
     dataset = result.to_dataset()
     selected = dataset.isel(dates=[2, 0])
-    assert selected.los_displacement.attrs["units"] == "m"
+    assert selected.los_displacement.attrs["units"] == "mm"
     assert selected.attrs["reference"] == {"policy": "common"}
     np.testing.assert_array_equal(
         selected.dates.values,
@@ -79,9 +79,10 @@ def test_in_memory_view_carries_dates_reference_and_validity() -> None:
     )
     np.testing.assert_array_equal(dataset.x.values, [11.0, 13.0])
     np.testing.assert_array_equal(dataset.y.values, [49.0])
-    np.testing.assert_array_equal(
+    np.testing.assert_allclose(
         dataset.los_displacement.diff("dates"),
-        np.diff(result.displacement_cumulative_m, axis=0),
+        np.diff(result.displacement_cumulative_m, axis=0) * 1000,
+        rtol=1e-6,
     )
     assert dataset.sel(dates="2020-01-02").sizes["x"] == 2
 
@@ -104,8 +105,8 @@ def test_flat_unknown_validity_and_reopen(tmp_path: Path) -> None:
     assert "valid_mask" not in view
     path = write_timeseries_product(result, tmp_path / "timeseries")
     reopened = read_timeseries(path).to_dataset()
-    assert reopened.attrs["validity_status"] == "unknown"
-    assert "valid_mask" not in reopened
+    assert reopened.attrs["validity_status"] == "available"
+    np.testing.assert_array_equal(reopened.valid_mask, result.valid_pixel_mask)
 
 
 def test_phase_only_and_conflicting_grid() -> None:
@@ -114,6 +115,8 @@ def test_phase_only_and_conflicting_grid() -> None:
         _result(), displacement_cumulative_m=None, displacement_increments_m=None
     )
     assert result.to_dataset().cumulative_phase.attrs["units"] == "rad"
+    assert result.los_displacement is None
+    assert "los_displacement" not in result.to_dataset()
     with pytest.raises(ValueError, match="shape"):
         replace(
             result,
@@ -152,3 +155,56 @@ def test_detached_nsbas_does_not_infer_validity_from_reference_epoch(
     assert view.cumulative_phase.values[0, 1] == 0
     assert view.attrs["validity_status"] == "unknown"
     assert "valid_mask" not in view
+
+
+def test_millimetres_remain_lazy_and_match_result_view() -> None:
+    """Views preserve lazy data, sign, missing values, and datum metadata."""
+    import dask.array as da
+
+    original = _result()
+    values = da.from_array(
+        np.array([[[0.0, np.nan]], [[-0.001, 0.002]], [[0.003, -0.004]]]),
+        chunks=(1, 1, 2),
+    )
+    result = replace(
+        original,
+        displacement_cumulative_m=values,
+        metadata={**original.metadata, "reference": {"policy": "common"}},
+    )
+    dataset = result.to_dataset()
+    assert isinstance(dataset.los_displacement.data, da.Array)
+    xr.testing.assert_identical(result.los_displacement, dataset.los_displacement)
+    np.testing.assert_allclose(
+        dataset.los_displacement.compute(), values.compute() * 1000, equal_nan=True
+    )
+    assert dataset.los_displacement.attrs["displacement_unit"] == "mm"
+    assert dataset.attrs["reference"] == {"policy": "common"}
+    assert dataset.cumulative_phase.attrs["units"] == "rad"
+
+
+def test_repeated_canonical_round_trip_scales_once(tmp_path: Path) -> None:
+    """Legacy metre arrays remain metres over repeated read and write cycles."""
+    result = _result()
+    expected = result.los_displacement.values
+    for index in range(2):
+        path = write_timeseries_product(result, tmp_path / str(index))
+        result = read_timeseries(path)
+        np.testing.assert_allclose(
+            result.los_displacement.values, expected, equal_nan=True
+        )
+        np.testing.assert_allclose(
+            result.displacement_cumulative_m * 1000, expected, equal_nan=True
+        )
+
+
+def test_conflicting_legacy_unit_is_rejected(tmp_path: Path) -> None:
+    """A canonical metre-named field cannot claim a millimetre unit."""
+    import zarr
+
+    from faninsar.processing.errors import InvalidProcessingStateError
+
+    path = write_timeseries_product(_result(), tmp_path / "invalid")
+    group = zarr.open_group(str(path / "timeseries.zarr"), mode="a")
+    group.attrs["metadata"] = {"displacement_unit": "mm"}
+    with pytest.raises(InvalidProcessingStateError, match="conflicting units"):
+        read_timeseries(path)

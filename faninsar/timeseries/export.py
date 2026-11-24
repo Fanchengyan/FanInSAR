@@ -160,6 +160,8 @@ def _arrays(result: TimeSeries) -> dict[str, np.ndarray]:
         arrays["displacement_cumulative_m"] = np.asarray(
             result.displacement_cumulative_m
         )
+    if result.valid_pixel_mask is not None:
+        arrays["valid_pixel_mask"] = np.asarray(result.valid_pixel_mask)
     return arrays
 
 
@@ -191,6 +193,7 @@ def _write_multiband_cog(
     crs: Any,
     transform: Any,
     labels: list[str],
+    units: str,
 ) -> None:
     """Write one scientific variable as a multi-band Cloud Optimized GeoTIFF."""
     import rasterio
@@ -221,6 +224,7 @@ def _write_multiband_cog(
             blocksize=256,
         ) as dataset:
             dataset.write(values)
+            dataset.update_tags(units=units)
             for index, label in enumerate(labels, start=1):
                 dataset.set_band_description(index, label)
                 dataset.update_tags(index, faninsar_identity=label)
@@ -241,6 +245,7 @@ def _write_stac_cog(result: TimeSeries, root: Path, *, overwrite: bool) -> Path:
         "residual_pairs": list(result.pair_ids),
         "displacement_increments_m": list(result.dates[1:]),
         "displacement_cumulative_m": list(result.dates),
+        "valid_pixel_mask": ["valid_pixel_mask"],
     }
     for name, array in arrays.items():
         filename = f"{name}.tif"
@@ -250,6 +255,9 @@ def _write_stac_cog(result: TimeSeries, root: Path, *, overwrite: bool) -> Path:
             crs=crs,
             transform=transform,
             labels=labels_by_name[name],
+            units="m"
+            if name.startswith("displacement_")
+            else ("1" if name == "valid_pixel_mask" else "rad"),
         )
         assets[name] = (
             filename,
@@ -280,6 +288,8 @@ def _write_netcdf(result: TimeSeries, root: Path, *, overwrite: bool) -> Path:
             ("date", "y", "x"),
             arrays["displacement_cumulative_m"],
         )
+    if "valid_pixel_mask" in arrays:
+        data_vars["valid_pixel_mask"] = (("y", "x"), arrays["valid_pixel_mask"])
     dataset = xr.Dataset(
         data_vars,
         coords={
@@ -289,6 +299,10 @@ def _write_netcdf(result: TimeSeries, root: Path, *, overwrite: bool) -> Path:
         },
         attrs=_netcdf_attributes(result),
     )
+    for name in dataset.data_vars:
+        dataset[name].attrs["units"] = (
+            "m" if name.startswith("displacement_") else "rad"
+        )
     dataset.to_netcdf(root / "timeseries.nc")
     _write_stac(result, root, {"timeseries": ("timeseries.nc", "application/netcdf")})
     return root

@@ -32,6 +32,7 @@ _ARRAY_FIELDS = {
     "residual_pairs": "residual_phase_pairs_rad",
     "displacement_increments_m": "displacement_increments_m",
     "displacement_cumulative_m": "displacement_cumulative_m",
+    "valid_pixel_mask": "valid_pixel_mask",
 }
 
 
@@ -386,11 +387,18 @@ def read_timeseries(path: str | Path) -> TimeSeries:
     ]
     if missing:
         reject_invalid_state(f"time-series product is missing arrays: {missing}")
+    metadata = dict(attrs.get("metadata", {}))
+    unit = metadata.get("displacement_unit")
+    if any(
+        name in group
+        for name in ("displacement_increments_m", "displacement_cumulative_m")
+    ) and unit not in (None, "m", "metre", "meter"):
+        reject_invalid_state("canonical displacement _m arrays have conflicting units")
     spatial = attrs.get("spatial")
     return TimeSeries(
         pair_ids=tuple(str(value) for value in attrs.get("pair_ids", [])),
         dates=tuple(str(value) for value in attrs.get("dates", [])),
-        metadata=dict(attrs.get("metadata", {})),
+        metadata=metadata,
         spatial=(
             None
             if spatial is None

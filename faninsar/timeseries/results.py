@@ -7,6 +7,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
+    from xarray import DataArray
+
     from faninsar.timeseries.dataset import TimeSeriesDataset
 
 import numpy as np
@@ -108,7 +110,7 @@ class TimeSeries:
         Canonical STAC+Zarr product root when the result has been persisted.
     valid_pixel_mask : numpy.ndarray, optional
         Authoritative per-pixel solver support, when available in memory.
-        The current canonical product schema does not persist this mask.
+        Persisted when available; legacy products may omit this mask.
 
     """
 
@@ -126,11 +128,32 @@ class TimeSeries:
 
     def __post_init__(self) -> None:
         """Validate the optional persisted product path."""
+        if (
+            self.displacement_cumulative_m is not None
+            or self.displacement_increments_m is not None
+        ) and self.metadata.get("displacement_unit") not in (
+            None,
+            "m",
+            "metre",
+            "meter",
+        ):
+            reject(
+                "displacement _m fields have conflicting units",
+                ValueError,
+                logger=logger,
+            )
         if self.canonical_path is not None and not isinstance(
             self.canonical_path, Path
         ):
             message = "canonical_path must be a pathlib.Path or None"
             reject(message, ValueError)
+
+    @property
+    def los_displacement(self) -> DataArray | None:
+        """Labeled cumulative LOS displacement in millimetres, when available."""
+        if self.displacement_cumulative_m is None:
+            return None
+        return self.to_dataset()["los_displacement"]
 
     def to_dataset(self) -> TimeSeriesDataset:
         """Return a labeled view of this scientific result.

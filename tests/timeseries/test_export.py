@@ -174,3 +174,31 @@ def test_registry_accepts_zero_argument_exporter_classes() -> None:
     local = ExporterRegistry()
     local.register("test", Exporter)
     assert local.resolve("test") is Exporter
+
+
+def test_displacement_export_units_are_metres(tmp_path: Path) -> None:
+    """Legacy-named export values and units agree with the public mm view."""
+    import xarray as xr
+
+    values = np.array([np.zeros((2, 3)), np.full((2, 3), -0.002)], dtype=np.float32)
+    result = replace(
+        _result(),
+        displacement_cumulative_m=values,
+        displacement_increments_m=values[1:],
+        valid_pixel_mask=np.array([[True, False, True], [True, True, False]]),
+    )
+    np.testing.assert_allclose(result.los_displacement.values, values * 1000)
+    cog = tmp_path / "cog"
+    result.export(cog)
+    with rasterio.open(cog / "displacement_cumulative_m.tif") as dataset:
+        np.testing.assert_allclose(dataset.read(), values)
+        assert dataset.tags()["units"] == "m"
+    with rasterio.open(cog / "valid_pixel_mask.tif") as dataset:
+        np.testing.assert_array_equal(dataset.read(1), result.valid_pixel_mask)
+        assert dataset.tags()["units"] == "1"
+    netcdf = tmp_path / "netcdf"
+    result.export(netcdf, exporter="netcdf")
+    with xr.open_dataset(netcdf / "timeseries.nc") as dataset:
+        np.testing.assert_allclose(dataset.displacement_cumulative_m, values)
+        assert dataset.displacement_cumulative_m.attrs["units"] == "m"
+        np.testing.assert_array_equal(dataset.valid_pixel_mask, result.valid_pixel_mask)
