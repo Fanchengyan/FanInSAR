@@ -22,6 +22,9 @@ if TYPE_CHECKING:
 
 logger = setup_logger(__name__)
 
+MAX_CHUNK_BYTES = 16 * 1024 * 1024
+METADATA_KEYS = frozenset({".zarray", ".zattrs", ".zgroup", ".zmetadata", "zarr.json"})
+
 
 def _open_contained(root: Path, key: str) -> int:
     """Open a regular file by walking directories without following links."""
@@ -80,36 +83,44 @@ def _read_contained(
         descriptor = _open_contained(root, key)
     except FileNotFoundError:
         return None
+    metadata = PurePosixPath(key).name in METADATA_KEYS
     with os.fdopen(descriptor, "rb") as source:
-        if os.fstat(source.fileno()).st_size > 16 * 1024 * 1024:
+        size = os.fstat(source.fileno()).st_size
+        if not metadata and size > MAX_CHUNK_BYTES:
             message = f"Zarr key exceeds the read buffer limit: {key!r}"
             logger.error(message)
             raise ValueError(message)
+        length: int | None = None
         if isinstance(byte_range, RangeByteRequest):
             length = byte_range.end - byte_range.start
-            if length < 0 or length > 16 * 1024 * 1024:
-                message = f"Zarr byte range exceeds the read buffer limit: {key!r}"
+            if byte_range.start < 0 or length < 0:
+                message = f"Invalid Zarr byte range: {key!r}"
                 logger.error(message)
                 raise ValueError(message)
             source.seek(byte_range.start)
-            result = source.read(length)
         elif isinstance(byte_range, OffsetByteRequest):
             source.seek(byte_range.offset)
-            result = source.read(16 * 1024 * 1024 + 1)
         elif isinstance(byte_range, SuffixByteRequest):
-            source.seek(max(0, os.fstat(source.fileno()).st_size - byte_range.suffix))
-            result = source.read(16 * 1024 * 1024 + 1)
-        elif byte_range is None:
-            result = source.read(16 * 1024 * 1024 + 1)
-        else:
+            source.seek(max(0, size - byte_range.suffix))
+        elif byte_range is not None:
             message = f"Unsupported Zarr byte request: {byte_range!r}"
             logger.error(message)
             raise TypeError(message)
-    if len(result) > 16 * 1024 * 1024:
-        message = f"Zarr key exceeds the read buffer limit: {key!r}"
-        logger.error(message)
-        raise ValueError(message)
-    return prototype.buffer.from_bytes(result)
+        result = bytearray()
+        while length is None or length > 0:
+            amount = 1024 * 1024 if length is None else min(length, 1024 * 1024)
+            block = source.read(amount)
+            if not block:
+                break
+            result.extend(block)
+            if not metadata and len(result) > MAX_CHUNK_BYTES:
+                message = f"Zarr key exceeds the read buffer limit: {key!r}"
+                logger.error(message)
+                raise ValueError(message)
+            if length is not None:
+                length -= len(block)
+
+    return prototype.buffer.from_bytes(bytes(result))
 
 
 class ContainedLocalStore(LocalStore):

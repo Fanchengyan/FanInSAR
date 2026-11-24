@@ -439,3 +439,27 @@ def test_nested_zarr_symlinks_are_rejected_at_open_and_lazy_read(
     metadata.symlink_to(outside_metadata)
     with pytest.raises(ValueError, match="Unsafe or inaccessible Zarr path"):
         store.open("item")
+
+
+def test_large_metadata_is_readable_and_oversized_chunk_cannot_publish(
+    tmp_path: Path,
+) -> None:
+    """Preserve valid large metadata and fence unreadable staged chunks."""
+    store = NamedProductStore(tmp_path / "store")
+    source = xr.Dataset({"v": (("x",), np.arange(4, dtype="float32"))})
+    source.attrs["description"] = "x" * (17 * 1024 * 1024)
+    snapshot = store.add("valid", source)
+    assert len(snapshot.dataset.attrs["description"]) == 17 * 1024 * 1024
+    asset = store.root / store._manifest(snapshot.version)["variables"]["v"]["asset"]
+    metadata = asset / ".zarray"
+    with metadata.open("ab") as output:
+        for _ in range(17):
+            output.write(b" " * (1024 * 1024))
+    np.testing.assert_array_equal(store.open("valid").dataset.v.compute(), source.v)
+    with pytest.raises(ValueError, match="Staged chunk exceeds"):
+        with store.create("invalid", like=source) as writer:
+            for region in writer["v"].regions():
+                writer["v"][region] = source.v.data[region]
+            with (writer.stage / "v" / "0").open("wb") as chunk:
+                chunk.truncate(16 * 1024 * 1024 + 1)
+    assert "invalid" not in store.names()

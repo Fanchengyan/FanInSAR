@@ -18,7 +18,11 @@ import xarray as xr
 import zarr
 from xarray.core.indexes import PandasIndex
 
-from faninsar.io.storage._contained_zarr import ContainedLocalStore
+from faninsar.io.storage._contained_zarr import (
+    MAX_CHUNK_BYTES,
+    METADATA_KEYS,
+    ContainedLocalStore,
+)
 from faninsar.logging import setup_logger
 
 if TYPE_CHECKING:
@@ -621,6 +625,16 @@ class ProductWriter:
                 )
                 if written != math.prod(spec["shape"]):
                     _fail(f"Incomplete coverage for {name}")
+            for name in self.specs:
+                for path in (self.stage / name).rglob("*"):
+                    if path.is_symlink():
+                        _fail(f"Unsafe staged Zarr path: {path}")
+                    if (
+                        path.is_file()
+                        and path.name not in METADATA_KEYS
+                        and path.stat().st_size > MAX_CHUNK_BYTES
+                    ):
+                        _fail(f"Staged chunk exceeds the read buffer limit: {path}")
             (self.stage / "manifest.json").write_text(
                 json.dumps(self.manifest, allow_nan=False, sort_keys=True),
                 encoding="utf-8",
