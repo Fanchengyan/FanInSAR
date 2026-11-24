@@ -1332,7 +1332,9 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, NetworkContract, ABC):
                     stamps[name] = stamp
                     group_children = {}
                     group = self._product_group(name)
-                    if "default" in group._names():
+                    if "default" in group._names() or (
+                        dataset.data_vars and all(dataset.sizes.values())
+                    ):
                         dataset = group.default
                     if dataset.data_vars and all(dataset.sizes.values()):
                         group_children["default"] = xr.DataTree(dataset)

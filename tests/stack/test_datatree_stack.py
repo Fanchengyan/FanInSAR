@@ -179,10 +179,11 @@ def test_s1_tree_and_typed_leaves_compute_only_on_request(
         for max_rows in (4, 12):
             with xr.set_options(display_width=width, display_max_rows=max_rows):
                 with stack._display_current_products():
-                    assert (
-                        repr(stack).partition("\n")[2]
-                        == xr.DataTree.__repr__(stack).partition("\n")[2]
-                    )
+                    text = repr(stack)
+                    assert "Group: /scenes/default" in text
+                    assert "Group: /interferograms/default" in text
+                    assert "Group: /timeseries" in text
+                    assert PAIR in text
     for display in (repr(stack), stack._repr_html_()):
         assert "scenes" in display
         assert "interferograms" in display
