@@ -107,6 +107,11 @@ def test_per_call_formation_outside_plan_preserves_default(tmp_path: Path) -> No
     )
     assert vector.sizes["looks"] == 1
     assert vector.sel(looks=(1, 1)).pairs.names.tolist() == ["20240101_20240125"]
+    multi = stack.form_interferograms(
+        pairs="20240101_20240125", multilook=[(1, 1), (2, 2)], phase_filter=None
+    )
+    assert multi.sizes["looks"] == 2
+    assert multi.sel(looks=(2, 2))["complex"].sizes["y"] == 1
     assert (stack.dates, list(stack.pairs.to_names())) == before
     assert tuple(stack.config.multilook) == (1, 1)
     assert (
