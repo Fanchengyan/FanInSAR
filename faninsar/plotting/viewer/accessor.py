@@ -1,0 +1,160 @@
+"""Dataset viewer entry points with native xarray plotting delegation."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+import xarray as xr
+
+if TYPE_CHECKING:
+    from .explorer import DatasetExplorer
+    from .matplotlib import DatasetPlot
+
+
+class DatasetPlotAccessor:
+    """Dispatch dataset quick-look calls and delegate xarray plot methods."""
+
+    def __init__(self, dataset: xr.Dataset) -> None:
+        """Bind a typed Dataset to its plot accessor."""
+        self.dataset = dataset
+
+    def __call__(
+        self,
+        *,
+        variable: str | None = None,
+        ref_points: object = "inherit",
+        interactive: bool | None = None,
+        **kwargs: Any,
+    ) -> DatasetPlot:
+        """Open the Matplotlib dataset viewer.
+
+        Parameters
+        ----------
+        variable : str or None, optional
+            Initial gridded variable.
+        ref_points : object, optional
+            Inherited, explicit, or disabled reference points.
+        interactive : bool or None, optional
+            Enable controls where supported.
+        **kwargs : Any
+            Options passed to :func:`plot_dataset`, including ``component``
+            and ``full_resolution``.
+
+        Returns
+        -------
+        DatasetPlot
+            Owned plot and controller.
+
+        Raises
+        ------
+        ValueError
+            If the selected data or an option cannot be displayed.
+
+        """
+        from faninsar.plotting.viewer.matplotlib import plot_dataset
+
+        return plot_dataset(
+            self.dataset,
+            variable=variable,
+            ref_points=ref_points,
+            interactive=interactive,
+            **kwargs,
+        )
+
+    def __getattr__(self, name: str) -> Any:
+        """Delegate public plotting methods to xarray."""
+        return getattr(xr.Dataset.plot(self.dataset), name)
+
+
+class DatasetViewerMixin:
+    """Expose viewer entry points on typed Dataset leaves."""
+
+    __slots__ = ()
+
+    def transpose(self, *args: Any, **kwargs: Any) -> Any:
+        """Transpose while retaining qualified Stack and full-view evidence."""
+        result = super().transpose(*args, **kwargs)
+        result._faninsar_session = getattr(self, "_faninsar_session", None)
+        source = getattr(self, "_faninsar_source", None)
+        if source is not None:
+            from faninsar.network.readers._indexed import _plain_dataset
+
+            result._faninsar_source = source._view(_plain_dataset(result))
+        supports = getattr(self, "_faninsar_supports", None)
+        if supports is not None:
+            result._faninsar_supports = {
+                name: support.transpose(*result._variables[name].dims)
+                for name, support in supports.items()
+                if name in result._variables
+            }
+        remember_view(result, trusted_full_view(self))
+        return result
+
+    @property
+    def plot(self) -> DatasetPlotAccessor:
+        """Return the callable viewer and native xarray plotting accessor."""
+        return DatasetPlotAccessor(self)
+
+    def explore(
+        self,
+        *,
+        variable: str | None = None,
+        ref_points: object = "inherit",
+        basemap: object = None,
+        **kwargs: Any,
+    ) -> DatasetExplorer:
+        """Open the optional interactive geographic explorer.
+
+        Parameters
+        ----------
+        variable : str or None, optional
+            Initial gridded variable.
+        ref_points : object, optional
+            Inherited, explicit, or disabled reference points.
+        basemap : str or None, optional
+            Explicit built-in basemap; None keeps the viewer offline.
+        **kwargs : Any
+            Explorer options, including ``full_resolution``, ``cmap``, and
+            the complex ``component`` projection.
+
+        Returns
+        -------
+        DatasetExplorer
+            Displayable controller requiring a live kernel or server.
+
+        Raises
+        ------
+        ImportError
+            If optional explorer dependencies are unavailable.
+        ValueError
+            If the basemap or selected data is invalid.
+        TypeError
+            If an option is unknown.
+
+        """
+        from faninsar.plotting.viewer.explorer import explore_dataset
+
+        return explore_dataset(
+            self, variable=variable, ref_points=ref_points, basemap=basemap, **kwargs
+        )
+
+
+def trusted_full_view(dataset: xr.Dataset) -> xr.Dataset:
+    """Return the full view only while selected variables remain unchanged."""
+    evidence = getattr(dataset, "_faninsar_view_evidence", None)
+    if evidence is None:
+        return dataset
+    for name, (variable, data) in evidence.items():
+        current = dataset._variables.get(name)
+        if current is not variable or current._data is not data:
+            return dataset
+    return getattr(dataset, "_faninsar_full_view", dataset)
+
+
+def remember_view(dataset: xr.Dataset, full_view: xr.Dataset) -> None:
+    """Retain crop-independent source evidence without trusting later edits."""
+    dataset._faninsar_full_view = full_view
+    dataset._faninsar_view_evidence = {
+        name: (dataset._variables[name], dataset._variables[name]._data)
+        for name in dataset.data_vars
+    }

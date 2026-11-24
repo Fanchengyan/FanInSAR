@@ -9,6 +9,11 @@ import xarray as xr
 
 from faninsar.logging import reject, setup_logger
 from faninsar.plotting.render._xarray_display import FanInSARDisplayMixin
+from faninsar.plotting.viewer.accessor import (
+    DatasetViewerMixin,
+    remember_view,
+    trusted_full_view,
+)
 
 if TYPE_CHECKING:
     from faninsar.timeseries.results import TimeSeries
@@ -16,10 +21,29 @@ if TYPE_CHECKING:
 logger = setup_logger(__name__)
 
 
-class TimeSeriesDataset(FanInSARDisplayMixin, xr.Dataset):
+class TimeSeriesDataset(DatasetViewerMixin, FanInSARDisplayMixin, xr.Dataset):
     """Native labeled view of a cumulative time-series result."""
 
-    __slots__ = ("_faninsar_binding",)
+    __slots__ = (
+        "_faninsar_binding",
+        "_faninsar_full_view",
+        "_faninsar_session",
+        "_faninsar_view_evidence",
+    )
+
+    def sel(self, *args: Any, **kwargs: Any) -> TimeSeriesDataset:
+        """Select labels while retaining the owning Stack context."""
+        result = super().sel(*args, **kwargs)
+        result._faninsar_session = getattr(self, "_faninsar_session", None)
+        remember_view(result, trusted_full_view(self))
+        return result
+
+    def isel(self, *args: Any, **kwargs: Any) -> TimeSeriesDataset:
+        """Select positions while retaining the owning Stack context."""
+        result = super().isel(*args, **kwargs)
+        result._faninsar_session = getattr(self, "_faninsar_session", None)
+        remember_view(result, trusted_full_view(self))
+        return result
 
     @property
     def default(self) -> Self:

@@ -101,6 +101,7 @@ class _Histogram(Colorbar):
         self._scale = scale
         self._divider_style = divider_style
         self._location = location
+        self._histogram_patches: list[Rectangle] = []
         self._hist_orientation = (
             "horizontal" if orientation == "vertical" else "vertical"
         )
@@ -164,6 +165,9 @@ class _Histogram(Colorbar):
         for solid in self.solids_patches:
             solid.remove()
         self.solids_patches = []
+        for patch in self._histogram_patches:
+            patch.remove()
+        self._histogram_patches.clear()
 
         # Draw the histogram
         data_finite = self._data[np.isfinite(self._data)]
@@ -202,6 +206,7 @@ class _Histogram(Colorbar):
                 pi = Rectangle((b0, 0), (b1 - b0), height, **patch_kwargs)
             # Add patch to axes
             self.ax.add_patch(pi)
+            self._histogram_patches.append(pi)
 
     def _apply_histogram_styling(self) -> None:
         """Apply histogram-specific styling."""
@@ -735,6 +740,7 @@ class HistColorbar:
     def _draw_colorbar(self, **kwargs) -> None:
         """Draw the colorbar."""
         self.cbar = Colorbar(self.ax_cbar, **kwargs)
+        self._cbar_mappable_cid = self.mappable.colorbar_cid
         hide_spines(self.ax_cbar)
         if self.outline:
             self._extend_cid1 = self.ax_cbar.callbacks.connect(
@@ -760,6 +766,7 @@ class HistColorbar:
             extend=self.extend,
             extendfrac=self.extendfrac,
         )
+        self._hist_mappable_cid = self.mappable.colorbar_cid
         if self.outline:
             self._show_hist_outline()
 
@@ -1396,13 +1403,33 @@ class HistColorbar:
         """Turn the minor ticks of the colorbar off."""
         self.cbar.minorticks_off()
 
+    def update_data(self, data: ArrayLike) -> None:
+        """Replace the histogram samples without replacing its axes.
+
+        Parameters
+        ----------
+        data : array-like
+            Samples from the currently displayed data.
+
+        """
+        self.data = np.asanyarray(data).flatten()
+        self.hist._data = self.data
+        self.hist._draw_all()
+
     def remove(self) -> None:
         """Remove the HistColorbar and clean up.
 
         This method should be called when removing a HistColorbar to properly
         clean up resources.
         """
-        self.ax_cbar.callbacks.disconnect(self._extend_cid1)
+        for name in ("_extend_cid1", "_extend_cid2"):
+            callback_id = getattr(self, name, None)
+            if callback_id is not None:
+                self.ax_cbar.callbacks.disconnect(callback_id)
+        for name in ("_cbar_mappable_cid", "_hist_mappable_cid"):
+            callback_id = getattr(self, name, None)
+            if callback_id is not None:
+                self.mappable.callbacks.disconnect(callback_id)
         # Remove axes
         if hasattr(self, "ax_cbar") and self.ax_cbar is not None:
             self.ax_cbar.remove()

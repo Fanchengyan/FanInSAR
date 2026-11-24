@@ -134,3 +134,22 @@ def test_default_variable_and_failed_transaction_do_not_switch(tmp_path: Path) -
     selected = current.isel(dates=[0])
     assert selected.default.identical(selected["default"])
     assert selected.default is not selected
+
+
+def test_viewer_receives_stack_for_direct_and_group_leaves(tmp_path: Path) -> None:
+    """Plot real default and named leaves with their owning Stack context."""
+    stack = _stack_with_ifg(tmp_path)
+    direct = stack.scenes
+    viewer = direct.plot(variable="phase", interactive=False)
+    try:
+        assert viewer.model.session is stack
+    finally:
+        viewer.close()
+    stack.add_scenes("saved", direct)
+    group = stack.scenes
+    for leaf in (group.default, group["saved"]):
+        viewer = leaf.plot(variable="phase", interactive=False)
+        try:
+            assert viewer.model.session is stack
+        finally:
+            viewer.close()

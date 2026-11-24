@@ -683,12 +683,17 @@ class ProductGroup:
     """Expose explicitly named snapshots for one Stack product family."""
 
     def __init__(
-        self, root: Path, family: str, default: Callable[[], xr.Dataset | None]
+        self,
+        root: Path,
+        family: str,
+        default: Callable[[], xr.Dataset | None],
+        stack: Any = None,
     ) -> None:
         """Initialize the group without accessing its storage."""
         self._root = root
         self._family = family
         self._default = default
+        self._stack = stack
 
     def _names(self) -> list[str]:
         if not (self._root / "heads").is_dir():
@@ -705,7 +710,16 @@ class ProductGroup:
             return self.default
         if name not in self._names():
             _fail(f"No {self._family} product named {name!r}", KeyError)
-        return _typed(_store(self._root).open(name), self._family)
+        leaf = _typed(_store(self._root).open(name), self._family)
+        return self._bind_view(leaf)
+
+    def _bind_view(self, leaf: xr.Dataset) -> xr.Dataset:
+        """Attach the owning Stack and preserve full-view evidence."""
+        leaf._faninsar_session = self._stack
+        from faninsar.plotting.viewer.accessor import remember_view
+
+        remember_view(leaf, leaf)
+        return leaf
 
     def __getattr__(self, name: str) -> xr.Dataset:
         """Open noncolliding product names by attribute."""
@@ -724,10 +738,12 @@ class ProductGroup:
     def _default_leaf(self, names: list[str] | None = None) -> xr.Dataset | None:
         """Open and bind the default leaf, or return None if unavailable."""
         if "default" in (self._names() if names is None else names):
-            return _typed(_store(self._root).open("default"), self._family)
+            result = _typed(_store(self._root).open("default"), self._family)
+            return self._bind_view(result)
         result = self._default()
         if result is None:
             return None
+        self._bind_view(result)
         result._faninsar_binding = (
             None,
             self._family,

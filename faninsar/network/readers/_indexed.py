@@ -51,6 +51,11 @@ from faninsar.plotting.render._xarray_display import (
     html_from_model,
 )
 from faninsar.plotting.render.formatting import render_text
+from faninsar.plotting.viewer.accessor import (
+    DatasetViewerMixin,
+    remember_view,
+    trusted_full_view,
+)
 from faninsar.processing.errors import reject_invalid_state
 
 if TYPE_CHECKING:
@@ -4342,10 +4347,17 @@ def _select_supports(
     }
 
 
-class _ProductDataset(FanInSARDisplayMixin, xr.Dataset):
+class _ProductDataset(DatasetViewerMixin, FanInSARDisplayMixin, xr.Dataset):
     """Native Dataset with typed variables and optional selection evidence."""
 
-    __slots__ = ("_faninsar_binding", "_faninsar_source", "_faninsar_supports")
+    __slots__ = (
+        "_faninsar_binding",
+        "_faninsar_full_view",
+        "_faninsar_session",
+        "_faninsar_source",
+        "_faninsar_supports",
+        "_faninsar_view_evidence",
+    )
 
     @property
     def default(self) -> Self:
@@ -4618,6 +4630,8 @@ class _ProductDataset(FanInSARDisplayMixin, xr.Dataset):
             selected._faninsar_source = source._from_selected(
                 _plain_dataset(selected), _plain_dataset(probe)
             )
+        selected._faninsar_session = getattr(self, "_faninsar_session", None)
+        remember_view(selected, trusted_full_view(self))
         selected._faninsar_supports = _select_supports(
             self,
             "sel",
@@ -4661,6 +4675,8 @@ class _ProductDataset(FanInSARDisplayMixin, xr.Dataset):
             selected._faninsar_source = source._from_selected(
                 _plain_dataset(selected), _plain_dataset(probe)
             )
+        selected._faninsar_session = getattr(self, "_faninsar_session", None)
+        remember_view(selected, trusted_full_view(self))
         selected._faninsar_supports = _select_supports(
             self,
             "isel",
