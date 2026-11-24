@@ -56,7 +56,10 @@ def _source_attributes(array: xr.DataArray) -> dict[str, Any]:
         source._provenance_records,
         source._layout_generation,
     )
-    identity = hashlib.sha256(repr(evidence).encode("utf-8")).hexdigest()
+    identity = (
+        getattr(source, "_pinned_lineage", None)
+        or hashlib.sha256(repr(evidence).encode("utf-8")).hexdigest()
+    )
     evidence = {
         "domain": frame.domain,
         "grid_identity": frame.grid_identity,
@@ -66,6 +69,16 @@ def _source_attributes(array: xr.DataArray) -> dict[str, Any]:
         "transform": frame.transform,
     }
     pixel_coords = frame.pixel_coords()
+    spatial_origin = []
+    for axis in ("y", "x"):
+        if axis in array.coords and axis in array.dims and array.sizes[axis]:
+            from faninsar.network.readers._indexed import _first_index
+
+            spatial_origin.append(
+                _first_index(pixel_coords[axis], array.coords[axis].values[0])
+            )
+    if len(spatial_origin) == 2:
+        evidence["faninsar:spatial_origin"] = spatial_origin
     for axis in ("y", "x"):
         if axis in array.coords and axis in array.dims:
             values = array.coords[axis].values
@@ -78,6 +91,8 @@ def _source_attributes(array: xr.DataArray) -> dict[str, Any]:
     )
     if stack is not None:
         evidence["faninsar:source_pairs"] = stack.pairs.names.tolist()
+    elif getattr(source, "_pinned_pairs", None) is not None:
+        evidence["faninsar:source_pairs"] = source._pinned_pairs
     return {key: value for key, value in evidence.items() if value is not None}
 
 
@@ -85,8 +100,8 @@ def _with_supports(dataset: xr.Dataset) -> xr.Dataset:
     """Capture proven per-variable support as independent immutable assets."""
     result = xr.Dataset(dataset, attrs=dict(dataset.attrs))
     for name in dataset.data_vars:
-        if name.startswith(_SUPPORT_PREFIX):
-            _fail("Reserved support asset name")
+        if name.startswith("__faninsar_"):
+            _fail("Reserved internal asset name")
         array = dataset[name]
         evidence = _source_attributes(array)
         if evidence:
@@ -132,7 +147,11 @@ def _pack_inventory(data: xr.Dataset) -> tuple[xr.Dataset, list[dict[str, Any]]]
     pieces = []
     specs = []
     for index, (look, leaf) in enumerate(selected_look_leaves(data).items()):
-        encoded = encode_product_indexes(_with_supports(leaf))
+        from faninsar.network.readers._pinned_physical import capture
+
+        assets, physical = capture(leaf)
+        persisted = _with_supports(leaf).assign(assets)
+        encoded = encode_product_indexes(persisted)
         prefix = f"grid{index}_"
         names = set(encoded.variables) | set(encoded.dims)
         mapping = {name: prefix + name for name in names}
@@ -145,6 +164,7 @@ def _pack_inventory(data: xr.Dataset) -> tuple[xr.Dataset, list[dict[str, Any]]]
                 "prefix": prefix,
                 "names": sorted(names),
                 "attrs": dict(encoded.attrs),
+                "physical": physical,
             }
         )
     return xr.merge(pieces, compat="no_conflicts") if pieces else xr.Dataset(), specs
@@ -174,11 +194,19 @@ def _unpack_inventory(dataset: xr.Dataset, specs: list[dict[str, Any]]) -> xr.Da
         decoded = decode_product_indexes(
             subset.rename(mapping).assign_attrs(spec["attrs"])
         )
+        from faninsar.network.readers._pinned_physical import OWNER, SUPPORT, restore
+
         visible, supports = _unpack_supports(decoded)
+        visible = visible.drop_vars([key for key in (OWNER, SUPPORT) if key in visible])
+        source = restore(visible, decoded, spec.get("physical"))
+        if source is not None and source._family != "interferogram":
+            _fail("Stored physical evidence has the wrong product family")
         look = Look(spec["range"], spec["azimuth"])
         if look in leaves:
             _fail("Duplicate look in stored inventory")
-        leaves[look] = InterferogramDataset.from_dataset(visible, supports=supports)
+        leaves[look] = InterferogramDataset.from_dataset(
+            visible, source=source, supports=supports
+        )
     return build_look_inventory(leaves)
 
 
@@ -196,15 +224,27 @@ def _typed(snapshot: ProductSnapshot, family: str) -> xr.Dataset:
             leaf = leaf.sel(pairs=scalar_pair)
         leaf._faninsar_binding = (snapshot, family, dict(leaf._variables))
         return leaf
-    dataset, supports = _unpack_supports(snapshot.dataset)
+    from faninsar.network.readers._pinned_physical import OWNER, SUPPORT, restore
+
+    raw = snapshot.dataset
+    dataset, supports = _unpack_supports(raw)
+    dataset = dataset.drop_vars([key for key in (OWNER, SUPPORT) if key in dataset])
+    source = restore(dataset, raw, snapshot.metadata.get("physical"))
+    if source is not None and source._family != {
+        "scenes": "scene",
+        "interferograms": "interferogram",
+    }.get(family):
+        _fail("Stored physical evidence has the wrong product family")
     if family == "scenes":
         from faninsar.network.readers._indexed import SceneDataset
 
-        leaf = SceneDataset.from_dataset(dataset, supports=supports)
+        leaf = SceneDataset.from_dataset(dataset, source=source, supports=supports)
     elif family == "interferograms":
         from faninsar.network.readers._indexed import InterferogramDataset
 
-        leaf = InterferogramDataset.from_dataset(dataset, supports=supports)
+        leaf = InterferogramDataset.from_dataset(
+            dataset, source=source, supports=supports
+        )
     else:
         from faninsar.timeseries.dataset import TimeSeriesDataset
 
@@ -267,7 +307,7 @@ def add_variable(
     store = _store(snapshot.root if snapshot is not None else origin[0])
     if template is None or sum(item is not None for item in (data, like, schema)) != 1:
         _fail("Exactly one of data, like or schema is required")
-    if name in leaf.variables or name.startswith(_SUPPORT_PREFIX):
+    if name in leaf.variables or name.startswith("__faninsar_"):
         _fail(f"Variable already exists or is reserved: {name}")
     for dim, size in template.sizes.items():
         if dim not in leaf.sizes or leaf.sizes[dim] != size:
@@ -291,15 +331,17 @@ def add_variable(
     if snapshot is None:
         if getattr(leaf, "_faninsar_look_leaves", None) is not None:
             _fail("Select one physical grid before adding a variable")
-        combined = _with_supports(leaf)
+        from faninsar.network.readers._pinned_physical import capture
+
+        assets, physical = capture(leaf)
+        combined = _with_supports(leaf).assign(assets)
+        metadata = {"family": family, "physical": physical}
         combined[name] = template
         if support is not None:
             combined[_SUPPORT_PREFIX + name] = support
         if data is not None:
-            return _typed(
-                store.add("default", combined, metadata={"family": family}), family
-            )
-        writer = store.create("default", like=combined, metadata={"family": family})
+            return _typed(store.add("default", combined, metadata=metadata), family)
+        writer = store.create("default", like=combined, metadata=metadata)
         return _BootstrapWriter(writer, combined, name)
     encoded = store.encode(additions)
     asset_names = [name] + ([_SUPPORT_PREFIX + name] if support is not None else [])
@@ -460,6 +502,8 @@ class ProductGroup:
         for family, cls in family_types.items():
             if isinstance(template, cls) and family != self._family:
                 _fail(f"{family} product cannot be inserted in {self._family}")
+        if any(str(key).startswith("__faninsar_") for key in template.variables):
+            _fail("Reserved internal asset name")
         store = _store(self._root)
         metadata = {"family": self._family}
         if data is None:
@@ -488,6 +532,11 @@ class ProductGroup:
                     data.coords["pairs"].item()
                 )
             return _typed(store.add(name, packed, metadata=metadata), self._family)
+        from faninsar.network.readers._pinned_physical import capture
+
+        assets, physical = capture(data)
+        metadata["physical"] = physical
         return _typed(
-            store.add(name, _with_supports(data), metadata=metadata), self._family
+            store.add(name, _with_supports(data).assign(assets), metadata=metadata),
+            self._family,
         )

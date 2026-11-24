@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import copy
 import itertools
+import operator
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -3453,7 +3454,11 @@ def _has_scientific_capability(view: Any, operation: str) -> bool:
     ):
         return False
     if operation == "geocode":
-        return source._frame.domain == "radar" and source._frame.crs is None
+        return (
+            getattr(source, "_stack", None) is not None
+            and source._frame.domain == "radar"
+            and source._frame.crs is None
+        )
     if source._burst_axis_size() == 0:
         return False
     return source._layout_generation is not None
@@ -3949,6 +3954,59 @@ class InSARDataArray(FanInSARDisplayMixin, xr.DataArray):
         return InSARDataArray.from_array(output, support=magnitude > min_resultant)
 
     def _binary_op(self, other: Any, f: Any, reflexive: bool = False) -> InSARDataArray:
+        is_date_screen = (
+            isinstance(other, xr.DataArray)
+            and f is operator.sub
+            and not reflexive
+            and self.attrs.get("faninsar:role") == VariableRole.PHASE
+            and other.dims == ("dates",)
+            and "dates" in self.dims
+        )
+        if is_date_screen:
+            if other.attrs.get("units") not in {"rad", "radian", "radians"}:
+                reject(
+                    "phase screen requires explicit radian units",
+                    ValueError,
+                    logger=logger,
+                )
+            if "dates" not in other.coords or not other.coords["dates"].variable.equals(
+                self.coords["dates"].variable
+            ):
+                reject(
+                    "phase screen dates must match exactly", ValueError, logger=logger
+                )
+            if other.dtype.kind != "f":
+                reject(
+                    "phase screen must contain real floating values",
+                    ValueError,
+                    logger=logger,
+                )
+            other_source = getattr(other, "_faninsar_source", None)
+            if other_source is not None:
+                from faninsar.stack.product_groups import _source_attributes
+
+                left_lineage = _source_attributes(self).get("faninsar:lineage")
+                right_lineage = _source_attributes(other).get("faninsar:lineage")
+                if left_lineage is None or left_lineage != right_lineage:
+                    reject(
+                        "phase screen source lineage does not match",
+                        ValueError,
+                        logger=logger,
+                    )
+            other_support = getattr(other, "_faninsar_support", None)
+            if other_support is not None and (
+                other_support.dtype.kind != "b"
+                or other_support.dims != other.dims
+                or other_support.shape != other.shape
+                or any(
+                    dim not in other_support.coords
+                    or not other_support.coords[dim].variable.equals(
+                        other.coords[dim].variable
+                    )
+                    for dim in other.dims
+                )
+            ):
+                reject("phase screen support is not aligned", ValueError, logger=logger)
         result = super()._binary_op(other, f, reflexive)
         result.attrs = dict(result.attrs)
         result.attrs.pop("faninsar:role", None)
@@ -3957,7 +4015,26 @@ class InSARDataArray(FanInSARDisplayMixin, xr.DataArray):
         if isinstance(other, xr.DataArray):
             left_support = getattr(self, "_faninsar_support", None)
             right_support = getattr(other, "_faninsar_support", None)
-            if (
+            date_screen = (
+                f is operator.sub
+                and not reflexive
+                and self.attrs.get("faninsar:role") == VariableRole.PHASE
+                and self.attrs.get("units") in {"rad", "radian", "radians"}
+                and other.dims == ("dates",)
+                and other.dtype.kind == "f"
+                and other.attrs.get("units") in {"rad", "radian", "radians"}
+                and "dates" in self.dims
+                and "dates" in other.coords
+                and other.coords["dates"].variable.equals(self.coords["dates"].variable)
+                and left_support is not None
+                and getattr(self, "_faninsar_source", None) is not None
+            )
+            if date_screen:
+                screen_valid = xr.apply_ufunc(np.isfinite, other, dask="allowed")
+                if right_support is not None:
+                    screen_valid = screen_valid & right_support
+                result._faninsar_support = left_support & screen_valid
+            elif (
                 not _compatible_arrays(self, other)
                 or left_support is None
                 or right_support is None
@@ -5221,7 +5298,7 @@ class BurstDataset:
         if source._burst_axis_size() == 0:
             return self
         unchanged = _source_view(self)
-        if unchanged is not None:
+        if unchanged is not None and not hasattr(unchanged, "_pinned_layout"):
             merged_source = unchanged.merge_bursts()
             merged_source._attrs["_faninsar_merged_bursts"] = True
             return merged_source.as_dataset()

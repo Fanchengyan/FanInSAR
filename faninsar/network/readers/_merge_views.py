@@ -127,11 +127,15 @@ def merge_current_array(array: _ProductDataArray) -> _ProductDataArray:
     if source._layout_generation is None:
         reject_invalid_state("burst merge requires a committed merge layout")
     source._validate_merge_sources()
-    product = open_product(source._layout_generation[0], kind=LAYOUT_KIND)
-    ids_property = product.properties.get("faninsar:source_ids")
-    if not isinstance(ids_property, list) or not ids_property:
-        reject_invalid_state("merge layout source_ids are missing")
-    source_ids = tuple(str(item) for item in ids_property)
+    pinned = getattr(source, "_pinned_layout", None)
+    if pinned is None:
+        product = open_product(source._layout_generation[0], kind=LAYOUT_KIND)
+        ids_property = product.properties.get("faninsar:source_ids")
+        if not isinstance(ids_property, list) or not ids_property:
+            reject_invalid_state("merge layout source_ids are missing")
+        source_ids = tuple(str(item) for item in ids_property)
+    else:
+        source_ids = pinned[2]
     rows, cols, _ = _spatial_selection(source)
 
     def windows(dim: str, size: int) -> list[tuple[int, int]]:
@@ -151,25 +155,34 @@ def merge_current_array(array: _ProductDataArray) -> _ProductDataArray:
             offset = end
         return result
 
-    owner_blocks = []
-    support_blocks = []
-    for row_start, row_end in windows("y", len(rows)):
-        owner_row = []
-        support_row = []
-        for col_start, col_end in windows("x", len(cols)):
-            shape = (row_end - row_start, col_end - col_start)
-            pixels = delayed(_layout_pixels)(
-                product, rows[row_start:row_end], cols[col_start:col_end], source_ids
-            )
-            owner_row.append(da.from_delayed(pixels[0], shape=shape, dtype=np.uint16))
-            support_row.append(da.from_delayed(pixels[1], shape=shape, dtype=bool))
-        owner_blocks.append(owner_row)
-        support_blocks.append(support_row)
-    owner = da.block(owner_blocks)
-    scientific = da.block(support_blocks)
     coords = {dim: array.coords[dim] for dim in ("y", "x")}
-    owners = xr.DataArray(owner, dims=("y", "x"), coords=coords)
-    scientific_support = xr.DataArray(scientific, dims=("y", "x"), coords=coords)
+    if pinned is not None:
+        owners = pinned[0].sel(coords)
+        scientific_support = pinned[1].sel(coords)
+    else:
+        owner_blocks = []
+        support_blocks = []
+        for row_start, row_end in windows("y", len(rows)):
+            owner_row = []
+            support_row = []
+            for col_start, col_end in windows("x", len(cols)):
+                shape = (row_end - row_start, col_end - col_start)
+                pixels = delayed(_layout_pixels)(
+                    product,
+                    rows[row_start:row_end],
+                    cols[col_start:col_end],
+                    source_ids,
+                )
+                owner_row.append(
+                    da.from_delayed(pixels[0], shape=shape, dtype=np.uint16)
+                )
+                support_row.append(da.from_delayed(pixels[1], shape=shape, dtype=bool))
+            owner_blocks.append(owner_row)
+            support_blocks.append(support_row)
+        owners = xr.DataArray(da.block(owner_blocks), dims=("y", "x"), coords=coords)
+        scientific_support = xr.DataArray(
+            da.block(support_blocks), dims=("y", "x"), coords=coords
+        )
 
     burst_position = source._obs_dims.index("bursts")
     physical = list(dict.fromkeys(key[burst_position] for key in source._obs_keys))
