@@ -37,6 +37,7 @@ def test_plan_reopen_clipping_and_rejected_updates(tmp_path: Path) -> None:
         {"pairs": Pairs.from_names(["20240113_20240113"])},
         {"pairs": Pairs.from_names(["20240113_20240125"] * 2)},
         {"pairs": Pairs.from_names(["20240101_20240113"])},
+        {"pairs": ["20240125_20240113"]},
     ):
         with pytest.raises(ValueError):
             stack.set_plan(**kwargs)
@@ -107,6 +108,7 @@ def test_per_call_formation_outside_plan_preserves_default(tmp_path: Path) -> No
     assert vector.sizes["looks"] == 1
     assert vector.sel(looks=(1, 1)).pairs.names.tolist() == ["20240101_20240125"]
     assert (stack.dates, list(stack.pairs.to_names())) == before
+    assert tuple(stack.config.multilook) == (1, 1)
     assert (
         stack.config.work_dir / "ifg" / "ml_1x1" / "20240101_20240125" / "item.json"
     ).is_file()
