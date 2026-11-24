@@ -143,3 +143,37 @@ def test_look_inventory_preserves_grid_scope_and_availability() -> None:
     assert narrowed.v.values.tolist() == [30]
     with pytest.raises(KeyError):
         inventory.sel(looks=(99, 99))
+
+
+def test_scoped_inventory_leaf_roundtrip(tmp_path: Path) -> None:
+    """Persist independent selected leaves and restore their inventory."""
+    from faninsar.network.readers._indexed import (
+        build_look_inventory,
+        selected_look_leaves,
+    )
+
+    first = InterferogramDataset.from_dataset(
+        xr.Dataset({"v": ("pairs", [1, 2])}, coords={"pairs": [A, B]})
+    )
+    second = InterferogramDataset.from_dataset(
+        xr.Dataset({"v": ("pairs", [20, 30])}, coords={"pairs": [B, C]})
+    )
+    scoped = build_look_inventory({(5, 1): first, (10, 2): second}).sel(
+        pairs=[A, C], looks=[(10, 2), (5, 1)]
+    )
+    recovered = {}
+    for look, leaf in selected_look_leaves(scoped).items():
+        path = tmp_path / f"{look.range}-{look.azimuth}.nc"
+        encode_product_indexes(leaf).to_netcdf(path, engine="scipy")
+        with xr.open_dataset(path, engine="scipy") as stored:
+            recovered[look] = InterferogramDataset.from_dataset(
+                decode_product_indexes(stored.load())
+            )
+    restored = build_look_inventory(recovered)
+    assert restored.coords["looks"].values.tolist() == [(10, 2), (5, 1)]
+    assert restored.pairs.names.tolist() == [A, C]
+    assert restored.sel(looks=(10, 2)).v.values.tolist() == [30]
+    assert restored.sel(looks=(5, 1)).v.values.tolist() == [1]
+    assert selected_look_leaves(scoped.sel(looks=[])) == {}
+    with pytest.raises(ValueError, match="unique"):
+        scoped.isel(looks=[0, 0])

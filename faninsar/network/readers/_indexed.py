@@ -4671,6 +4671,10 @@ class InterferogramDataset(_ProductDataset):
             )
         result = InterferogramDataset.from_dataset(selected)
         requested = [coerce_looks(value) for value in look_coord.values.tolist()]
+        if len(set(requested)) != len(requested):
+            message = "look inventory requires unique look identities"
+            logger.error(message)
+            raise ValueError(message)
         result._faninsar_look_leaves = {look: leaves[look] for look in requested}
         return result
 
@@ -4847,3 +4851,40 @@ def build_stack_look_inventory(
         collection = build_interferogram_collection(stack, selected)
         leaves[look] = cast("InterferogramDataset", collection.as_dataset())
     return build_look_inventory(leaves)
+
+
+def selected_look_leaves(
+    inventory: InterferogramDataset,
+) -> dict[Look, InterferogramDataset]:
+    """Return each grid constrained to the current inventory selection.
+
+    The returned leaves are suitable for individual storage assets. Rebuild
+    the multi-grid inventory with :func:`build_look_inventory` after reopening.
+
+    Parameters
+    ----------
+    inventory : InterferogramDataset
+        Dimensioned look inventory.
+
+    Returns
+    -------
+    dict of Look to InterferogramDataset
+        Scoped, independently gridded leaves in inventory order.
+
+    Raises
+    ------
+    ValueError
+        If the input is not a bound dimensioned inventory.
+
+    """
+    if (
+        getattr(inventory, "_faninsar_look_leaves", None) is None
+        or "looks" not in inventory.dims
+    ):
+        message = "expected a bound dimensioned look inventory"
+        logger.error(message)
+        raise ValueError(message)
+    return {
+        coerce_looks(value): inventory.sel(looks=coerce_looks(value))
+        for value in inventory.coords["looks"].values.tolist()
+    }
