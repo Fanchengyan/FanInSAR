@@ -8,6 +8,8 @@ import numpy as np
 import pytest
 import xarray as xr
 
+from faninsar.interferograms.readers._indexed import InSARDataArray
+
 from faninsar.io.storage.ifg_store import ifg_artifact_dir, write_ifg_artifact
 from faninsar.io.storage.scene_store import write_scene
 from tests.interferograms.test_merge_views_p0074 import (
@@ -300,7 +302,8 @@ def test_availability_follows_burst_and_pair_selection(tmp_path: Path) -> None:
     _write_burst_ifgs(stack, mixed_coherence=True)
     view = stack.interferograms.default
     availability = view.available("coherence")
-    assert type(availability) is xr.DataArray
+    assert isinstance(availability, InSARDataArray)
+    assert type(availability.to_xarray()) is xr.DataArray
     assert availability.dtype == np.dtype(bool)
     assert availability.dims == ("pairs", "bursts")
     np.testing.assert_array_equal(availability.values, [[True, False]])

@@ -1,0 +1,281 @@
+"""Owned viewer entry points for FanInSAR-managed arrays."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import xarray as xr
+
+from faninsar.logging import setup_logger
+from faninsar.plotting.render._xarray_display import FanInSARDisplayMixin
+from faninsar.plotting.viewer.accessor import DatasetViewerMixin
+
+logger = setup_logger(__name__)
+
+
+def plain_array(array: xr.DataArray) -> xr.DataArray:
+    """Return a base DataArray over the same lazy variables and indexes."""
+    result = xr.DataArray(
+        array.variable.copy(deep=False),
+        {name: coord.copy(deep=False) for name, coord in array._coords.items()},
+        name=array.name,
+        indexes=array._indexes,
+        fastpath=True,
+    )
+    support = getattr(array, "_faninsar_support", None)
+    if (
+        support is not None
+        and "valid_mask" not in result.coords
+        and result.name != "valid_mask"
+    ):
+        result = result.assign_coords(valid_mask=support)
+    return result
+
+
+def _array_evidence(array: xr.DataArray) -> tuple[Any, ...]:
+    """Record value and metadata identity without reading array samples."""
+    return (
+        array.variable,
+        array.variable._data,
+        repr(array.attrs),
+        tuple(
+            (key, id(coord), id(coord._data), repr(coord.attrs))
+            for key, coord in array._coords.items()
+        ),
+    )
+
+
+def _evidence_matches(array: xr.DataArray, evidence: Any) -> bool:
+    """Check that view values and metadata remain unchanged."""
+    if evidence is None:
+        return False
+    current = _array_evidence(array)
+    return (
+        current[0] is evidence[0]
+        and current[1] is evidence[1]
+        and current[2:] == evidence[2:]
+    )
+
+
+def bind_array(array: Any, dataset: xr.Dataset, name: str) -> Any:
+    """Bind array selection to the current dataset and its trusted full view."""
+    from faninsar.plotting.viewer.accessor import trusted_full_view
+
+    array._faninsar_owner = type(dataset)
+    array._faninsar_session = getattr(dataset, "_faninsar_session", None)
+    array._faninsar_attrs = dict(dataset.attrs)
+    full = trusted_full_view(dataset)
+    if name in full.data_vars:
+        snapshot = xr.Dataset.copy(full, deep=False)
+        snapshot._faninsar_session = getattr(full, "_faninsar_session", None)
+        if hasattr(full, "_faninsar_source"):
+            snapshot._faninsar_source = getattr(full, "_faninsar_source", None)
+            snapshot._faninsar_supports = dict(getattr(full, "_faninsar_supports", {}))
+        array._faninsar_full_view = snapshot
+    else:
+        array._faninsar_full_view = None
+    array._faninsar_view_evidence = _array_evidence(array)
+    return array
+
+
+def propagate_selection(original: Any, selected: Any) -> Any:
+    """Retain viewer context only through an explicitly selected array."""
+    evidence = getattr(original, "_faninsar_view_evidence", None)
+    if _evidence_matches(original, evidence):
+        selected._faninsar_full_view = getattr(original, "_faninsar_full_view", None)
+        selected._faninsar_view_evidence = _array_evidence(selected)
+    selected._faninsar_owner = getattr(original, "_faninsar_owner", None)
+    selected._faninsar_session = getattr(original, "_faninsar_session", None)
+    selected._faninsar_attrs = getattr(original, "_faninsar_attrs", {})
+    return selected
+
+
+def array_as_dataset(
+    array: xr.DataArray,
+    *,
+    collapse_variable: bool = True,
+    name_override: str | None = None,
+) -> xr.Dataset:
+    """Adapt current values and support to the shared dataset viewer lazily."""
+    from faninsar.interferograms.readers._indexed import _ProductDataset
+    from faninsar.plotting.viewer.accessor import remember_view
+
+    display_name = (
+        name_override
+        if name_override is not None
+        else str(array.name)
+        if array.name is not None
+        else "value"
+    )
+    name = display_name
+    if name in array._coords:
+        name = "__faninsar_value__"
+        while name in array._coords:
+            name = "_" + name
+    coords = array._coords
+    if array.name == "valid_mask" and array.attrs.get("faninsar:role") == "mask":
+        # This coordinate is mask data, not independent support.
+        coords = {key: value for key, value in coords.items() if key != "valid_mask"}
+    raw = xr.DataArray(
+        array.variable, coords, name=name, indexes=array._indexes, fastpath=True
+    )
+    if collapse_variable and "variable" in raw.dims and raw.sizes["variable"] == 1:
+        raw = raw.isel(variable=0, drop=True)
+    dataset = raw.to_dataset()
+    dataset.attrs = dict(getattr(array, "_faninsar_attrs", {}))
+    if name != display_name:
+        dataset.attrs["_faninsar_display_name"] = display_name
+    owner = getattr(array, "_faninsar_owner", None) or _ProductDataset
+    result = owner._construct_direct(
+        dataset._variables,
+        dataset._coord_names,
+        dataset._dims,
+        dataset._attrs,
+        dataset._indexes,
+        dataset._encoding,
+    )
+    if isinstance(result, _ProductDataset):
+        result._faninsar_source = (
+            getattr(array, "_faninsar_source", None)
+            if name_override is None or name_override == array.name
+            else None
+        )
+    result._faninsar_session = getattr(array, "_faninsar_session", None)
+    support = getattr(array, "_faninsar_support", None)
+    if (
+        support is not None
+        and "variable" not in raw.dims
+        and "variable" in support.dims
+    ):
+        support = support.isel(variable=0, drop=True)
+    if isinstance(result, _ProductDataset):
+        result._faninsar_supports = {name: support} if support is not None else {}
+    evidence = getattr(array, "_faninsar_view_evidence", None)
+    full = getattr(array, "_faninsar_full_view", None)
+    if _evidence_matches(array, evidence) and full is not None and name in full:
+        remember_view(result, full)
+    return result
+
+
+def _check_visualizable(array: xr.DataArray) -> None:
+    """Reject inventory and footprint arrays before raster dispatch."""
+    if array.attrs.get("faninsar:role") == "footprint":
+        message = "Use .plot() to display burst footprints"
+        logger.error("%s", message)
+        raise ValueError(message)
+    if getattr(array, "_faninsar_inventory", None) is not None:
+        message = "Select one looks grid with .sel(looks=...) before plotting"
+        logger.error("%s", message)
+        raise ValueError(message)
+
+
+class ArrayPlotAccessor:
+    """Dispatch a managed array to the FanInSAR viewer."""
+
+    def __init__(self, array: xr.DataArray) -> None:
+        """Bind the current array."""
+        self.array = array
+
+    def __call__(self, **kwargs: Any) -> Any:
+        """Open the owned plotting view."""
+        from faninsar.plotting.viewer.matplotlib import plot_dataset
+
+        _check_visualizable(self.array)
+        return plot_dataset(array_as_dataset(self.array), **kwargs)
+
+    def __getattr__(self, name: str) -> Any:
+        """Explain how to access native plotting methods."""
+        message = f"Use .to_xarray().plot.{name} for xarray plotting methods"
+        logger.error("%s", message)
+        raise AttributeError(message)
+
+
+class ArrayViewerMixin:
+    """Provide managed plotting and explicit native xarray conversion."""
+
+    __slots__ = ()
+
+    @property
+    def plot(self) -> ArrayPlotAccessor:
+        """Return the owned array plot accessor."""
+        return ArrayPlotAccessor(self)
+
+    def explore(self, **kwargs: Any) -> Any:
+        """Open the optional interactive viewer."""
+        from faninsar.plotting.viewer.explorer import explore_dataset
+
+        _check_visualizable(self)
+        return explore_dataset(array_as_dataset(self), **kwargs)
+
+    def to_dataset(
+        self, dim: Any = None, *, name: Any = None, promote_attrs: bool = False
+    ) -> xr.Dataset:
+        """Convert a single array to a managed Dataset."""
+        if dim is None:
+            if name is None and self.name is None:
+                message = "unable to convert unnamed DataArray without a name"
+                logger.error("%s", message)
+                raise ValueError(message)
+            result = array_as_dataset(self, collapse_variable=False, name_override=name)
+            if promote_attrs:
+                result.attrs = dict(self.attrs)
+            return result
+        from faninsar.interferograms.readers._indexed import _ProductDataset
+
+        raw = xr.DataArray(
+            self.variable,
+            self._coords,
+            name=self.name,
+            indexes=self._indexes,
+            fastpath=True,
+        )
+        result = raw.to_dataset(dim=dim, name=name, promote_attrs=promote_attrs)
+        return _ProductDataset._construct_direct(
+            result._variables,
+            result._coord_names,
+            result._dims,
+            result._attrs,
+            result._indexes,
+            result._encoding,
+        )
+
+    def to_xarray(self) -> xr.DataArray:
+        """Return a native DataArray, retaining known support as a coordinate."""
+        return plain_array(self)
+
+
+class MetadataArray(ArrayViewerMixin, xr.DataArray):
+    """A managed metadata array without scientific product capabilities."""
+
+    __slots__ = ()
+
+
+class MetadataDataset(DatasetViewerMixin, FanInSARDisplayMixin, xr.Dataset):
+    """A detached metadata dataset with managed visualization."""
+
+    __slots__ = ("_faninsar_full_view", "_faninsar_session", "_faninsar_view_evidence")
+
+    def __getitem__(self, key: Any) -> Any:
+        """Return managed metadata variables and coordinates."""
+        result = super().__getitem__(key)
+        if isinstance(key, str) and isinstance(result, xr.DataArray):
+            return MetadataArray(
+                result.variable,
+                result._coords,
+                name=result.name,
+                indexes=result._indexes,
+                fastpath=True,
+            )
+        return result
+
+    def to_xarray(self) -> xr.Dataset:
+        """Return a native dataset sharing lazy values."""
+        copied = self.copy(deep=False)
+        return xr.Dataset._construct_direct(
+            copied._variables,
+            copied._coord_names,
+            copied._dims,
+            copied._attrs,
+            copied._indexes,
+            copied._encoding,
+        )

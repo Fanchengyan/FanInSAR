@@ -100,6 +100,8 @@ def _source_attributes(array: xr.DataArray) -> dict[str, Any]:
 
 def _with_supports(dataset: xr.Dataset) -> xr.Dataset:
     """Capture proven per-variable support as independent immutable assets."""
+    from faninsar.timeseries.dataset import TimeSeriesDataset
+
     result = xr.Dataset(dataset, attrs=dict(dataset.attrs))
     for name in dataset.data_vars:
         if name.startswith("__faninsar_"):
@@ -110,6 +112,14 @@ def _with_supports(dataset: xr.Dataset) -> xr.Dataset:
             result[name].attrs = {**array.attrs, **evidence}
         support = getattr(array, "_faninsar_support", None)
         if support is None:
+            continue
+        if (
+            isinstance(dataset, TimeSeriesDataset)
+            and support.dtype.kind == "b"
+            and support.variable is dataset._variables.get("valid_mask")
+            and set(support.dims).issubset(array.dims)
+        ):
+            # The native coordinate already stores this exact shared support.
             continue
         if support.dtype.kind != "b" or support.dims != array.dims:
             _fail(f"Invalid physical support for {name}")

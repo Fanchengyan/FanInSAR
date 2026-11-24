@@ -196,8 +196,10 @@ Matplotlib view offers basic navigation and can save its current figure:
 
 ``figure.savefig`` writes the displayed frame as an image; it does not write
 or modify the scientific raster. The Dataset viewer returns a handle with
-``figure`` and ``ax``. The existing product-layer ``layer.plot()`` continues
-to return ``(figure, axes, artist)``; the new Dataset handle does not replace
+``figure`` and ``ax``. Managed DataArrays use the same viewer, including a
+single selected 2-D raster. Supply ``ax=ax`` to draw in an existing Matplotlib
+figure; closing the view leaves that figure open. The existing product-layer
+``layer.plot()`` continues to return ``(figure, axes, artist)``; the new Dataset handle does not replace
 that layer API. To change persistent Stack reference defaults use
 ``stack.set_ref_points(points, policy="common")`` or ``policy="per_image"``;
 viewer policy controls are temporary overrides.
@@ -226,11 +228,14 @@ ipympl for qualified notebook Matplotlib interactions.
 Run ``%matplotlib widget`` before plotting to activate the native ipympl
 canvas; the viewer uses it when already active. With the inline backend and
 ipywidgets available, the viewer supplies controls and a PNG preview; a
-headless environment without widgets produces a static figure. After selecting
-all nonspatial dimensions, native xarray plotting remains available and
-returns a Matplotlib artist, for example
-``leaf["wrapped_phase"].isel(pairs=0).plot(ax=ax)`` when no burst dimension
-remains.
+headless environment without widgets produces a static figure. To use native
+xarray plotting and obtain its Matplotlib artist, explicitly convert the managed
+object: ``leaf["wrapped_phase"].isel(pairs=0).to_xarray().plot(ax=ax)``.
+The conversion returns a new native xarray object and leaves the managed
+object unchanged; backing data may be shared and remains lazy. A numeric
+one-dimensional profile is shown as a labeled line with its units.
+Other nonspatial data has no raster viewer; convert explicitly to use an
+xarray plotting method.
 
 The default preview bounds the displayed pixel count and reports whether it is
 sampled. Sampling can still read every intersecting source block when no

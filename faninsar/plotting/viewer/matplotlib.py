@@ -75,6 +75,11 @@ class DatasetPlot:
         self._imshow_kwargs = kwargs
         self._notebook = _notebook()
         self._owns_figure = provided_ax is None
+        self._original_position = (
+            provided_ax.get_position(original=True).frozen()
+            if provided_ax is not None
+            else None
+        )
         backend = str(mpl.get_backend()).lower()
         self._widget_backend = "ipympl" in backend or backend == "widget"
         noninteractive = backend in {"agg", "pdf", "ps", "svg", "cairo", "template"}
@@ -116,7 +121,7 @@ class DatasetPlot:
         self._draw_frame(frame)
         if self._interactive and self._notebook:
             self._make_notebook_controls()
-        elif self._interactive and not noninteractive:
+        elif self._interactive and not noninteractive and self._owns_figure:
             self._make_desktop_controls()
         elif interactive and noninteractive:
             logger.warning(
@@ -216,7 +221,11 @@ class DatasetPlot:
             )
             if self._hist_enabled:
                 self.hist_colorbar = HistColorbar(
-                    values.compressed(), self.image, ax=self.ax, label=label
+                    values.compressed(),
+                    self.image,
+                    ax=self.ax,
+                    label=label,
+                    use_gridspec=self._owns_figure,
                 )
         else:
             self.image.set_data(values)
@@ -327,6 +336,7 @@ class DatasetPlot:
             if hasattr(self, "_desktop_status"):
                 self._desktop_status.set_text(str(error))
         self._sync_notebook_controls()
+        self._sync_desktop_controls()
 
     def set_palette(self, family: str, name: str, *, reverse: bool = False) -> None:
         """Change colors without reading the scientific source again.
@@ -603,6 +613,7 @@ class DatasetPlot:
                 canvas,
             ]
         )
+        self._sync_notebook_controls()
         display(self.widget)
 
     def _sync_notebook_controls(self) -> None:
@@ -635,6 +646,21 @@ class DatasetPlot:
                 0, len(self.model.observation_labels) - 1
             )
             self._observation_widget.disabled = not self.model.observation_labels
+            self._observation_widget.layout.display = (
+                "" if self.model.observation_labels else "none"
+            )
+            self._label_widget.layout.display = (
+                "" if self.model.observation_labels else "none"
+            )
+            self._variable_widget.layout.display = (
+                "" if len(self.model.variables) > 1 else "none"
+            )
+            self._burst_widget.layout.display = (
+                "" if self.model.burst_labels else "none"
+            )
+            self._reference_widget.layout.display = (
+                "" if self.model.reference_enabled else "none"
+            )
             self._observation_widget.value = self.model.observation_index or 0
             self._label_widget.options = tuple(
                 str(v) for v in self.model.observation_labels
@@ -899,6 +925,28 @@ class DatasetPlot:
             apply_limits,
             reset_limits,
         ]
+        self._desktop_selectors = (
+            previous,
+            following,
+            variable,
+            observation,
+            burst,
+            reference,
+        )
+        self._sync_desktop_controls()
+
+    def _sync_desktop_controls(self) -> None:
+        """Show only selectors applicable to the current selection."""
+        if not hasattr(self, "_desktop_selectors"):
+            return
+        previous, following, variable, observation, burst, reference = (
+            self._desktop_selectors
+        )
+        for control in (previous, following, observation):
+            control.ax.set_visible(bool(self.model.observation_labels))
+        variable.ax.set_visible(len(self.model.variables) > 1)
+        burst.ax.set_visible(bool(self.model.burst_labels))
+        reference.ax.set_visible(self.model.reference_enabled)
 
     def close(self) -> None:
         """Disconnect controls and release the owned figure."""
@@ -921,6 +969,9 @@ class DatasetPlot:
                 self.image.remove()
             for marker in self._markers:
                 marker.remove()
+            self._overflow.remove()
+            if self._original_position is not None:
+                self.ax.set_position(self._original_position)
         elif "matplotlib.pyplot" in sys.modules:
             import matplotlib.pyplot as plt
 
@@ -934,6 +985,69 @@ def _default_palette(role: Any) -> tuple[str, str]:
     return entry.family, entry.name
 
 
+class ProfilePlot:
+    """A Matplotlib view of one managed numeric profile.
+
+    Attributes
+    ----------
+    figure : matplotlib.figure.Figure
+        Figure containing the profile.
+    ax : matplotlib.axes.Axes
+        Axes containing the profile.
+    line : matplotlib.lines.Line2D
+        Rendered profile.
+
+    """
+
+    def __init__(
+        self, array: Any, *, display_name: str | None = None, **kwargs: Any
+    ) -> None:
+        """Draw one profile using its labeled coordinate and unit."""
+        import matplotlib.pyplot as plt
+
+        ax = kwargs.pop("ax", None)
+        figsize = kwargs.pop("figsize", None)
+        self._owns_figure = ax is None
+        if ax is None:
+            self.figure, self.ax = plt.subplots(figsize=figsize)
+        else:
+            self.ax = ax
+            self.figure = ax.figure
+        self._original_labels = (self.ax.get_xlabel(), self.ax.get_ylabel())
+        dimension = array.dims[0]
+        coordinate = array.coords.get(dimension)
+        x = coordinate.values if coordinate is not None else np.arange(array.size)
+        values = array.values
+        support = getattr(array, "_faninsar_support", None)
+        if support is None:
+            support = array.coords.get("valid_mask")
+        if support is not None and support.dims == array.dims:
+            values = np.where(support.values, values, np.nan)
+        (self.line,) = self.ax.plot(x, values, **kwargs)
+        self.ax.set_xlabel(dimension)
+        units = array.attrs.get("units")
+        name = display_name if display_name is not None else str(array.name)
+        self.ax.set_ylabel(f"{name} ({units})" if units else name)
+        self._profile_labels = (self.ax.get_xlabel(), self.ax.get_ylabel())
+        self._closed = False
+
+    def close(self) -> None:
+        """Remove the profile or close a figure created by the viewer."""
+        if self._closed:
+            return
+        self._closed = True
+        if self._owns_figure:
+            import matplotlib.pyplot as plt
+
+            plt.close(self.figure)
+        else:
+            self.line.remove()
+            if self.ax.get_xlabel() == self._profile_labels[0]:
+                self.ax.set_xlabel(self._original_labels[0])
+            if self.ax.get_ylabel() == self._profile_labels[1]:
+                self.ax.set_ylabel(self._original_labels[1])
+
+
 def plot_dataset(
     dataset: Any,
     *,
@@ -943,7 +1057,7 @@ def plot_dataset(
     full_resolution: bool = False,
     interactive: bool | None = None,
     **kwargs: Any,
-) -> DatasetPlot:
+) -> DatasetPlot | ProfilePlot:
     """Plot a selected leaf Dataset with Matplotlib.
 
     Parameters
@@ -965,12 +1079,25 @@ def plot_dataset(
 
     Returns
     -------
-    DatasetPlot
+    DatasetPlot or ProfilePlot
         Owned plot and controller.
 
     """
     from .model import FrameModel
 
+    names = (variable,) if variable is not None else tuple(dataset.data_vars)
+    if len(names) == 1 and names[0] in dataset.data_vars:
+        array = dataset[names[0]]
+        if array.ndim == 1 and array.dtype.kind in "iuf":
+            display_name = dataset.attrs.get("_faninsar_display_name")
+            if not (
+                str(names[0]).lstrip("_") == "faninsar_value__"
+                and isinstance(display_name, str)
+                and display_name in array.coords
+                and display_name in array.dims
+            ):
+                display_name = None
+            return ProfilePlot(array, display_name=display_name, **kwargs)
     return DatasetPlot(
         FrameModel(
             dataset,

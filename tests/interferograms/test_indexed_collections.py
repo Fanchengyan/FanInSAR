@@ -8,6 +8,8 @@ import numpy as np
 import pytest
 import xarray as xr
 
+from faninsar.interferograms.readers._indexed import InSARDataArray
+
 from faninsar import Pairs
 from faninsar.io.storage.scene_store import write_scene
 from tests.support.local_stack import LocalStack
@@ -125,7 +127,18 @@ def test_scene_metadata_is_a_real_dataset_without_reads(
     )
     assert "local_tag" not in view.coords
     assert "source_write_id" not in view.coords
-    assert view.provenance["local_tag"].values[0, 0] == "f0_IW1_b0"
+    metadata = view.provenance
+    from faninsar.plotting.viewer.managed import MetadataArray
+
+    assert isinstance(metadata["local_tag"], MetadataArray)
+    assert not hasattr(metadata, "to_cog")
+    selected_metadata = metadata.isel(dates=0)
+    assert isinstance(selected_metadata["local_tag"], MetadataArray)
+    assert not hasattr(selected_metadata, "to_cog")
+    assert type(selected_metadata.to_xarray()) is xr.Dataset
+    assert type(metadata.to_xarray()) is xr.Dataset
+    assert type(metadata.to_xarray()["local_tag"]) is xr.DataArray
+    assert metadata["local_tag"].values[0, 0] == "f0_IW1_b0"
     assert view.provenance["source_write_id"].sizes["dates"] == 2
     markup = view._repr_html_()
     assert "Dimensions" in markup
@@ -151,7 +164,8 @@ def test_scene_availability_follows_observation_selection(tmp_path: Path) -> Non
     """Inventory and layer availability retain selected observation axes only."""
     view = _stack_with_bursts(tmp_path).scenes.default
     inventory = view.available()
-    assert type(inventory) is xr.DataArray
+    assert isinstance(inventory, InSARDataArray)
+    assert type(inventory.to_xarray()) is xr.DataArray
     assert inventory.dtype == np.dtype(bool)
     assert inventory.dims == ("dates", "bursts")
     assert "available" not in view.coords

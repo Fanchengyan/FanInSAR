@@ -14,6 +14,7 @@ from faninsar.core.acquisition import Acquisition, AcquisitionRecord, Acquisitio
 from faninsar.io.storage.ifg_store import InterferogramArtifactStore, ifg_artifact_dir
 from faninsar.io.storage.scene_store import write_scene
 from faninsar.interferograms.products import AcquisitionKey
+from faninsar.interferograms.readers._indexed import InSARDataArray
 from faninsar.processing.errors import InvalidProcessingStateError
 from faninsar.stack import StackConfig
 from faninsar.stack.catalog import SceneCatalog
@@ -155,7 +156,7 @@ def test_public_axes_are_plural_and_singular_aliases_are_rejected(
 def test_getattr_forwards_data_vars_and_coords_but_keeps_methods(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Attribute access returns native DataArrays; method names stay methods."""
+    """Attribute access returns managed arrays; method names stay methods."""
     from faninsar.interferograms.layers import ProductLayer
 
     view = _stack_with_bursts(tmp_path).scenes.default
@@ -171,7 +172,14 @@ def test_getattr_forwards_data_vars_and_coords_but_keeps_methods(
     assert callable(view.available)
     assert isinstance(view.available(), xr.DataArray)
     assert isinstance(view.reference, xr.DataArray)
-    assert type(view.dates) is xr.DataArray
+    assert isinstance(view.dates, InSARDataArray)
+    native = view.to_xarray()
+    assert type(native.dates) is xr.DataArray
+    xr.testing.assert_equal(view.dates.to_xarray(), native.dates)
+    np.testing.assert_array_equal(
+        native.dates.values, np.array(["2024-01-01", "2024-01-13"], dtype="datetime64[ns]")
+    )
+    assert view.sel(dates=native.dates.values[1]).dates.values == native.dates.values[1]
     assert not isinstance(view.dates, Acquisition)
     assert not isinstance(view.dates, Acquisitions)
     assert callable(view.merge_bursts)

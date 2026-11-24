@@ -107,6 +107,8 @@ class FrameModel:
                 self._render()
             except ValueError as error:
                 self.error = str(error)
+        else:
+            self.error = "No eligible spatial raster with y and x dimensions"
 
     def _labels(self, axis: str) -> tuple[object, ...]:
         if axis not in self.dataset.coords:

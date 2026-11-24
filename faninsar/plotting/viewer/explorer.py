@@ -365,6 +365,9 @@ class DatasetExplorer:
             self.timeline.end = max(1, len(labels) - 1)
             self.timeline.value = index if labels and index is not None else 0
             self.timeline.disabled = len(labels) < 2
+            self.observation.visible = bool(labels)
+            self.timeline.visible = bool(labels)
+            self.variable.visible = len(self.model.variables) > 1
             bursts = [str(x) for x in self.model.burst_labels]
             self.burst.options = bursts
             self.burst.value = (
@@ -372,6 +375,7 @@ class DatasetExplorer:
             )
             self.burst.visible = bool(bursts)
             self.reference.disabled = not self.model.reference_enabled
+            self.reference.visible = self.model.reference_enabled
             self.reference.value = self.model.reference_policy
             self.scale.value = self.model.scale_mode
             self.resolution.value = getattr(self.model, "full_resolution", False)

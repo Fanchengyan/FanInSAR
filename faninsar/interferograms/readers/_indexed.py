@@ -56,6 +56,11 @@ from faninsar.plotting.viewer.accessor import (
     remember_view,
     trusted_full_view,
 )
+from faninsar.plotting.viewer.managed import (
+    ArrayViewerMixin,
+    bind_array,
+    propagate_selection,
+)
 from faninsar.processing.errors import reject_invalid_state
 
 if TYPE_CHECKING:
@@ -3355,6 +3360,9 @@ def _array_support(
     """Build lazy support from the selected variable's authoritative layers."""
     import dask.array as da
 
+    if name == "valid_mask":
+        # Mask values describe validity; false remains an observable category.
+        return xr.ones_like(array, dtype=bool)
     adapters = list(_indexed_arrays(array.data))
     owner = next(
         (item._collection._owner for item in adapters if item._name == name), None
@@ -3511,10 +3519,18 @@ def _compatible_arrays(left: xr.DataArray, right: xr.DataArray) -> bool:
     )
 
 
-class InSARDataArray(FanInSARDisplayMixin, xr.DataArray):
+class InSARDataArray(ArrayViewerMixin, FanInSARDisplayMixin, xr.DataArray):
     """A source-qualified raster carrying its effective validity support."""
 
-    __slots__ = ("_faninsar_source", "_faninsar_support")
+    __slots__ = (
+        "_faninsar_attrs",
+        "_faninsar_full_view",
+        "_faninsar_owner",
+        "_faninsar_session",
+        "_faninsar_source",
+        "_faninsar_support",
+        "_faninsar_view_evidence",
+    )
 
     @property
     def pairs(self) -> BoundPairs | xr.DataArray:
@@ -3747,7 +3763,7 @@ class InSARDataArray(FanInSARDisplayMixin, xr.DataArray):
             reject_invalid_state(
                 "boolean validity support is unavailable for this view"
             )
-        return support
+        return _managed_boolean_array(support)
 
     def _select(
         self, operation: str, indexers: Mapping[Any, Any] | None, **kwargs: Any
@@ -3799,7 +3815,7 @@ class InSARDataArray(FanInSARDisplayMixin, xr.DataArray):
             result._faninsar_support = _select_support(
                 self, support, operation, combined, options
             )
-        return _classify_array(result)
+        return propagate_selection(self, _classify_array(result))
 
     @overload
     def isel(
@@ -3921,6 +3937,8 @@ class InSARDataArray(FanInSARDisplayMixin, xr.DataArray):
         """Return the validated role, or None for an unqualified variable."""
         role = self.attrs.get("faninsar:role")
         support = getattr(self, "_faninsar_support", None)
+        if role == VariableRole.MASK and support is None:
+            return validate_variable_role(self, role)
         if role is None or support is None or support.dtype.kind != "b":
             return None
         if support.dims != self.dims or support.shape != self.shape:
@@ -4307,6 +4325,34 @@ def _classify_array(array: InSARDataArray) -> InSARDataArray:
 _ProductDataArray = InSARDataArray
 
 
+def _managed_boolean_array(array: xr.DataArray) -> InSARDataArray:
+    """Expose boolean values without treating false as missing support."""
+    raw = xr.DataArray(
+        array.variable.copy(deep=False),
+        array._coords,
+        name=array.name,
+        indexes=array._indexes,
+        fastpath=True,
+    )
+    raw.attrs = {**raw.attrs, "faninsar:role": "mask"}
+    return InSARDataArray.from_array(raw)
+
+
+def _managed_metadata_dataset(dataset: xr.Dataset) -> xr.Dataset:
+    """Wrap detached metadata without assigning product capabilities."""
+    from faninsar.plotting.viewer.managed import MetadataDataset
+
+    copied = dataset.copy(deep=False)
+    return MetadataDataset._construct_direct(
+        copied._variables,
+        copied._coord_names,
+        copied._dims,
+        copied._attrs,
+        copied._indexes,
+        copied._encoding,
+    )
+
+
 def _select_support(
     owner: xr.Dataset | xr.DataArray,
     support: xr.DataArray,
@@ -4445,7 +4491,7 @@ class _ProductDataset(DatasetViewerMixin, FanInSARDisplayMixin, xr.Dataset):
                 if result.sizes[axis] == 1:
                     result = result.isel({axis: 0}, drop=axis not in self.coords)
         result.name = "available" if variable is None else f"available_{variable}"
-        return result
+        return _managed_boolean_array(result)
 
     def __getattribute__(self, name: str) -> Any:
         if name in {"merge_bursts", "geocode"} and not _has_scientific_capability(
@@ -4531,6 +4577,12 @@ class _ProductDataset(DatasetViewerMixin, FanInSARDisplayMixin, xr.Dataset):
         """Select a native variable or variable subset."""
         result = super().__getitem__(key)
         if (
+            isinstance(key, str)
+            and key in self._coord_names
+            and isinstance(result, xr.DataArray)
+        ):
+            return InSARDataArray.from_array(result)
+        if (
             isinstance(result, xr.DataArray)
             and isinstance(key, str)
             and key in self.data_vars
@@ -4574,7 +4626,11 @@ class _ProductDataset(DatasetViewerMixin, FanInSARDisplayMixin, xr.Dataset):
                         indexes=result._indexes,
                         fastpath=True,
                     )
-            return _ProductDataArray.from_array(result, source=source, support=support)
+            return bind_array(
+                _ProductDataArray.from_array(result, source=source, support=support),
+                self,
+                key,
+            )
         if isinstance(result, _ProductDataset):
             result._faninsar_supports = {
                 name: support
@@ -4687,9 +4743,17 @@ class _ProductDataset(DatasetViewerMixin, FanInSARDisplayMixin, xr.Dataset):
         )
         return cast("Self", _classify_dataset(selected))
 
+    def to_dataarray(self, *args: Any, **kwargs: Any) -> InSARDataArray:
+        """Convert variables to a managed DataArray."""
+        return InSARDataArray.from_array(super().to_dataarray(*args, **kwargs))
+
+    def to_array(self, *args: Any, **kwargs: Any) -> InSARDataArray:
+        """Convert variables to a managed DataArray."""
+        return self.to_dataarray(*args, **kwargs)
+
     def to_xarray(self) -> xr.Dataset:
         """Return a native base Dataset over the same lazy values."""
-        return _plain_dataset(self)
+        return _plain_dataset(self, deep=False)
 
     def _binary_op(
         self, other: Any, f: Any, reflexive: bool = False, join: Any = None
@@ -4763,7 +4827,7 @@ class _ProductDataset(DatasetViewerMixin, FanInSARDisplayMixin, xr.Dataset):
     @property
     def provenance(self) -> xr.Dataset:
         """Return the selection's source metadata using :attr:`fis`."""
-        return self.fis.provenance
+        return _managed_metadata_dataset(self.fis.provenance)
 
 
 class SceneDataset(_ProductDataset):
@@ -4781,8 +4845,8 @@ class SceneDataset(_ProductDataset):
 
         Returns
         -------
-        xarray.DataArray
-            Boolean availability on the selected observation axes.
+        InSARDataArray
+            Managed boolean availability on the selected observation axes.
 
         Raises
         ------
@@ -4837,7 +4901,7 @@ class _GridRasterReference:
         return "<grid raster>"
 
 
-class _LookInventoryArray(FanInSARDisplayMixin, xr.DataArray):
+class _LookInventoryArray(ArrayViewerMixin, FanInSARDisplayMixin, xr.DataArray):
     """Object-valued references whose selection resolves an independent grid."""
 
     __slots__ = ("_faninsar_inventory",)
@@ -4994,8 +5058,8 @@ class InterferogramDataset(_ProductDataset):
 
         Returns
         -------
-        xarray.DataArray
-            Boolean availability on the selected observation axes.
+        InSARDataArray
+            Managed boolean availability on the selected observation axes.
 
         Raises
         ------
@@ -5036,8 +5100,10 @@ class InterferogramDataset(_ProductDataset):
             if pair_coord.ndim == 0:
                 values = values[:, 0]
             dims = ("looks", "pairs") if pair_coord.ndim else ("looks",)
-            return xr.DataArray(
-                values, dims=dims, coords=self.coords, name=f"available_{variable}"
+            return _managed_boolean_array(
+                xr.DataArray(
+                    values, dims=dims, coords=self.coords, name=f"available_{variable}"
+                )
             )
         return self._available(variable)
 

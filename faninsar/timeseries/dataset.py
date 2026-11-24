@@ -14,8 +14,10 @@ from faninsar.plotting.viewer.accessor import (
     remember_view,
     trusted_full_view,
 )
+from faninsar.plotting.viewer.managed import bind_array
 
 if TYPE_CHECKING:
+    from faninsar.interferograms.readers._indexed import InSARDataArray
     from faninsar.timeseries.results import TimeSeries
 
 logger = setup_logger(__name__)
@@ -30,6 +32,49 @@ class TimeSeriesDataset(DatasetViewerMixin, FanInSARDisplayMixin, xr.Dataset):
         "_faninsar_session",
         "_faninsar_view_evidence",
     )
+
+    def __getitem__(self, key: Any) -> Any:
+        """Return managed scientific arrays while preserving context."""
+        result = super().__getitem__(key)
+        if (
+            isinstance(key, str)
+            and key in self._coord_names
+            and isinstance(result, xr.DataArray)
+        ):
+            from faninsar.interferograms.readers._indexed import InSARDataArray
+
+            return InSARDataArray.from_array(result)
+        if (
+            isinstance(key, str)
+            and key in self.data_vars
+            and isinstance(result, xr.DataArray)
+        ):
+            from faninsar.interferograms.readers._indexed import InSARDataArray
+
+            return bind_array(
+                InSARDataArray.from_array(
+                    result, support=result.coords.get("valid_mask")
+                ),
+                self,
+                key,
+            )
+        return result
+
+    def to_dataarray(self, *args: Any, **kwargs: Any) -> InSARDataArray:
+        """Convert variables to a managed DataArray."""
+        from faninsar.interferograms.readers._indexed import InSARDataArray
+
+        return InSARDataArray.from_array(super().to_dataarray(*args, **kwargs))
+
+    def to_array(self, *args: Any, **kwargs: Any) -> InSARDataArray:
+        """Convert variables to a managed DataArray."""
+        return self.to_dataarray(*args, **kwargs)
+
+    def to_xarray(self) -> xr.Dataset:
+        """Return a native Dataset over the same lazy values."""
+        from faninsar.interferograms.readers._indexed import _plain_dataset
+
+        return _plain_dataset(self, deep=False)
 
     def sel(self, *args: Any, **kwargs: Any) -> TimeSeriesDataset:
         """Select labels while retaining the owning Stack context."""

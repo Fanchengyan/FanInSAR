@@ -8,6 +8,7 @@ import numpy as np
 import xarray as xr
 
 from faninsar.logging import setup_logger
+from faninsar.plotting.viewer.managed import ArrayViewerMixin
 from faninsar.processing.errors import reject_invalid_state
 
 if TYPE_CHECKING:
@@ -16,7 +17,7 @@ if TYPE_CHECKING:
 logger = setup_logger(__name__)
 
 
-class BurstDataArray(xr.DataArray):
+class BurstDataArray(ArrayViewerMixin, xr.DataArray):
     """One source footprint per committed physical burst ID."""
 
     __slots__ = ()

@@ -1,18 +1,22 @@
-"""Dataset viewer entry points with native xarray plotting delegation."""
+"""Dataset viewer entry points for managed scientific objects."""
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-import xarray as xr
+from faninsar.logging import setup_logger
 
 if TYPE_CHECKING:
+    import xarray as xr
+
     from .explorer import DatasetExplorer
-    from .matplotlib import DatasetPlot
+    from .matplotlib import DatasetPlot, ProfilePlot
+
+logger = setup_logger(__name__)
 
 
 class DatasetPlotAccessor:
-    """Dispatch dataset quick-look calls and delegate xarray plot methods."""
+    """Dispatch dataset quick-look calls to the owned viewer."""
 
     def __init__(self, dataset: xr.Dataset) -> None:
         """Bind a typed Dataset to its plot accessor."""
@@ -25,7 +29,7 @@ class DatasetPlotAccessor:
         ref_points: object = "inherit",
         interactive: bool | None = None,
         **kwargs: Any,
-    ) -> DatasetPlot:
+    ) -> DatasetPlot | ProfilePlot:
         """Open the Matplotlib dataset viewer.
 
         Parameters
@@ -62,8 +66,13 @@ class DatasetPlotAccessor:
         )
 
     def __getattr__(self, name: str) -> Any:
-        """Delegate public plotting methods to xarray."""
-        return getattr(xr.Dataset.plot(self.dataset), name)
+        """Explain how to explicitly access native xarray plot methods."""
+        message = (
+            f"Managed plotting has no {name!r} method; use "
+            f".to_xarray().plot.{name}(...) for xarray plotting."
+        )
+        logger.error("%s", message)
+        raise AttributeError(message)
 
 
 class DatasetViewerMixin:
@@ -92,7 +101,7 @@ class DatasetViewerMixin:
 
     @property
     def plot(self) -> DatasetPlotAccessor:
-        """Return the callable viewer and native xarray plotting accessor."""
+        """Return the callable FanInSAR viewer accessor."""
         return DatasetPlotAccessor(self)
 
     def explore(

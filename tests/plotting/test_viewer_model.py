@@ -58,8 +58,8 @@ def test_zero_first_frame_does_not_lock_scale() -> None:
     assert (zero.vmin, zero.vmax) == pytest.approx((-31.4, 31.4))
 
 
-def test_native_plot_accessor_and_2d_artist() -> None:
-    """Dataset delegation and native DataArray artist retain xarray behavior."""
+def test_managed_plot_and_explicit_native_artist() -> None:
+    """Managed plots are owned; explicit conversion provides native artists."""
     ds = SceneDataset.from_dataset(
         xr.Dataset(
             {
@@ -72,10 +72,17 @@ def test_native_plot_accessor_and_2d_artist() -> None:
     fig = Figure()
     FigureCanvasAgg(fig)
     ax = fig.subplots()
-    scatter = ds.plot.scatter(x="a", y="b", ax=ax)
+    with pytest.raises(AttributeError, match="to_xarray"):
+        ds.plot.scatter(x="a", y="b", ax=ax)
+    scatter = ds.to_xarray().plot.scatter(x="a", y="b", ax=ax)
     assert scatter.axes is ax
     other = fig.subplots()
-    artist = ds["phase"].isel(dates=0).plot(ax=other)
+    managed = ds["phase"].isel(dates=0)
+    view = managed.plot(ax=other, interactive=False)
+    assert view.ax is other
+    assert view.hist_colorbar is not None
+    view.close()
+    artist = managed.to_xarray().plot(ax=other)
     assert isinstance(artist, QuadMesh)
     assert artist.axes is other
 
