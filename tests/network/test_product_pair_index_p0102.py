@@ -177,3 +177,14 @@ def test_scoped_inventory_leaf_roundtrip(tmp_path: Path) -> None:
     assert selected_look_leaves(scoped.sel(looks=[])) == {}
     with pytest.raises(ValueError, match="unique"):
         scoped.isel(looks=[0, 0])
+
+
+def test_empty_grid_inventory_has_known_variable_availability() -> None:
+    """Empty planned graphs still expose explicit zero-row availability."""
+    from faninsar.network.readers._indexed import build_look_inventory
+
+    empty = InterferogramDataset.from_dataset(xr.Dataset(coords={"pairs": []}))
+    inventory = build_look_inventory({(1, 1): empty})
+    assert inventory.available("complex").shape == (1, 0)
+    assert inventory.available("coherence").shape == (1, 0)
+    assert inventory.sel(looks=(1, 1)).pairs.names.tolist() == []

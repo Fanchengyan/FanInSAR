@@ -5070,8 +5070,19 @@ def build_look_inventory(
     pairs = sorted(
         {str(name) for leaf in normalized.values() for name in leaf.pairs.names}
     )
+    known_optional = {
+        "coherence",
+        "unwrapped_phase",
+        "connected_components",
+        "complex_ion",
+        "wrapped_ion",
+        "amplitude_ion",
+        "unwrapped_ion",
+        "connected_components_ion",
+    }
     names = sorted(
-        {str(name) for leaf in normalized.values() for name in leaf.data_vars}
+        set(_ifg_specs(known_optional))
+        | {str(name) for leaf in normalized.values() for name in leaf.data_vars}
     )
     positions = {name: index for index, name in enumerate(pairs)}
     variables = {}
