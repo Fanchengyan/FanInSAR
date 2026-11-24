@@ -245,11 +245,17 @@ def test_whole_network_reads_remain_strict(tmp_path: Path) -> None:
     stack, _phase, _coherence = _stack_with_missing_other_pair(tmp_path)
     collection = StackInterferogramCollection(stack)
 
-    with pytest.raises(InvalidProcessingStateError, match="does not exactly match"):
+    with pytest.raises(
+        InvalidProcessingStateError, match="missing planned network members"
+    ):
         collection.open_stack("complex")
-    with pytest.raises(InvalidProcessingStateError, match="does not exactly match"):
+    with pytest.raises(
+        InvalidProcessingStateError, match="missing planned network members"
+    ):
         _ = collection.index_metadata
-    with pytest.raises(InvalidProcessingStateError, match="does not exactly match"):
+    with pytest.raises(
+        InvalidProcessingStateError, match="missing planned network members"
+    ):
         _ = collection.spatial_metadata
 
 
