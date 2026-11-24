@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import suppress
 from typing import TYPE_CHECKING, Any
 
 import dask.array as da
@@ -73,7 +74,24 @@ def _qualification(
                 asset = AssetKind(next(iter(kinds)))
         except (ValueError, TypeError):
             pass
-    if asset is None or not sources:
+    frozen = getattr(source._stack, "evidence", None)
+    if asset is None and frozen is not None:
+        with suppress(TypeError, ValueError):
+            asset = AssetKind(frozen.get("kinds", {}).get(name))
+    if asset is None and frozen is not None:
+        role_kinds = {
+            "complex": AssetKind.COMPLEX_INTERFEROGRAM,
+            "phase": AssetKind.WRAPPED_PHASE,
+            "unwrapped_phase": AssetKind.UNWRAPPED_PHASE,
+            "amplitude": AssetKind.AMPLITUDE,
+            "intensity": AssetKind.AMPLITUDE,
+            "coherence": AssetKind.COHERENCE,
+            "labels": AssetKind.LABEL,
+            "mask": AssetKind.LABEL,
+            "displacement": AssetKind.DISPLACEMENT,
+        }
+        asset = role_kinds.get(array.attrs.get("faninsar:role"))
+    if asset is None or (not sources and frozen is None):
         msg = "unknown physical asset kind or missing source"
         raise ValueError(msg)
     kind = ASSET_KIND_GEOCODE_KERNELS[asset]
@@ -108,16 +126,20 @@ def _qualification(
             msg = f"{dim} selection must be contiguous and ordered"
             raise ValueError(msg)
         positions.append(start)
-    cells = [cell for cell in sources.values() if cell is not None]
+    cells = [cell for cell in (sources or {}).values() if cell is not None]
     layers = [
         cell.layer or cell.base
         for cell in cells
         if cell.layer is not None or cell.base is not None
     ]
-    if not layers:
+    if not layers and frozen is None:
         msg = "no physical radar source"
         raise ValueError(msg)
-    shapes = {tuple(layer.full_radar_shape) for layer in layers}
+    shapes = (
+        {tuple(frozen["shape"])}
+        if frozen is not None
+        else {tuple(layer.full_radar_shape) for layer in layers}
+    )
     if len(shapes) != 1:
         msg = "sources disagree on full radar shape"
         raise ValueError(msg)
@@ -212,7 +234,8 @@ def _build(
             full_shape,
             looks,
             origin,
-            array.name == "intensity",
+            array.name == "intensity"
+            or array.attrs.get("faninsar:role") == "intensity",
         )
         planes.append(
             da.from_delayed(

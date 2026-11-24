@@ -194,10 +194,21 @@ def _unpack_inventory(dataset: xr.Dataset, specs: list[dict[str, Any]]) -> xr.Da
         decoded = decode_product_indexes(
             subset.rename(mapping).assign_attrs(spec["attrs"])
         )
+        from faninsar.network.readers._pinned_geocode import (
+            DEM,
+            DEM_VALIDITY,
+            GRID_VALIDITY,
+        )
         from faninsar.network.readers._pinned_physical import OWNER, SUPPORT, restore
 
         visible, supports = _unpack_supports(decoded)
-        visible = visible.drop_vars([key for key in (OWNER, SUPPORT) if key in visible])
+        visible = visible.drop_vars(
+            [
+                key
+                for key in (OWNER, SUPPORT, DEM, DEM_VALIDITY, GRID_VALIDITY)
+                if key in visible
+            ]
+        )
         source = restore(visible, decoded, spec.get("physical"))
         if source is not None and source._family != "interferogram":
             _fail("Stored physical evidence has the wrong product family")
@@ -224,11 +235,22 @@ def _typed(snapshot: ProductSnapshot, family: str) -> xr.Dataset:
             leaf = leaf.sel(pairs=scalar_pair)
         leaf._faninsar_binding = (snapshot, family, dict(leaf._variables))
         return leaf
+    from faninsar.network.readers._pinned_geocode import (
+        DEM,
+        DEM_VALIDITY,
+        GRID_VALIDITY,
+    )
     from faninsar.network.readers._pinned_physical import OWNER, SUPPORT, restore
 
     raw = snapshot.dataset
     dataset, supports = _unpack_supports(raw)
-    dataset = dataset.drop_vars([key for key in (OWNER, SUPPORT) if key in dataset])
+    dataset = dataset.drop_vars(
+        [
+            key
+            for key in (OWNER, SUPPORT, DEM, DEM_VALIDITY, GRID_VALIDITY)
+            if key in dataset
+        ]
+    )
     source = restore(dataset, raw, snapshot.metadata.get("physical"))
     if source is not None and source._family != {
         "scenes": "scene",

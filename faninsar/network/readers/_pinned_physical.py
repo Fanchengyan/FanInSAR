@@ -126,10 +126,11 @@ def capture(
                     for value in baseline.values
                 ],
             }
-    assets = {}
-    if "y" in dataset.dims and "x" in dataset.dims:
-        rows, cols, _ = _spatial_selection(source)
-        evidence["spatial_origin"] = [rows[0], cols[0]]
+    from faninsar.network.readers._pinned_geocode import capture as capture_geocode
+
+    assets, geocode = capture_geocode(source)
+    if geocode is not None:
+        evidence["geocode"] = geocode
     if source._burst_axis_size() and source._layout_generation is not None:
         source._validate_merge_sources()
         pinned = getattr(source, "_pinned_layout", None)
@@ -137,10 +138,13 @@ def capture(
             coords = {axis: dataset.coords[axis] for axis in ("y", "x")}
             evidence["layout_ids"] = list(pinned[2])
             evidence["layout_write_id"] = source._layout_generation[1]
-            return {
-                OWNER: pinned[0].sel(coords),
-                SUPPORT: pinned[1].sel(coords),
-            }, evidence
+            assets.update(
+                {
+                    OWNER: pinned[0].sel(coords),
+                    SUPPORT: pinned[1].sel(coords),
+                }
+            )
+            return assets, evidence
         product = open_product(source._layout_generation[0], kind=LAYOUT_KIND)
         ids = product.properties.get("faninsar:source_ids")
         if not isinstance(ids, list) or not ids or len(ids) != len(set(ids)):
@@ -162,10 +166,16 @@ def capture(
             for index in range(2):
                 blocks[index].append(strips[index])
         coords = {axis: dataset.coords[axis] for axis in ("y", "x")}
-        assets = {
-            OWNER: xr.DataArray(da.block(blocks[0]), dims=("y", "x"), coords=coords),
-            SUPPORT: xr.DataArray(da.block(blocks[1]), dims=("y", "x"), coords=coords),
-        }
+        assets.update(
+            {
+                OWNER: xr.DataArray(
+                    da.block(blocks[0]), dims=("y", "x"), coords=coords
+                ),
+                SUPPORT: xr.DataArray(
+                    da.block(blocks[1]), dims=("y", "x"), coords=coords
+                ),
+            }
+        )
         evidence["layout_ids"] = ids
         evidence["layout_write_id"] = product.write_id
     return assets, evidence
@@ -257,12 +267,19 @@ def restore(
             )
             layout = (owner, raw[SUPPORT], tuple(ids))
             layout_identity = (Path(), evidence["layout_write_id"])
+        stack = None
+        if "geocode" in evidence:
+            from faninsar.network.readers._pinned_geocode import FrozenGeocode
+
+            geo = evidence["geocode"]
+            stack = FrozenGeocode(geo, raw)
         result = PinnedCollection(
             dataset,
             family=evidence["family"],
             obs_dims=obs_dims,
             obs_keys=keys,
             sources={},
+            stack=stack,
             availability=availability,
             specs={},
             frame=frame,
