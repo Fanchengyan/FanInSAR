@@ -1016,6 +1016,8 @@ class DatasetExplorer:
         return self._server
 
     def _repr_mimebundle_(self, *args: Any, **kwargs: Any) -> Any:
+        if not self._pn.extension._loaded:
+            self._pn.extension()
         return self.panel._repr_mimebundle_(*args, **kwargs)
 
     def close(self) -> None:

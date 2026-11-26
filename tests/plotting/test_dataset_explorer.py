@@ -1,6 +1,7 @@
 """Tests for the optional Panel explorer's view and controls."""
 
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -96,6 +97,54 @@ def test_navigation_palette_and_offline_radar():
     finally:
         viewer.close()
     assert not viewer._watchers
+
+
+def test_notebook_display_initializes_panel_extension(monkeypatch, caplog):
+    """Displaying the explorer loads Panel resources before its MIME bundle."""
+    import panel as pn
+
+    monkeypatch.setattr(pn.extension, "_loaded", False)
+    viewer = DatasetExplorer(Model())
+    try:
+        bundle = viewer._repr_mimebundle_()
+        assert bundle is not None
+        assert "requires the panel extension to be loaded" not in caplog.text
+    finally:
+        viewer.close()
+
+
+def test_notebook_display_preserves_preloaded_panel_configuration(monkeypatch):
+    """Reuse an existing Panel extension without initializing it again."""
+    import panel as pn
+
+    monkeypatch.setattr(pn.extension, "_loaded", True)
+    monkeypatch.setattr(pn.config, "inline", True)
+
+    viewer = DatasetExplorer(Model())
+    extension = Mock(_loaded=True)
+    monkeypatch.setattr(pn, "extension", extension)
+    try:
+        assert viewer._repr_mimebundle_() is not None
+        assert pn.config.inline is True
+        extension.assert_not_called()
+    finally:
+        viewer.close()
+
+
+def test_construction_and_server_do_not_initialize_notebook_extension(monkeypatch):
+    """Keep notebook resource initialization out of server and setup paths."""
+    import panel as pn
+
+    extension = Mock(_loaded=False)
+    monkeypatch.setattr(pn, "extension", extension)
+    viewer = DatasetExplorer(Model())
+    server = SimpleNamespace(stop=lambda: None)
+    monkeypatch.setattr(viewer.panel, "show", lambda **kwargs: server)
+    try:
+        assert viewer.show() is server
+        extension.assert_not_called()
+    finally:
+        viewer.close()
 
 
 def test_geographic_basemap_reprojects_cached_pixels():
