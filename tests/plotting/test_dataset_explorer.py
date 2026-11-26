@@ -319,13 +319,15 @@ def test_public_resolution_option_and_controls():
         assert plot.model.current.sampled
         assert "sampled preview" in plot._overflow.get_text()
         assert not explorer.model.current.sampled
-        assert "Full resolution" in explorer.status.object
-        explorer.resolution.value = False
+        assert "Full resolution" not in explorer.status.object
+        assert not hasattr(explorer, "resolution")
+        explorer.model.set_full_resolution(False)
+        explorer._refresh()
         assert explorer.model.current.sampled
         assert "Sampled preview" in explorer.status.object
         plot._apply("set_full_resolution", True)
         assert not plot.model.current.sampled
-        assert "full resolution" in plot._overflow.get_text()
+        assert "full resolution" not in plot._overflow.get_text()
     finally:
         plot.close()
         explorer.close()
@@ -462,3 +464,189 @@ def test_public_multilook_titles_distinguish_real_grids(tmp_path):
             plot.close()
             explorer.close()
     assert titles[0] != titles[1]
+
+
+def test_public_complex_pair_controls_reuse_selected_buffer():
+    """Pair rendering and widget changes use shared projected scientific state."""
+    import dask.array as da
+    from dask import delayed
+    from faninsar.timeseries.dataset import TimeSeriesDataset
+
+    reads = []
+    values = np.array([[[3 + 4j, 1j], [1 - 2j, 0j]]])
+
+    @delayed
+    def read():
+        reads.append(1)
+        return values
+
+    data = da.from_delayed(read(), shape=values.shape, dtype=values.dtype)
+    dataset = TimeSeriesDataset(
+        {"custom": (("dates", "y", "x"), data)},
+        coords={"dates": [1], "y": [1, 0], "x": [0, 1]},
+    )
+    viewer = dataset.explore(
+        variable="custom", ref_points=None, cmap="gray", width=480, height=360
+    )
+    try:
+        first, second = viewer._views
+        assert len(viewer.model.frames) == 2
+        np.testing.assert_allclose(viewer.model.frames[0].values, np.abs(values[0]))
+        np.testing.assert_allclose(viewer.model.frames[1].values, np.angle(values[0]))
+        assert first.mapper.palette == second.mapper.palette
+        assert first.figure.x_range is second.figure.x_range
+        assert first.figure.y_range is second.figure.y_range
+        assert first.figure.width == 480 and first.figure.height == 360
+        assert len(first.source.data["image"]) == len(second.source.data["image"]) == 1
+        assert sum(first.hist_source.data["top"]) == 4
+        initial_reads = len(reads)
+        second.colormap.value = "matplotlib.viridis"
+        second.reverse.value = True
+        viewer.component.value = "iq"
+        np.testing.assert_allclose(viewer.model.frames[0].values, values[0].real)
+        np.testing.assert_allclose(viewer.model.frames[1].values, values[0].imag)
+        assert (first.mapper.low, first.mapper.high) == (
+            second.mapper.low,
+            second.mapper.high,
+        )
+        first.minimum.value, first.maximum.value = -2, 4
+        first.apply_limits.clicks += 1
+        assert (
+            (first.mapper.low, first.mapper.high)
+            == (second.mapper.low, second.mapper.high)
+            == (-4, 4)
+        )
+        viewer.component.value = "amplitude_phase"
+        assert second.colormap.value == "matplotlib.viridis"
+        assert second.reverse.value
+        assert len(reads) == initial_reads
+        viewer.width.value = 500
+        assert first.figure.width == second.figure.width == 500
+        assert not hasattr(viewer, "resolution")
+        assert (
+            viewer.display_menu.active
+            == viewer.figure_menu.active
+            == viewer.export_menu.active
+            == []
+        )
+    finally:
+        viewer.close()
+    assert not viewer._watchers
+
+
+def test_palette_filters_and_export_options(monkeypatch, tmp_path):
+    """Downloads use detached plot copies and leave the live document intact."""
+    import io
+    import sys
+
+    from bokeh.document import Document
+    from bokeh.io import export
+    from PIL import Image
+
+    from faninsar.plotting.colormaps.picker import catalog
+
+    viewer = DatasetExplorer(Model())
+    try:
+        viewer.family.value = "matplotlib"
+        category = next(
+            entry.category
+            for entry in catalog()
+            if entry.family == "matplotlib" and entry.name == "viridis"
+        )
+        viewer.category.value = category
+        viewer.search.value = "viridis"
+        expected = {
+            f"{entry.family}.{entry.name}"
+            for entry in catalog(
+                family="matplotlib", category=category, query="viridis"
+            )
+        }
+        assert expected
+        assert expected <= set(viewer.colormap.options)
+        assert not hasattr(viewer, "export_path")
+        document = Document()
+        document.add_root(viewer.panel.get_root(document))
+        original = viewer.figure
+        assert original.document is document
+        calls = []
+
+        def screenshot(obj, **kwargs):
+            calls.append((obj, kwargs))
+            return Image.new("RGBA", (4, 3), (255, 0, 0, 255))
+
+        monkeypatch.setitem(sys.modules, "selenium", SimpleNamespace())
+        monkeypatch.setattr(export, "get_screenshot_as_png", screenshot)
+        viewer.export_scale.value = 2
+        payload = viewer.export_download.callback()
+        assert isinstance(payload, io.BytesIO)
+        assert Image.open(payload).size == (4, 3)
+        layout, options = calls[-1]
+        assert layout.children[0].children[0] is not original
+        assert original.document is document
+        viewer.timeline.value = 1
+        assert viewer.model.observation_index == 1
+        assert options["scale_factor"] == 2
+        assert viewer.export_download.filename == "faninsar-explorer.png"
+        destination = tmp_path / "view.png"
+        assert viewer.export_png(destination, scale_factor=2) == str(destination)
+        assert Image.open(destination).size == (4, 3)
+        assert original.document is document
+        for invalid in (None, "bad", 0, -1, float("nan"), float("inf")):
+            with pytest.raises(ValueError, match="finite and positive"):
+                viewer.export_png(destination, scale_factor=invalid)
+        viewer.export_scale.value = None
+        assert viewer.export_download.disabled
+        viewer.export_scale.value = 1
+        assert not viewer.export_download.disabled
+        viewer.width.value = None
+        assert viewer.export_download.disabled
+        with pytest.raises(ValueError, match="Figure dimensions"):
+            viewer.export_png(destination)
+        viewer.width.value = 650
+        assert not viewer.export_download.disabled
+    finally:
+        viewer.close()
+
+
+def test_iq_defaults_match_signed_matplotlib_palette():
+    """Both explorer projections use the same signed palette as Matplotlib."""
+    from faninsar.interferograms.readers._indexed import SceneDataset
+    from faninsar.plotting.colormaps.picker import sample_palette
+    from faninsar.plotting.viewer.model import FrameModel
+
+    values = np.arange(12).reshape(3, 4) + 1j * np.arange(12).reshape(3, 4)
+    ds = SceneDataset({"slc": (("y", "x"), values)})
+    viewer = DatasetExplorer(FrameModel(ds, variable="slc", component="iq"))
+    try:
+        expected = sample_palette("matplotlib", "RdBu_r")
+        assert all(view.mapper.palette == expected for view in viewer._views)
+    finally:
+        viewer.close()
+
+
+def test_zoom_survives_display_changes_and_resets_for_new_extent():
+    """Bokeh retains user ranges for the same grid and resets for new geometry."""
+    from faninsar.interferograms.readers._indexed import SceneDataset
+    from faninsar.plotting.viewer.model import FrameModel
+
+    values = np.arange(30).reshape(5, 6) + 1j * np.arange(30).reshape(5, 6)
+    model = FrameModel(SceneDataset({"slc": (("y", "x"), values)}), variable="slc")
+    viewer = DatasetExplorer(model)
+    try:
+        viewer.figure.x_range.start, viewer.figure.x_range.end = 1, 3
+        viewer.figure.y_range.start, viewer.figure.y_range.end = 1, 4
+        for component in ("iq", "real", "amplitude_phase"):
+            viewer.component.value = component
+            viewer.colormap.value = "matplotlib.plasma"
+            assert (viewer.figure.x_range.start, viewer.figure.x_range.end) == (1, 3)
+            assert (viewer.figure.y_range.start, viewer.figure.y_range.end) == (1, 4)
+        from dataclasses import replace
+
+        model.frames = tuple(
+            replace(frame, extent=(10, 16, 20, 25), transform=None)
+            for frame in model.frames
+        )
+        viewer._refresh()
+        assert (viewer.figure.x_range.start, viewer.figure.x_range.end) == (10, 16)
+    finally:
+        viewer.close()

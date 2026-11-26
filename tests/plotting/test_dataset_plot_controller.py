@@ -167,3 +167,113 @@ def test_masked_large_integer_histogram_and_literal_ticks():
         assert plot.hist_colorbar.cbar.ax.get_ylabel() == "Color slot (ID modulo 256)"
     finally:
         plot.close()
+
+
+def test_pair_panels_share_navigation_and_keep_independent_colormaps():
+    model = Model()
+    first = model.current
+    first.component = "amplitude"
+    second = model.frame(0)
+    second.component = "phase"
+    second.role = "wrapped_phase"
+    model.frames = (first, second)
+    plot = DatasetPlot(model, interactive=False, cmap="viridis")
+    try:
+        assert len(plot.images) == 2
+        assert all(image.get_cmap().name == "viridis" for image in plot.images)
+        plot.set_palette("matplotlib", "plasma", component="phase", reverse=True)
+        assert plot.images[0].get_cmap().name == "viridis"
+        assert plot.images[1].get_cmap().name == "plasma_r"
+        plot.axes[0].set_xlim(1, 2)
+        assert plot.axes[1].get_xlim() == (1, 2)
+    finally:
+        plot.close()
+
+
+def test_desktop_hidden_controls_ignore_real_mouse_events(tmp_path):
+    """Menu switches prevent overlapping hidden widgets from grabbing clicks."""
+    from matplotlib.backend_bases import MouseEvent
+    from faninsar.interferograms.readers._indexed import SceneDataset
+    from faninsar.plotting.viewer.model import FrameModel
+
+    ds = SceneDataset(
+        {"slc": (("y", "x"), np.ones((5, 6)) + 1j * np.arange(30).reshape(5, 6))}
+    )
+    plot = DatasetPlot(
+        FrameModel(ds, variable="slc"), interactive=False, figsize=(10, 7), dpi=100
+    )
+    plot._make_desktop_controls()
+    controls = plot._controls
+
+    def click(widget):
+        canvas = widget.ax.figure.canvas
+        canvas.draw()
+        x, y = widget.ax.transAxes.transform((0.5, 0.5))
+        for event in ("button_press_event", "button_release_event"):
+            canvas.callbacks.process(event, MouseEvent(event, canvas, x, y, button=1))
+        assert canvas.mouse_grabber is None
+
+    try:
+        click(controls[16])
+        controls[20].set_val("8")
+        controls[21].set_val("6")
+        controls[22].set_val("120")
+        click(controls[23])
+        np.testing.assert_allclose(plot.figure.get_size_inches(), [8, 6])
+        assert plot.figure.dpi == 120
+        click(controls[17])
+        output = tmp_path / "export.png"
+        controls[24].set_val(str(output))
+        click(controls[25])
+        from PIL import Image
+
+        with Image.open(output) as image:
+            assert image.size == (960, 720)
+        assert controls[24].active and controls[25].active
+        assert not controls[23].active
+        click(controls[15])
+        assert not controls[24].active and not controls[25].active
+    finally:
+        plot.close()
+
+
+def test_iq_signed_palette_and_overflow_do_not_overlap_titles():
+    """Signed projections share the diverging palette; status stays below titles."""
+    from faninsar.interferograms.readers._indexed import SceneDataset
+    from faninsar.plotting.viewer.model import FrameModel
+
+    values = np.arange(100).reshape(10, 10) + 1j * np.arange(100).reshape(10, 10)
+    ds = SceneDataset({"slc": (("y", "x"), values)})
+    for figsize in ((10, 5), (8, 6), (5, 4)):
+        model = FrameModel(ds, variable="slc", component="iq")
+        plot = DatasetPlot(model, interactive=False, figsize=figsize, dpi=120)
+        try:
+            assert [image.cmap.name for image in plot.images] == ["RdBu_r", "RdBu_r"]
+            plot.figure.canvas.draw()
+            for state in plot._panel_states:
+                status = state["_overflow"]
+                if status.get_text():
+                    assert status.get_text() in state["ax"].title.get_text()
+                    assert not status.get_visible()
+        finally:
+            plot.close()
+
+
+def test_zoom_survives_projection_and_palette_changes():
+    """The same raster keeps user zoom across panel reconstruction."""
+    from faninsar.interferograms.readers._indexed import SceneDataset
+    from faninsar.plotting.viewer.model import FrameModel
+
+    values = np.arange(30).reshape(5, 6) + 1j * np.arange(30).reshape(5, 6)
+    model = FrameModel(SceneDataset({"slc": (("y", "x"), values)}), variable="slc")
+    plot = DatasetPlot(model, interactive=False)
+    try:
+        plot.ax.set_xlim(1, 3)
+        plot.ax.set_ylim(4, 2)
+        for component in ("iq", "real", "amplitude_phase"):
+            plot._apply("set_component", component)
+            plot.set_palette("matplotlib", "plasma")
+            np.testing.assert_allclose(plot.ax.get_xlim(), (1, 3))
+            np.testing.assert_allclose(plot.ax.get_ylim(), (4, 2))
+    finally:
+        plot.close()

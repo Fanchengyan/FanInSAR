@@ -32,10 +32,8 @@ class ColorcetColormaps(ColormapLoader):
     def names(self) -> list[str]:
         """Return list of available colorcet colormap names.
 
-        Colorcet stores each colormap as a ``<name>.csv`` mapping file (whose
-        first line points to the actual data CSV). We discover names by
-        scanning for single-line ``.csv`` files whose stem is *not* a CET
-        data file name (those start with ``CET_``).
+        Names include short aliases and descriptive names of source data files.
+        The underlying CET data files are not exposed as separate names.
         """
         if self._names is None:
             self._names = sorted(
@@ -48,7 +46,8 @@ class ColorcetColormaps(ColormapLoader):
     def _load_colormap_data(self, name: str) -> np.ndarray:
         """Load colorcet colormap data from file.
 
-        Colorcet uses a mapping system where each colormap name maps to a CSV file.
+        Short aliases contain a filename, while descriptive names contain RGB
+        data directly. Both formats are regular files in the distribution.
 
         Parameters
         ----------
@@ -68,9 +67,12 @@ class ColorcetColormaps(ColormapLoader):
             raise FileNotFoundError(msg)
 
         with mapping_file.open() as f:
-            actual_filename = f.readline().strip()
+            first_line = f.readline().strip()
 
-        actual_file = self.data_dir / actual_filename
+        if "," in first_line:
+            return np.loadtxt(mapping_file, delimiter=",")
+
+        actual_file = self.data_dir / first_line
         if not actual_file.exists():
             msg = f"Colorcet colormap file not found: {actual_file}"
             logger.error(msg, stacklevel=2)

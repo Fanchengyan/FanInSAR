@@ -226,8 +226,13 @@ finished:
 The explorer is offline by default. Selecting the built-in OpenStreetMap
 basemap explicitly sends tile requests that disclose the view extent and IP
 address to its provider. A basemap requires a real georeferenced grid; radar
-coordinates remain on a native canvas. Complex rasters require an explicit
-``component="amplitude"`` or ``component="phase"`` projection. Preview
+coordinates remain on a native canvas. Both viewers show amplitude and wrapped
+phase together by default for complex rasters. Choose ``component="iq"`` for
+real and imaginary panels, or ``"amplitude"``, ``"phase"``, ``"real"`` or
+``"imag"`` for a single panel. A supplied ``cmap`` applies to both panels;
+their palettes and scales can then be adjusted independently (I/Q share a
+zero-centered scale). A complex pair requires two axes, so a single ``ax``
+is accepted only for an explicit single component. Preview
 reads depend on the underlying reader: a reader that eagerly opens its data
 cannot provide bounded end-to-end disk I/O. Reference and scale settings in a
 viewer are local to that viewer. The ``FanInSAR[notebook]`` extra installs
@@ -248,8 +253,13 @@ xarray plotting method.
 The default preview bounds the displayed pixel count and reports whether it is
 sampled. Sampling can still read every intersecting source block when no
 overview is available. Use ``leaf.plot(full_resolution=True)`` or
-``leaf.explore(full_resolution=True)`` (or the viewer control) to request all
-pixels; this can require substantially more I/O and memory. Changing colors
+``leaf.explore(full_resolution=True)`` to request all
+pixels; this can require substantially more I/O and memory. The Display, Figure settings and Export menus are independent of navigation.
+Explorer ``width`` and ``height`` are CSS pixels per panel; its PNG export
+scale multiplies output pixels and requires a Bokeh-compatible browser and
+Selenium. The Export menu downloads a PNG through the browser; Python callers
+can also use ``explorer.export_png(path, scale_factor=2)`` to write locally. Matplotlib figure size is measured in inches and export density in
+DPI. These settings do not change source sampling. Changing colors
 uses the displayed frame and does not reread the source. Wrapped phase and
 coherence have fixed role-aware limits; other automatic comparison limits
 remain locked per variable unless the user chooses per-frame scaling.

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Literal
 
 import numpy as np
@@ -12,6 +12,8 @@ from faninsar.logging import setup_logger
 from faninsar.processing.errors import InvalidProcessingStateError
 
 logger = setup_logger(__name__)
+
+Projection = Literal["amplitude", "phase", "real", "imag"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,6 +39,7 @@ class Frame:
     clipped_low: bool = False
     clipped_high: bool = False
     reference_status: str | None = None
+    component: Literal["amplitude", "phase", "real", "imag"] | None = None
 
 
 class FrameModel:
@@ -48,7 +51,10 @@ class FrameModel:
         *,
         variable: str | None = None,
         ref_points: object = "inherit",
-        component: Literal["amplitude", "phase"] | None = None,
+        component: Literal[
+            "amplitude_phase", "iq", "amplitude", "phase", "real", "imag"
+        ]
+        | None = None,
         full_resolution: bool = False,
     ) -> None:
         """Initialize selection, reference and scale state."""
@@ -64,9 +70,17 @@ class FrameModel:
                 dataset = dataset.sel(looks=next(iter(looks)))
         self.dataset = dataset
         self.full_resolution = bool(full_resolution)
-        if component not in (None, "amplitude", "phase"):
+        if component not in (
+            None,
+            "amplitude_phase",
+            "iq",
+            "amplitude",
+            "phase",
+            "real",
+            "imag",
+        ):
             logger.error("invalid complex component %r", component)
-            msg = "component must be amplitude or phase"
+            msg = "unsupported complex component"
             raise ValueError(msg)
         self.component = component
         self.session = getattr(dataset, "_faninsar_session", None)
@@ -97,6 +111,14 @@ class FrameModel:
         self.scale_mode: Literal["locked", "per_frame"] = "locked"
         self._limits: dict[str, tuple[float, float]] = {}
         self._manual_limits: tuple[float, float] | None = None
+        self._component_limits: dict[tuple[str, str], tuple[float, float]] = {}
+        self._component_modes: dict[
+            tuple[str, str], Literal["locked", "per_frame"]
+        ] = {}
+        self._complex_cache: (
+            tuple[object, np.ndarray, np.ndarray, object, str | None] | None
+        ) = None
+        self.frames: tuple[Frame, ...] = ()
         self.current: Frame | None = None
         self.error: str | None = None
         self._last_subset: dict[str, np.ndarray] = {}
@@ -109,6 +131,12 @@ class FrameModel:
                 self.error = str(error)
         else:
             self.error = "No eligible spatial raster with y and x dimensions"
+
+    def close(self) -> None:
+        """Release the cached selected buffer and display frames."""
+        self._complex_cache = None
+        self.frames = ()
+        self.current = None
 
     def _labels(self, axis: str) -> tuple[object, ...]:
         if axis not in self.dataset.coords:
@@ -207,6 +235,7 @@ class FrameModel:
             If the variable is unavailable or cannot be displayed.
 
         """
+        self._complex_cache = None
         self._select_variable(name)
         self._manual_limits = None
         return self._render()
@@ -234,6 +263,7 @@ class FrameModel:
             msg = "observation index is out of range"
             logger.error("%s: %s (count %s)", msg, index, len(self.observation_labels))
             raise IndexError(msg)
+        self._complex_cache = None
         self.observation_index = index
         self.observation = self.observation_labels[index]
         return self._render()
@@ -289,6 +319,7 @@ class FrameModel:
             msg = "unknown burst"
             logger.error("%s", msg)
             raise ValueError(msg)
+        self._complex_cache = None
         self.burst = label
         self._select_available()
         self.observation = (
@@ -312,18 +343,24 @@ class FrameModel:
             Updated frame, or None when no frame is available.
 
         """
+        self._complex_cache = None
         self.full_resolution = bool(value)
         return self._render()
 
     def set_component(
-        self, component: Literal["amplitude", "phase"] | None
+        self,
+        component: Literal[
+            "amplitude_phase", "iq", "amplitude", "phase", "real", "imag"
+        ]
+        | None,
     ) -> Frame | None:
         """Set the explicit complex projection for the current variable.
 
         Parameters
         ----------
-        component : {"amplitude", "phase"} or None
-            Complex-value projection.
+        component : str or None
+            One of "amplitude_phase", "iq", "amplitude", "phase", "real",
+            or "imag". None selects the amplitude-phase pair.
 
         Returns
         -------
@@ -336,9 +373,17 @@ class FrameModel:
             If the projection is unsupported.
 
         """
-        if component not in (None, "amplitude", "phase"):
+        if component not in (
+            None,
+            "amplitude_phase",
+            "iq",
+            "amplitude",
+            "phase",
+            "real",
+            "imag",
+        ):
             logger.error("invalid complex component %r", component)
-            msg = "component must be amplitude or phase"
+            msg = "unsupported complex component"
             raise ValueError(msg)
         self.component = component
         return self._render()
@@ -368,16 +413,24 @@ class FrameModel:
             msg = "reference policy must be common or per_image"
             logger.error("%s", msg)
             raise ValueError(msg)
+        self._complex_cache = None
         self.reference_policy = policy
         return self._render()
 
-    def set_scale_mode(self, mode: Literal["locked", "per_frame"]) -> Frame | None:
+    def set_scale_mode(
+        self,
+        mode: Literal["locked", "per_frame"],
+        *,
+        component: Projection | None = None,
+    ) -> Frame | None:
         """Select locked or per-frame scaling.
 
         Parameters
         ----------
         mode : {"locked", "per_frame"}
             Display scale policy.
+        component : str or None, optional
+            Projection to update; defaults to the first visible projection.
 
         Returns
         -------
@@ -394,16 +447,56 @@ class FrameModel:
             msg = "scale mode must be locked or per_frame"
             logger.error("%s", msg)
             raise ValueError(msg)
-        self.scale_mode = mode
+        key = self._component_key(component)
+        if key is None:
+            self.scale_mode = mode
+        else:
+            self._component_modes[(self.variable, key)] = mode
         return self._render()
 
-    def set_limits(self, vmin: float | None, vmax: float | None) -> Frame | None:
+    def scale_mode_for(
+        self, component: Projection | None = None
+    ) -> Literal["locked", "per_frame"]:
+        """Return the saved scale mode for a projection.
+
+        Parameters
+        ----------
+        component : {"amplitude", "phase", "real", "imag"} or None
+            Projection to query, defaulting to the first visible frame.
+
+        Returns
+        -------
+        {"locked", "per_frame"}
+            Saved scale mode; I and Q share the same mode.
+
+        """
+        key = self._component_key(component)
+        return (
+            self._component_modes.get((self.variable, key), "locked")
+            if key
+            else self.scale_mode
+        )
+
+    def _component_key(self, component: str | None) -> str | None:
+        if component is None and self.current is not None:
+            component = self.current.component
+        return "iq" if component in {"real", "imag", "iq"} else component
+
+    def set_limits(
+        self,
+        vmin: float | None,
+        vmax: float | None,
+        *,
+        component: Projection | None = None,
+    ) -> Frame | None:
         """Set explicit display limits.
 
         Parameters
         ----------
         vmin, vmax : float
             Finite, strictly increasing display limits.
+        component : str or None, optional
+            Projection to update; defaults to the first visible projection.
 
         Returns
         -------
@@ -426,11 +519,23 @@ class FrameModel:
             msg = "provide increasing finite display limits"
             logger.error("%s", msg)
             raise ValueError(msg)
-        self._manual_limits = (float(vmin), float(vmax))
+        key = self._component_key(component)
+        if key is None:
+            self._manual_limits = (float(vmin), float(vmax))
+        else:
+            if key == "iq":
+                bound = max(abs(float(vmin)), abs(float(vmax)))
+                vmin, vmax = -bound, bound
+            self._component_limits[(self.variable, key)] = (float(vmin), float(vmax))
         return self._render()
 
-    def reset_limits(self) -> Frame | None:
+    def reset_limits(self, *, component: Projection | None = None) -> Frame | None:
         """Reset the current variable's automatic scale.
+
+        Parameters
+        ----------
+        component : str or None, optional
+            Projection to reset; defaults to the first visible projection.
 
         Returns
         -------
@@ -438,8 +543,13 @@ class FrameModel:
             Updated frame, or None when no frame is available.
 
         """
-        self._manual_limits = None
-        self._limits.pop(self.variable, None)
+        key = self._component_key(component)
+        if key is None:
+            self._manual_limits = None
+            self._limits.pop(self.variable, None)
+        else:
+            self._component_limits.pop((self.variable, key), None)
+            self._limits.pop(f"{self.variable}:{key}", None)
         return self._render()
 
     @staticmethod
@@ -712,6 +822,7 @@ class FrameModel:
 
     def _render(self) -> Frame | None:
         self.current = None
+        self.frames = ()
         self.error = None
         self._reference_status = None
         if not self.variable or (
@@ -756,16 +867,6 @@ class FrameModel:
             if self.variable in role_names:
                 role = validate_variable_role(arr, role_names[self.variable])
         is_complex = np.issubdtype(arr.dtype, np.complexfloating)
-        if is_complex and self.component is None:
-            msg = "complex values require explicit amplitude or phase projection"
-            logger.error("%s", msg)
-            raise ValueError(msg)
-        if is_complex:
-            role = (
-                VariableRole.AMPLITUDE
-                if self.component == "amplitude"
-                else VariableRole.PHASE
-            )
         height, width = arr.sizes["y"], arr.sizes["x"]
         if height == 0 or width == 0:
             self.error = "No data is available for this spatial selection"
@@ -789,83 +890,105 @@ class FrameModel:
         value_dtype = (
             arr.dtype if categorical else np.result_type(arr.dtype, np.float32)
         )
-        overview = None
-        if not self.full_resolution and step > 1:
-            from faninsar.plotting.viewer.overview import read_qualified_preview
-
-            overview = read_qualified_preview(
-                self.dataset,
-                self.variable,
-                observation_axis=self.observation_axis,
-                observation_index=self.observation_index,
-                burst=self.burst,
-                height=height,
-                width=width,
-                step=step,
-                full_resolution=self.full_resolution,
-            )
-        if overview is not None:
-            values = np.asarray(overview.values)
-            valid = np.asarray(overview.valid_mask, dtype=bool)
-            if values.shape != (len(rows), len(cols)) or valid.shape != values.shape:
-                msg = "qualified overview shape does not match preview geometry"
-                logger.error("%s", msg)
-                raise ValueError(msg)
-            valid = valid & np.isfinite(values)
-            if not categorical:
-                values = np.where(valid, values, np.nan)
+        cache_key = (
+            self.variable,
+            self.observation_index,
+            self.burst,
+            self.full_resolution,
+            self.reference_policy,
+            self.reference_enabled,
+        )
+        cached = self._complex_cache if is_complex else None
+        if cached is not None and cached[0] == cache_key:
+            _, values, valid, markers, self._reference_status = cached
         else:
-            values = np.empty((len(rows), len(cols)), dtype=value_dtype)
-            valid = np.zeros(values.shape, dtype=bool)
-            # One source window is computed at a time. A nearest preview never
-            # averages angular or categorical data.
-            for row_block in np.unique(rows // 512):
-                row0 = int(row_block) * 512
-                row_positions = np.arange(
-                    np.searchsorted(rows, row0), np.searchsorted(rows, row0 + 512)
+            overview = None
+            if not self.full_resolution and step > 1:
+                from faninsar.plotting.viewer.overview import read_qualified_preview
+
+                overview = read_qualified_preview(
+                    self.dataset,
+                    self.variable,
+                    observation_axis=self.observation_axis,
+                    observation_index=self.observation_index,
+                    burst=self.burst,
+                    height=height,
+                    width=width,
+                    step=step,
+                    full_resolution=self.full_resolution,
                 )
-                if not row_positions.size:
-                    continue
-                for col_block in np.unique(cols // 512):
-                    col0 = int(col_block) * 512
-                    col_positions = np.arange(
-                        np.searchsorted(cols, col0), np.searchsorted(cols, col0 + 512)
+            if overview is not None:
+                values = np.asarray(overview.values)
+                valid = np.asarray(overview.valid_mask, dtype=bool)
+                if (
+                    values.shape != (len(rows), len(cols))
+                    or valid.shape != values.shape
+                ):
+                    msg = "qualified overview shape does not match preview geometry"
+                    logger.error("%s", msg)
+                    raise ValueError(msg)
+                valid = valid & np.isfinite(values)
+                if not categorical:
+                    values = np.where(valid, values, np.nan)
+            else:
+                values = np.empty((len(rows), len(cols)), dtype=value_dtype)
+                valid = np.zeros(values.shape, dtype=bool)
+                # One source window is computed at a time. A nearest preview never
+                # averages angular or categorical data.
+                for row_block in np.unique(rows // 512):
+                    row0 = int(row_block) * 512
+                    row_positions = np.arange(
+                        np.searchsorted(rows, row0), np.searchsorted(rows, row0 + 512)
                     )
-                    if not col_positions.size:
+                    if not row_positions.size:
                         continue
-                    window = {
-                        "y": slice(row0, min(row0 + 512, height)),
-                        "x": slice(col0, min(col0 + 512, width)),
-                    }
-                    block = np.asarray(arr.isel(window).values)
-                    local_rows = rows[row_positions] - row0
-                    local_cols = cols[col_positions] - col0
-                    sampled = block[np.ix_(local_rows, local_cols)]
-                    block_valid = np.isfinite(sampled)
-                    if support is not None:
-                        mask = np.asarray(support.isel(window).values, dtype=bool)
-                        block_valid &= mask[np.ix_(local_rows, local_cols)]
-                    target = np.ix_(row_positions, col_positions)
-                    valid[target] = block_valid
-                    values[target] = (
-                        sampled
-                        if categorical
-                        else np.where(block_valid, sampled, np.nan)
+                    for col_block in np.unique(cols // 512):
+                        col0 = int(col_block) * 512
+                        col_positions = np.arange(
+                            np.searchsorted(cols, col0),
+                            np.searchsorted(cols, col0 + 512),
+                        )
+                        if not col_positions.size:
+                            continue
+                        window = {
+                            "y": slice(row0, min(row0 + 512, height)),
+                            "x": slice(col0, min(col0 + 512, width)),
+                        }
+                        block = np.asarray(arr.isel(window).values)
+                        local_rows = rows[row_positions] - row0
+                        local_cols = cols[col_positions] - col0
+                        sampled = block[np.ix_(local_rows, local_cols)]
+                        block_valid = np.isfinite(sampled)
+                        if support is not None:
+                            mask = np.asarray(support.isel(window).values, dtype=bool)
+                            block_valid &= mask[np.ix_(local_rows, local_cols)]
+                        target = np.ix_(row_positions, col_positions)
+                        valid[target] = block_valid
+                        values[target] = (
+                            sampled
+                            if categorical
+                            else np.where(block_valid, sampled, np.nan)
+                        )
+            markers = None
+            if (
+                self.reference_enabled
+                and "scene" not in type(self.dataset).__name__.lower()
+            ):
+                try:
+                    values, markers = self._reference(
+                        original, values, None if is_complex else role
                     )
-        if is_complex:
-            values = (
-                np.abs(values) if self.component == "amplitude" else np.angle(values)
-            )
-        markers = None
-        if (
-            self.reference_enabled
-            and "scene" not in type(self.dataset).__name__.lower()
-        ):
-            try:
-                values, markers = self._reference(original, values, role)
-            except ValueError as error:
-                self.error = str(error)
-                raise
+                except ValueError as error:
+                    self.error = str(error)
+                    raise
+            if is_complex:
+                self._complex_cache = (
+                    cache_key,
+                    values,
+                    valid,
+                    markers,
+                    self._reference_status,
+                )
         source = getattr(self.dataset, "_faninsar_source", None)
         frame = getattr(source, "_frame", None)
         crs = getattr(frame, "crs", None) or self.dataset.attrs.get("crs")
@@ -947,48 +1070,6 @@ class FrameModel:
                 y0 + (len(rows) - 0.5) * dy,
                 y0 - dy / 2,
             )
-        finite = values[valid & np.isfinite(values)]
-        if role == VariableRole.PHASE:
-            limits = (-np.pi, np.pi)
-        elif role == VariableRole.COHERENCE:
-            limits = (0.0, 1.0)
-        elif finite.size:
-            if role in {
-                VariableRole.UNWRAPPED_PHASE,
-                VariableRole.CUMULATIVE_PHASE,
-                VariableRole.DISPLACEMENT,
-                VariableRole.RESIDUAL_PHASE,
-            }:
-                absolute = np.abs(finite)
-                limit = float(np.percentile(absolute, 98))
-                if limit == 0:
-                    limit = float(np.max(absolute))
-                limits = (-limit, limit) if limit else (-1.0, 1.0)
-                if self.scale_mode == "locked":
-                    if float(np.ptp(finite)) > 0:
-                        self._limits.setdefault(self.variable, limits)
-                    limits = self._limits.get(self.variable, limits)
-            else:
-                if role in {VariableRole.MASK, VariableRole.LABELS}:
-                    low, high = float(np.min(finite)) - 0.5, float(np.max(finite)) + 0.5
-                else:
-                    low, high = (
-                        float(value) for value in np.percentile(finite, (2, 98))
-                    )
-                    if low == high:
-                        low, high = float(np.min(finite)), float(np.max(finite))
-                limits = (low, high) if low < high else (low - 0.5, high + 0.5)
-                if (
-                    role not in {VariableRole.MASK, VariableRole.LABELS}
-                    and self.scale_mode == "locked"
-                ):
-                    if float(np.ptp(finite)) > 0:
-                        self._limits.setdefault(self.variable, limits)
-                    limits = self._limits.get(self.variable, limits)
-        else:
-            limits = (0.0, 1.0)
-        if self._manual_limits is not None:
-            limits = self._manual_limits
         title = " ".join(
             str(x)
             for x in (self.variable, self.observation, self.burst)
@@ -1024,24 +1105,136 @@ class FrameModel:
             title += f" | temporal reference {temporal}"
         if self._reference_status:
             title += f" | {self._reference_status}"
-        self.current = Frame(
-            values,
-            valid,
-            extent,
-            crs,
-            tuple(transform) if transform else None,
-            self.variable,
-            role,
-            arr.attrs.get("units"),
-            self.observation_axis,
-            self.observation,
-            self.burst,
-            title,
-            *limits,
-            markers,
-            step > 1,
-            bool(np.any(finite < limits[0])),
-            bool(np.any(finite > limits[1])),
-            self._reference_status,
-        )
+        raw_values = values
+        if is_complex:
+            selected = self.component or "amplitude_phase"
+            projections = {
+                "amplitude_phase": ("amplitude", "phase"),
+                "iq": ("real", "imag"),
+            }.get(selected, (selected,))
+        else:
+            projections = (None,)
+        frames = []
+        for projection in projections:
+            if projection == "amplitude":
+                values, role = np.abs(raw_values), VariableRole.AMPLITUDE
+            elif projection == "phase":
+                values, role = np.angle(raw_values), VariableRole.PHASE
+            elif projection == "real":
+                values, role = raw_values.real, None
+            elif projection == "imag":
+                values, role = raw_values.imag, None
+            else:
+                values = raw_values
+            key = self._component_key(projection) if projection else None
+            scale_key = f"{self.variable}:{key}" if key else self.variable
+            mode = (
+                self._component_modes.get((self.variable, key), "locked")
+                if key
+                else self.scale_mode
+            )
+            finite = values[valid & np.isfinite(values)]
+            if role == VariableRole.PHASE:
+                limits = (-np.pi, np.pi)
+            elif role == VariableRole.COHERENCE:
+                limits = (0.0, 1.0)
+            elif finite.size:
+                if projection in {"real", "imag"} or role in {
+                    VariableRole.UNWRAPPED_PHASE,
+                    VariableRole.CUMULATIVE_PHASE,
+                    VariableRole.DISPLACEMENT,
+                    VariableRole.RESIDUAL_PHASE,
+                }:
+                    absolute = (
+                        np.abs(
+                            np.concatenate(
+                                (raw_values.real[valid], raw_values.imag[valid])
+                            )
+                        )
+                        if projection in {"real", "imag"}
+                        else np.abs(finite)
+                    )
+                    limit = float(np.percentile(absolute, 98))
+                    if limit == 0:
+                        limit = float(np.max(absolute))
+                    limits = (-limit, limit) if limit else (-1.0, 1.0)
+                    if mode == "locked":
+                        if (
+                            float(
+                                np.ptp(
+                                    np.concatenate(
+                                        (raw_values.real[valid], raw_values.imag[valid])
+                                    )
+                                    if projection in {"real", "imag"}
+                                    else finite
+                                )
+                            )
+                            > 0
+                        ):
+                            self._limits.setdefault(scale_key, limits)
+                        limits = self._limits.get(scale_key, limits)
+                else:
+                    if role in {VariableRole.MASK, VariableRole.LABELS}:
+                        low, high = (
+                            float(np.min(finite)) - 0.5,
+                            float(np.max(finite)) + 0.5,
+                        )
+                    else:
+                        low, high = (
+                            float(value) for value in np.percentile(finite, (2, 98))
+                        )
+                        if low == high:
+                            low, high = float(np.min(finite)), float(np.max(finite))
+                    limits = (low, high) if low < high else (low - 0.5, high + 0.5)
+                    if (
+                        role not in {VariableRole.MASK, VariableRole.LABELS}
+                        and mode == "locked"
+                    ):
+                        if float(np.ptp(finite)) > 0:
+                            self._limits.setdefault(scale_key, limits)
+                        limits = self._limits.get(scale_key, limits)
+            else:
+                fallback = (-1.0, 1.0) if projection in {"real", "imag"} else (0.0, 1.0)
+                limits = (
+                    self._limits.get(scale_key, fallback)
+                    if mode == "locked"
+                    else fallback
+                )
+            manual = (
+                self._component_limits.get((self.variable, key))
+                if key
+                else self._manual_limits
+            )
+            if manual is not None:
+                limits = manual
+            frame_result = Frame(
+                values,
+                valid,
+                extent,
+                crs,
+                tuple(transform) if transform else None,
+                self.variable,
+                role,
+                arr.attrs.get("units"),
+                self.observation_axis,
+                self.observation,
+                self.burst,
+                title,
+                *limits,
+                markers,
+                step > 1,
+                bool(np.any(finite < limits[0])),
+                bool(np.any(finite > limits[1])),
+                self._reference_status,
+                projection,
+            )
+            if projection:
+                frame_result = replace(
+                    frame_result,
+                    title=f"{title} | {projection}",
+                    units="rad" if projection == "phase" else arr.attrs.get("units"),
+                )
+            frames.append(frame_result)
+        self.frames = tuple(frames)
+        self.current = self.frames[0]
         return self.current

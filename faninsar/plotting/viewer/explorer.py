@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+from io import BytesIO
+from numbers import Real
+from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -76,9 +80,9 @@ def _histogram_data(
         bars, labels, _title = _histogram_data(finite, categorical=True)
         return bars, labels, "Exact value counts (or grouped for many values)"
     positions = np.arange(len(counts))
-    indices = np.unique(np.linspace(0, len(counts) - 1, 7, dtype=int))
+    indices = np.unique(np.linspace(0, len(counts) - 1, 5, dtype=int))
     labels = {
-        float(i): f"{((edges[i] + edges[i + 1]) / 2) * scale:.8g}" for i in indices
+        float(i): f"{((edges[i] + edges[i + 1]) / 2) * scale:.4g}" for i in indices
     }
     return (
         {"left": positions - 0.5, "right": positions + 0.5, "top": counts},
@@ -199,7 +203,13 @@ class DatasetExplorer:
     """
 
     def __init__(
-        self, model: Any, *, basemap: str | None = None, cmap: Any = None
+        self,
+        model: Any,
+        *,
+        basemap: str | None = None,
+        cmap: Any = None,
+        width: int = 650,
+        height: int = 500,
     ) -> None:
         """Initialize the explorer around a shared frame model."""
         import panel as pn
@@ -210,51 +220,17 @@ class DatasetExplorer:
         self._initial_variable = model.variable
         self._custom_cmaps: dict[str, Any] = {}
         self._pn = pn
-        self._choices: dict[str, tuple[str, bool]] = {}
+        self._choices: dict[tuple[str, str | None], tuple[str, bool]] = {}
         self._initial_cmap = cmap
         self._busy = False
         self._closed = False
         self._watchers: list[tuple[Any, Any]] = []
         self._server = None
+        self._failed = False
         self._frame = model.current
-        self._categories: np.ndarray | None = None
-        self.source = ColumnDataSource(
-            data={"image": [], "x": [], "y": [], "dw": [], "dh": []}
-        )
-        self.markers = ColumnDataSource(data={"x": [], "y": [], "color": []})
-        self.hist_source = ColumnDataSource(data={"left": [], "right": [], "top": []})
-        self.mapper = LinearColorMapper(
-            palette=["#000000", "#ffffff"], low=0, high=1, nan_color="#00000000"
-        )
-        self.figure = figure(
-            width=650,
-            height=500,
-            tools="pan,wheel_zoom,box_zoom,reset,save",
-            active_scroll="wheel_zoom",
-        )
-        self.figure.image(
-            image="image",
-            x="x",
-            y="y",
-            dw="dw",
-            dh="dh",
-            source=self.source,
-            color_mapper=self.mapper,
-        )
-        self.figure.scatter(
-            x="x", y="y", color="color", size=8, marker="cross", source=self.markers
-        )
-        self.figure.add_layout(ColorBar(color_mapper=self.mapper), "right")
-        self.histogram = figure(
-            width=650,
-            height=150,
-            tools="",
-            toolbar_location=None,
-            title="Displayed supported pixels",
-        )
-        self.histogram.quad(
-            left="left", right="right", bottom=0, top="top", source=self.hist_source
-        )
+        self._categories = None
+        self._tile = None
+        self._view_geometry = None
         self.variable = pn.widgets.AutocompleteInput(
             name="Variable",
             options=list(model.variables),
@@ -275,26 +251,17 @@ class DatasetExplorer:
         )
         self.component = pn.widgets.Select(
             name="Complex projection",
-            options={"None": None, "Amplitude": "amplitude", "Phase": "phase"},
+            options={
+                "Auto": None,
+                "Amplitude / phase": "amplitude_phase",
+                "I / Q": "iq",
+                "Amplitude": "amplitude",
+                "Phase": "phase",
+                "Real": "real",
+                "Imaginary": "imag",
+            },
             value=getattr(model, "component", None),
         )
-        self.scale = pn.widgets.Select(
-            name="Scale",
-            options={"Locked": "locked", "Per frame": "per_frame"},
-            value=model.scale_mode,
-        )
-        self.resolution = pn.widgets.Checkbox(
-            name="Full resolution (more I/O)",
-            value=getattr(model, "full_resolution", False),
-        )
-        self.minimum = pn.widgets.FloatInput(name="Minimum", value=0)
-        self.maximum = pn.widgets.FloatInput(name="Maximum", value=1)
-        self.apply_limits = pn.widgets.Button(name="Apply limits")
-        self.reset_limits = pn.widgets.Button(name="Reset limits")
-        self.colormap = pn.widgets.AutocompleteInput(
-            name="Colormap", options=[], restrict=True
-        )
-        self.reverse = pn.widgets.Checkbox(name="Reverse")
         self.opacity = pn.widgets.FloatSlider(
             name="Opacity", start=0, end=1, value=1, step=0.05
         )
@@ -306,27 +273,188 @@ class DatasetExplorer:
             "Basemap tiles disclose viewing extent and IP address "
             "to the selected provider."
         )
-        self._tile = None
+        self.width = pn.widgets.IntInput(
+            name="Panel width (CSS pixels)", value=width, start=100
+        )
+        self.height = pn.widgets.IntInput(
+            name="Panel height (CSS pixels)", value=height, start=100
+        )
+        self.export_scale = pn.widgets.FloatInput(
+            name="Export pixel scale", value=1, start=0.1
+        )
+        self.export_download = pn.widgets.FileDownload(
+            label="Download PNG",
+            filename="faninsar-explorer.png",
+            callback=self._download_png,
+        )
+        self.export_status = pn.pane.Markdown("")
+        self._views = []
+        for index in range(2):
+            source = ColumnDataSource(
+                data={"image": [], "x": [], "y": [], "dw": [], "dh": []}
+            )
+            markers = ColumnDataSource(data={"x": [], "y": [], "color": []})
+            hist_source = ColumnDataSource(data={"left": [], "right": [], "top": []})
+            mapper = LinearColorMapper(
+                palette=["#000000", "#ffffff"], low=0, high=1, nan_color="#00000000"
+            )
+            figure_options = {
+                "width": width,
+                "height": height,
+                "tools": "pan,wheel_zoom,box_zoom,reset,save",
+                "active_scroll": "wheel_zoom",
+            }
+            if index:
+                figure_options.update(
+                    x_range=self._views[0].figure.x_range,
+                    y_range=self._views[0].figure.y_range,
+                )
+            plot = figure(**figure_options)
+            plot.image(
+                image="image",
+                x="x",
+                y="y",
+                dw="dw",
+                dh="dh",
+                source=source,
+                color_mapper=mapper,
+            )
+            plot.scatter(
+                x="x", y="y", color="color", size=8, marker="cross", source=markers
+            )
+            plot.add_layout(ColorBar(color_mapper=mapper), "right")
+            histogram = figure(
+                width=width,
+                height=150,
+                tools="",
+                toolbar_location=None,
+                title="Displayed supported pixels",
+            )
+            histogram.quad(
+                left="left", right="right", bottom=0, top="top", source=hist_source
+            )
+            scale = pn.widgets.Select(
+                name="Scale",
+                options={"Locked": "locked", "Per frame": "per_frame"},
+                value=model.scale_mode,
+            )
+            minimum = pn.widgets.FloatInput(name="Minimum", value=0)
+            maximum = pn.widgets.FloatInput(name="Maximum", value=1)
+            apply_limits = pn.widgets.Button(name="Apply limits")
+            reset_limits = pn.widgets.Button(name="Reset limits")
+            family = pn.widgets.Select(name="Collection", options=["All"], value="All")
+            category = pn.widgets.Select(name="Category", options=["All"], value="All")
+            search = pn.widgets.TextInput(name="Search palettes")
+            colormap = pn.widgets.AutocompleteInput(
+                name="Colormap", options=[], restrict=True
+            )
+            reverse = pn.widgets.Checkbox(name="Reverse")
+            view = SimpleNamespace(
+                source=source,
+                markers=markers,
+                hist_source=hist_source,
+                mapper=mapper,
+                figure=plot,
+                histogram=histogram,
+                scale=scale,
+                minimum=minimum,
+                maximum=maximum,
+                apply_limits=apply_limits,
+                reset_limits=reset_limits,
+                family=family,
+                category=category,
+                search=search,
+                colormap=colormap,
+                reverse=reverse,
+                tile=None,
+            )
+            view.display = pn.Column(
+                pn.pane.Markdown(""),
+                scale,
+                pn.Row(minimum, maximum),
+                pn.Row(apply_limits, reset_limits),
+                family,
+                category,
+                search,
+                colormap,
+                reverse,
+            )
+            view.canvas = pn.Column(plot, histogram)
+            self._views.append(view)
+            for widget, callback in [
+                (scale, self._scale),
+                (colormap, self._color),
+                (reverse, self._color),
+                (family, self._filter),
+                (category, self._filter),
+                (search, self._filter),
+            ]:
+                self._watchers.append(
+                    (
+                        widget,
+                        widget.param.watch(
+                            lambda event, i=index, cb=callback: self._panel_event(
+                                i, cb, event
+                            ),
+                            "value",
+                        ),
+                    )
+                )
+            for button, callback in [
+                (apply_limits, self._apply_limits),
+                (reset_limits, self._reset_limits),
+            ]:
+                self._watchers.append(
+                    (
+                        button,
+                        button.on_click(
+                            lambda event, i=index, cb=callback: self._panel_event(
+                                i, cb, event
+                            )
+                        ),
+                    )
+                )
+        self._activate(0)
+        self.display_menu = pn.Accordion(
+            (
+                "Display",
+                pn.Column(
+                    self.component,
+                    *(v.display for v in self._views),
+                    self.opacity,
+                    self.basemap,
+                    self.tile_notice,
+                ),
+            ),
+            active=[],
+        )
+        self.figure_menu = pn.Accordion(
+            ("Figure settings", pn.Column(self.width, self.height)), active=[]
+        )
+        self.export_menu = pn.Accordion(
+            (
+                "Export",
+                pn.Column(
+                    self.export_scale,
+                    self.export_download,
+                    self.export_status,
+                ),
+            ),
+            active=[],
+        )
         controls = pn.Column(
             self.variable,
             self.observation,
             self.timeline,
             self.burst,
             self.reference,
-            self.component,
-            self.scale,
-            self.resolution,
-            pn.Row(self.minimum, self.maximum),
-            pn.Row(self.apply_limits, self.reset_limits),
-            self.colormap,
-            self.reverse,
-            self.opacity,
-            self.basemap,
-            self.tile_notice,
+            self.display_menu,
+            self.figure_menu,
+            self.export_menu,
             self.status,
             width=320,
         )
-        self.panel = pn.Row(controls, pn.Column(self.figure, self.histogram))
+        self.panel = pn.Row(controls, pn.Row(*(v.canvas for v in self._views)))
         for widget, callback in [
             (self.variable, self._variable),
             (self.observation, self._observation),
@@ -334,24 +462,197 @@ class DatasetExplorer:
             (self.burst, self._burst),
             (self.reference, self._reference),
             (self.component, self._component),
-            (self.scale, self._scale),
-            (self.resolution, self._resolution),
-            (self.colormap, self._color),
-            (self.reverse, self._color),
             (self.opacity, self._opacity),
             (self.basemap, self._basemap),
+            (self.width, self._resize),
+            (self.height, self._resize),
+            (self.export_scale, self._validate_export_controls),
         ]:
             self._watchers.append((widget, widget.param.watch(callback, "value")))
-        self._watchers.append(
-            (self.apply_limits, self.apply_limits.on_click(self._apply_limits))
-        )
-        self._watchers.append(
-            (self.reset_limits, self.reset_limits.on_click(self._reset_limits))
-        )
         self._sync_controls()
         self._refresh()
         if basemap is not None:
             self._set_basemap(basemap)
+
+    _view_fields = (
+        "source",
+        "markers",
+        "hist_source",
+        "mapper",
+        "figure",
+        "histogram",
+        "scale",
+        "minimum",
+        "maximum",
+        "apply_limits",
+        "reset_limits",
+        "family",
+        "category",
+        "search",
+        "colormap",
+        "reverse",
+    )
+
+    def _activate(self, index: int) -> None:
+        self._active_index = index
+        view = self._views[index]
+        for field in self._view_fields:
+            setattr(self, field, getattr(view, field))
+        frames = getattr(self.model, "frames", ())
+        self._frame = (
+            frames[index]
+            if index < len(frames)
+            else (self.model.current if index == 0 else None)
+        )
+        if self._failed:
+            self._frame = None
+        self._tile = view.tile
+
+    def _panel_event(self, index: int, callback: Any, event: Any) -> None:
+        if self._busy or self._closed:
+            return
+        self._activate(index)
+        try:
+            callback(event)
+        finally:
+            self._activate(0)
+
+    def _resize(self, _event: Any) -> None:
+        self._validate_export_controls(_event)
+        if not self._valid_dimensions():
+            return
+        for view in self._views:
+            view.figure.width, view.figure.height = self.width.value, self.height.value
+            view.histogram.width = self.width.value
+
+    def _valid_dimensions(self) -> bool:
+        return all(
+            isinstance(value, int) and not isinstance(value, bool) and value >= 100
+            for value in (self.width.value, self.height.value)
+        )
+
+    @staticmethod
+    def _valid_export_scale(value: Any) -> bool:
+        return (
+            isinstance(value, Real)
+            and not isinstance(value, bool)
+            and np.isfinite(value)
+            and value > 0
+        )
+
+    def _validate_export_controls(self, _event: Any) -> None:
+        valid = self._valid_dimensions() and self._valid_export_scale(
+            self.export_scale.value
+        )
+        self.export_download.disabled = not valid
+        self.export_status.object = (
+            ""
+            if valid
+            else "Enter valid dimensions and a positive finite export pixel scale."
+        )
+
+    def _png_buffer(self, scale_factor: float) -> BytesIO:
+        """Render detached copies of visible plots to an in-memory PNG."""
+        if not self._valid_export_scale(scale_factor):
+            message = "Export pixel scale must be finite and positive."
+            logger.error("%s", message)
+            raise ValueError(message)
+        if not self._valid_dimensions():
+            message = "Figure dimensions must be integers of at least 100 pixels."
+            logger.error("%s", message)
+            raise ValueError(message)
+        try:
+            import selenium  # noqa: F401
+        except ImportError as exc:
+            message = (
+                "PNG export requires Selenium and a compatible browser driver; "
+                "install selenium and chromedriver or geckodriver."
+            )
+            logger.exception(message)
+            raise ImportError(message) from exc
+        from bokeh.core.serialization import Deserializer, Serializer
+        from bokeh.io.export import get_screenshot_as_png
+        from bokeh.layouts import column, row
+
+        # Serialize the plots as one graph so shared ranges remain linked, without
+        # reparenting models owned by a live Panel/Bokeh document.
+        graphs = [
+            [view.figure, view.histogram] for view in self._views if view.canvas.visible
+        ]
+        copies = Deserializer().deserialize(
+            Serializer(deferred=False).serialize(graphs)
+        )
+        layout = row(*(column(*plots) for plots in copies))
+        result = get_screenshot_as_png(layout, scale_factor=scale_factor)
+        buffer = BytesIO()
+        result.save(buffer, format="PNG")
+        buffer.seek(0)
+        return buffer
+
+    def _download_png(self) -> BytesIO:
+        try:
+            result = self._png_buffer(self.export_scale.value)
+        except Exception as exc:
+            logger.warning("Cannot export explorer PNG: %s", exc)
+            self.export_status.object = f"**Export failed:** {exc}"
+            raise
+        else:
+            self.export_status.object = "PNG ready for download."
+            return result
+
+    def export_png(self, path: str | Path, *, scale_factor: float = 1) -> str:
+        """Write the visible panels to a PNG at a trusted local path.
+
+        Parameters
+        ----------
+        path : str or Path
+            Destination PNG path.
+        scale_factor : float, default 1
+            Positive finite export pixel multiplier relative to CSS dimensions.
+
+        Returns
+        -------
+        str
+            Path to the exported PNG.
+
+        """
+        destination = Path(path)
+        destination.write_bytes(self._png_buffer(scale_factor).getvalue())
+        return str(destination)
+
+    def _filter(self, _event: Any) -> None:
+        self._sync_palette_options()
+
+    def _sync_palette_options(self) -> None:
+        from faninsar.plotting.colormaps.picker import catalog
+
+        entries = catalog()
+        families = sorted({entry.family for entry in entries})
+        categories = sorted(
+            {getattr(entry, "category", "unknown") for entry in entries}
+        )
+        was_busy = self._busy
+        self._busy = True
+        try:
+            self.family.options = ["All", *families]
+            self.category.options = ["All", *categories]
+            choices = [
+                f"{entry.family}.{entry.name}"
+                for entry in entries
+                if (self.family.value in {"All", entry.family})
+                and (
+                    self.category.value == "All"
+                    or getattr(entry, "category", "unknown") == self.category.value
+                )
+                and self.search.value.lower() in f"{entry.family}.{entry.name}".lower()
+            ]
+            current = self.colormap.value
+            if current and current not in choices:
+                choices.insert(0, current)
+            self.colormap.options = choices
+            self.colormap.value = current
+        finally:
+            self._busy = was_busy
 
     def _sync_controls(self) -> None:
         self._busy = True
@@ -377,8 +678,11 @@ class DatasetExplorer:
             self.reference.disabled = not self.model.reference_enabled
             self.reference.visible = self.model.reference_enabled
             self.reference.value = self.model.reference_policy
-            self.scale.value = self.model.scale_mode
-            self.resolution.value = getattr(self.model, "full_resolution", False)
+            self.scale.value = (
+                self.model.scale_mode_for(getattr(self._frame, "component", None))
+                if hasattr(self.model, "scale_mode_for")
+                else self.model.scale_mode
+            )
             self.component.value = getattr(self.model, "component", None)
             if self._frame is not None:
                 self.minimum.value, self.maximum.value = (
@@ -387,13 +691,23 @@ class DatasetExplorer:
                 )
                 from faninsar.plotting.colormaps.picker import catalog, favorites
 
-                entries = (*favorites(self._frame.role), *catalog())
+                entries = (
+                    *favorites(
+                        self._frame.role,
+                        component=getattr(self._frame, "component", None),
+                    ),
+                    *catalog(),
+                )
                 choices = list(
                     dict.fromkeys(f"{entry.family}.{entry.name}" for entry in entries)
                 )
-                current = self._choices.get(self._frame.variable)
+                key = (self._frame.variable, getattr(self._frame, "component", None))
+                current = self._choices.get(key)
                 if current is None:
-                    favorite = favorites(self._frame.role)[0]
+                    favorite = favorites(
+                        self._frame.role,
+                        component=getattr(self._frame, "component", None),
+                    )[0]
                     default = f"{favorite.family}.{favorite.name}"
                     supplied = (
                         self._initial_cmap
@@ -412,10 +726,35 @@ class DatasetExplorer:
                     choices = [current[0], *choices]
                 self.colormap.options = choices
                 self.colormap.value, self.reverse.value = current
+                self._sync_palette_options()
         finally:
             self._busy = False
 
     def _refresh(self) -> None:
+        frames = getattr(self.model, "frames", None)
+        count = (
+            len(frames) if frames is not None else (1 if self._frame is not None else 0)
+        )
+        if self._failed:
+            count = 0
+        for index, view in enumerate(self._views):
+            view.canvas.visible = index < max(count, 1)
+            view.display.visible = index < count
+            self._activate(index)
+            if index < count:
+                label = getattr(self._frame, "component", None) or self._frame.variable
+                view.display[0].object = f"**{label}**"
+                self._sync_controls()
+                self._refresh_one()
+            elif index == 0:
+                self._refresh_one()
+            else:
+                view.source.data = {"image": [], "x": [], "y": [], "dw": [], "dh": []}
+                view.markers.data = {"x": [], "y": [], "color": []}
+                view.hist_source.data = {"left": [], "right": [], "top": []}
+        self._activate(0)
+
+    def _refresh_one(self) -> None:
         frame = self._frame
         if frame is None:
             self.source.data = {"image": [], "x": [], "y": [], "dw": [], "dh": []}
@@ -449,8 +788,20 @@ class DatasetExplorer:
                 "dh": [top - bottom],
             }
             self.figure.title.text = frame.title
-            self.figure.x_range.start, self.figure.x_range.end = left, right
-            self.figure.y_range.start, self.figure.y_range.end = bottom, top
+            geometry = (
+                left,
+                right,
+                bottom,
+                top,
+                str(frame.crs),
+                tuple(frame.transform) if frame.transform is not None else None,
+                frame.values.shape,
+                self.basemap.value,
+            )
+            if geometry != self._view_geometry:
+                self.figure.x_range.start, self.figure.x_range.end = left, right
+                self.figure.y_range.start, self.figure.y_range.end = bottom, top
+                self._view_geometry = geometry
             from bokeh.models import BasicTicker, FixedTicker
 
             if self._categories is None:
@@ -500,11 +851,11 @@ class DatasetExplorer:
                 self.hist_source.data = {"left": [], "right": [], "top": []}
                 histogram_error = f"Histogram unavailable: {error}"
             self._refresh_markers(frame)
-            status = [
-                "Sampled preview; may read all intersecting source blocks."
+            status = (
+                ["Sampled preview; may read all intersecting source blocks."]
                 if frame.sampled
-                else "Full resolution; may increase I/O and memory."
-            ]
+                else []
+            )
             if getattr(frame, "reference_status", None):
                 status.append(frame.reference_status)
             if getattr(frame, "clipped_low", False):
@@ -540,7 +891,9 @@ class DatasetExplorer:
         if self._frame is None:
             return
         name = self.colormap.value
-        self._choices[self._frame.variable] = (name, self.reverse.value)
+        self._choices[
+            (self._frame.variable, getattr(self._frame, "component", None))
+        ] = (name, self.reverse.value)
         from faninsar.plotting.colormaps.picker import sample_palette
 
         if name in self._custom_cmaps:
@@ -558,14 +911,16 @@ class DatasetExplorer:
                 family, palette_name, reverse=self.reverse.value, size=256
             )
 
-    def _change(self, action: Any, *args: Any) -> None:
+    def _change(self, action: Any, *args: Any, **kwargs: Any) -> None:
         if self._busy or self._closed:
             return
         try:
-            self._frame = action(*args)
+            self._failed = False
+            self._frame = action(*args, **kwargs)
             self._sync_controls()
             self._refresh()
         except Exception as exc:
+            self._failed = True
             self._frame = None
             self._refresh()
             self.status.object = f"**Unable to display frame:** {exc}"
@@ -597,16 +952,24 @@ class DatasetExplorer:
         self._change(self.model.set_component, event.new)
 
     def _scale(self, event: Any) -> None:
-        self._change(self.model.set_scale_mode, event.new)
-
-    def _resolution(self, event: Any) -> None:
-        self._change(self.model.set_full_resolution, event.new)
+        self._change(
+            self.model.set_scale_mode,
+            event.new,
+            component=getattr(self._frame, "component", None),
+        )
 
     def _apply_limits(self, _event: Any) -> None:
-        self._change(self.model.set_limits, self.minimum.value, self.maximum.value)
+        self._change(
+            self.model.set_limits,
+            self.minimum.value,
+            self.maximum.value,
+            component=getattr(self._frame, "component", None),
+        )
 
     def _reset_limits(self, _event: Any) -> None:
-        self._change(self.model.reset_limits)
+        self._change(
+            self.model.reset_limits, component=getattr(self._frame, "component", None)
+        )
 
     def _color(self, _event: Any) -> None:
         if not self._busy and not self._closed:
@@ -614,7 +977,8 @@ class DatasetExplorer:
 
     def _opacity(self, event: Any) -> None:
         if not self._busy:
-            self.figure.renderers[0].glyph.global_alpha = event.new
+            for view in self._views:
+                view.figure.renderers[0].glyph.global_alpha = event.new
 
     def _basemap(self, event: Any) -> None:
         if not self._busy and not self._closed:
@@ -636,14 +1000,16 @@ class DatasetExplorer:
                 "**Basemap unavailable:** a real georeferenced grid is required."
             )
             return
-        if self._tile is not None:
-            self.figure.renderers.remove(self._tile)
-            self._tile = None
-        if value != "None":
-            url, attribution = _TILES[value]
-            self._tile = self.figure.add_tile(
-                WMTSTileSource(url=url, attribution=attribution), level="underlay"
-            )
+        for view in self._views:
+            if view.tile is not None:
+                view.figure.renderers.remove(view.tile)
+                view.tile = None
+            if value != "None":
+                url, attribution = _TILES[value]
+                view.tile = view.figure.add_tile(
+                    WMTSTileSource(url=url, attribution=attribution), level="underlay"
+                )
+        self._tile = self._views[0].tile
         self._refresh()
 
     def show(self, **kwargs: Any) -> Any:
@@ -665,6 +1031,14 @@ class DatasetExplorer:
         if self._server is not None:
             self._server.stop()
             self._server = None
+        for view in self._views:
+            view.source.data = {"image": [], "x": [], "y": [], "dw": [], "dh": []}
+            view.markers.data = {"x": [], "y": [], "color": []}
+            view.hist_source.data = {"left": [], "right": [], "top": []}
+        self._frame = None
+        close_model = getattr(self.model, "close", None)
+        if close_model is not None:
+            close_model()
 
 
 def explore_dataset(
@@ -674,6 +1048,8 @@ def explore_dataset(
     ref_points: Any = "inherit",
     basemap: str | None = None,
     full_resolution: bool = False,
+    width: int = 650,
+    height: int = 500,
     **kwargs: Any,
 ) -> DatasetExplorer:
     """Explore selected observations interactively using optional Panel dependencies.
@@ -690,9 +1066,12 @@ def explore_dataset(
         Explicit built-in basemap choice. The default is offline.
     full_resolution : bool, default False
         Read all selected pixels rather than a bounded preview.
+    width, height : int
+        Browser panel dimensions in CSS pixels.
     **kwargs
         ``cmap`` supplies the initial colormap. ``component`` selects
-        ``"amplitude"`` or ``"phase"`` for complex data.
+        ``"amplitude_phase"``, ``"iq"``, ``"amplitude"``, ``"phase"``,
+        ``"real"`` or ``"imag"`` for complex data.
 
     Returns
     -------
@@ -728,4 +1107,6 @@ def explore_dataset(
         ),
         basemap=basemap,
         cmap=kwargs.get("cmap"),
+        width=width,
+        height=height,
     )

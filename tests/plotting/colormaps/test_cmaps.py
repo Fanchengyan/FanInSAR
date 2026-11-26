@@ -99,3 +99,40 @@ def test_cmap_package_does_not_duplicate_registry_names() -> None:
         "EnhancedLinearSegmentedColormap",
         "cmaps",
     }
+
+
+def test_palette_catalog_filters_and_reverse_metadata() -> None:
+    """Qualified palette metadata filters without hiding unknown maps."""
+    from faninsar.plotting.colormaps.picker import catalog, favorites, sample_palette
+
+    entries = catalog(family="matplotlib", category="sequential", query="viridis")
+    assert [(entry.family, entry.name, entry.category) for entry in entries] == [
+        ("matplotlib", "viridis", "sequential")
+    ]
+    assert favorites("amplitude")[0].name == "viridis"
+    assert sample_palette("matplotlib", "viridis_r", reverse=True) == sample_palette(
+        "matplotlib", "viridis"
+    )
+
+
+def test_palette_preserves_custom_reverse_names() -> None:
+    """Custom registrations ending in _r retain their exact identity."""
+    import matplotlib as mpl
+    from matplotlib.colors import ListedColormap
+
+    from faninsar.plotting.colormaps.picker import catalog, sample_palette
+
+    original = ListedColormap(["black", "white"], name="fanin_custom")
+    distinct = ListedColormap(["red", "blue"], name="fanin_custom_r")
+    mpl.colormaps.register(original)
+    mpl.colormaps.register(distinct)
+    try:
+        assert any(
+            entry.name == "fanin_custom_r" for entry in catalog(family="matplotlib")
+        )
+        assert sample_palette("matplotlib", "fanin_custom_r", size=2) != sample_palette(
+            "matplotlib", "fanin_custom", reverse=True, size=2
+        )
+    finally:
+        mpl.colormaps.unregister("fanin_custom_r")
+        mpl.colormaps.unregister("fanin_custom")

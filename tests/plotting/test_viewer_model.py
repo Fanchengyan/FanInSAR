@@ -123,15 +123,14 @@ def test_cropped_view_references_original_grid() -> None:
 
 
 def test_explicit_complex_projection_and_finite_limits() -> None:
-    """Complex data needs a chosen projection and rejects nonfinite limits."""
+    """Complex data supports explicit projections and rejects nonfinite limits."""
     values = np.array([[[3 + 4j, 0 + 1j]]])
     ds = TimeSeriesDataset(
         {"custom": (("dates", "y", "x"), values)},
         coords={"dates": [1], "y": [0], "x": [0, 1]},
     )
     model = FrameModel(ds, variable="custom", ref_points=None)
-    assert model.current is None
-    assert "projection" in model.error
+    assert len(model.frames) == 2
     amplitude = model.set_component("amplitude")
     np.testing.assert_allclose(amplitude.values, [[5, 1]])
     phase = model.set_component("phase")
@@ -547,3 +546,128 @@ def test_radar_timeseries_matches_real_ifg_grid(
     model = FrameModel(ds, ref_points=Points([[10, 20]], crs="EPSG:4326"))
     assert model.current is not None, model.error
     assert calls == [((0, 0), physical.multilook, physical.shape)]
+
+
+def test_complex_default_pair_and_iq_scale() -> None:
+    """Complex comparisons share support and use one symmetric I/Q scale."""
+    values = np.array([[[3 + 4j, 1 - 2j]]])
+    ds = TimeSeriesDataset(
+        {"custom": (("dates", "y", "x"), values)},
+        coords={"dates": [1], "y": [0], "x": [0, 1]},
+    )
+    model = FrameModel(ds, variable="custom", ref_points=None)
+    assert [frame.component for frame in model.frames] == ["amplitude", "phase"]
+    np.testing.assert_allclose(model.frames[0].values, [[5, np.sqrt(5)]])
+    model.set_component("iq")
+    assert [frame.component for frame in model.frames] == ["real", "imag"]
+    assert (model.frames[0].vmin, model.frames[0].vmax) == (
+        model.frames[1].vmin,
+        model.frames[1].vmax,
+    )
+    assert model.frames[0].vmin == -model.frames[0].vmax
+
+
+def test_complex_switches_reuse_selected_data_and_preserve_limits() -> None:
+    """Changing projections and scales does not reload the selected pixels."""
+    import dask.array as da
+
+    class Source:
+        shape = (1, 1, 3)
+        ndim = 3
+        dtype = np.dtype("complex64")
+
+        def __init__(self) -> None:
+            self.reads = 0
+
+        def __getitem__(self, key: tuple[slice, ...]) -> np.ndarray:
+            self.reads += 1
+            return np.array([[[1 + 4j, 1 + 4j, 1 + 4j]]], dtype=self.dtype)[key]
+
+    source = Source()
+    values = da.from_array(
+        source,
+        chunks=(1, 1, 3),
+        asarray=False,
+        meta=np.empty((0, 0, 0), dtype="complex64"),
+    )
+    ds = TimeSeriesDataset(
+        {"custom": (("dates", "y", "x"), values)}, coords={"dates": [1]}
+    )
+    model = FrameModel(ds, variable="custom", ref_points=None)
+    reads = source.reads
+    model.set_component("iq")
+    assert (model.frames[0].vmin, model.frames[0].vmax) == (
+        model.frames[1].vmin,
+        model.frames[1].vmax,
+    )
+    model.set_limits(-2, 3, component="imag")
+    assert [(f.vmin, f.vmax) for f in model.frames] == [(-3, 3), (-3, 3)]
+    model.set_component("phase")
+    model.set_limits(-1, 1, component="phase")
+    model.set_component("iq")
+    assert [(f.vmin, f.vmax) for f in model.frames] == [(-3, 3), (-3, 3)]
+    model.set_component("phase")
+    assert (model.current.vmin, model.current.vmax) == (-1, 1)
+    assert source.reads == reads
+
+
+def test_complex_projection_changes_do_not_probe_references() -> None:
+    """Reference markers are sampled once for a selected complex buffer."""
+    import dask.array as da
+
+    class Source:
+        shape = (1, 2, 2)
+        ndim = 3
+        dtype = np.dtype("complex64")
+
+        def __init__(self) -> None:
+            self.reads = []
+
+        def __getitem__(self, key: tuple[slice, ...]) -> np.ndarray:
+            self.reads.append(key)
+            return np.full(self.shape, 3 + 4j, dtype=self.dtype)[key]
+
+    source = Source()
+    values = da.from_array(
+        source,
+        chunks=(1, 1, 1),
+        asarray=False,
+        meta=np.empty((0, 0, 0), dtype="complex64"),
+    )
+    ds = TimeSeriesDataset(
+        {"custom": (("dates", "y", "x"), values)},
+        coords={"dates": [1], "y": [1.5, 0.5], "x": [0.5, 1.5]},
+        attrs={"crs": "EPSG:4326", "transform": (1, 0, 0, 0, -1, 2)},
+    )
+    model = FrameModel(
+        ds, variable="custom", ref_points=Points([[0.5, 1.5]], crs="EPSG:4326")
+    )
+    assert model.current.reference_markers is not None
+    reads = list(source.reads)
+    model.set_component("iq")
+    model.set_component("phase")
+    model.set_limits(-1, 1, component="phase")
+    assert source.reads == reads
+
+
+def test_iq_invalid_frames_preserve_shared_scale_and_truthful_roles() -> None:
+    """I/Q uses symmetric limits without claiming phase semantics."""
+    data = np.array([[[1 + 2j, 3 - 4j]], [[np.nan + 1j * np.nan] * 2]])
+    ds = TimeSeriesDataset(
+        {"custom": (("dates", "y", "x"), data, {"units": "volts"})},
+        coords={"dates": [1, 2]},
+    )
+    model = FrameModel(ds, variable="custom", ref_points=None, component="iq")
+    assert all(frame.role is None and frame.units == "volts" for frame in model.frames)
+    locked = (model.current.vmin, model.current.vmax)
+    model.set_observation_index(1)
+    assert [(f.vmin, f.vmax) for f in model.frames] == [locked, locked]
+    model.set_limits(-2, 3, component="real")
+    assert [(f.vmin, f.vmax) for f in model.frames] == [(-3, 3), (-3, 3)]
+    empty = FrameModel(
+        ds.isel(dates=[1]), variable="custom", ref_points=None, component="iq"
+    )
+    assert [(f.vmin, f.vmax) for f in empty.frames] == [(-1, 1), (-1, 1)]
+    empty.set_component("phase")
+    assert str(empty.current.role) == "phase"
+    assert empty.current.units == "rad"
