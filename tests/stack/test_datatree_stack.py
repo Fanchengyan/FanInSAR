@@ -18,10 +18,10 @@ from dask.base import is_dask_collection
 
 from faninsar import Pairs
 from faninsar.core import Look
+from faninsar.interferograms.layers import ProductLayer
 from faninsar.io.storage.ifg_store import write_ifg_artifact
 from faninsar.missions.nisar import NISARStack
 from faninsar.missions.s1 import S1Stack
-from faninsar.interferograms.layers import ProductLayer
 from faninsar.processing.errors import InvalidProcessingStateError
 from faninsar.stack import Stack, StackConfig
 from faninsar.stack.catalog import SceneCatalog
@@ -228,8 +228,10 @@ def test_s1_tree_and_typed_leaves_compute_only_on_request(
                 stack._display_current_products(),
             ):
                 text = repr(stack)
-                assert "Group: /scenes/default" in text
-                assert "Group: /interferograms/default" in text
+                assert "SceneDataset: /scenes" in text
+                assert "Group: /scenes/default" not in text
+                assert "InterferogramDataset: /interferograms" in text
+                assert "Group: /interferograms/default" not in text
                 assert "Group: /timeseries" in text
                 assert PAIR in text
     for display in (repr(stack), stack._repr_html_()):

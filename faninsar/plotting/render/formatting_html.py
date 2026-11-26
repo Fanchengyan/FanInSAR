@@ -924,7 +924,11 @@ def _model_node(
                 continue
             content = (
                 "<div class='xr-header'><div class='xr-group-name'>"
-                + escape(child.path)
+                + escape(
+                    f"{child.type_label}: {child.path}"
+                    if child.type_label
+                    else child.path
+                )
                 + "</div></div><ul class='xr-sections'>"
                 + _model_node(
                     child,

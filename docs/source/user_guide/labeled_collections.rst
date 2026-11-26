@@ -8,6 +8,14 @@ Each named product has its own grid and labeled Dataset. This guide assumes a
 Stack with produced default scenes and interferograms; see :doc:`quick_start`
 for preparation.
 
+The text and notebook HTML display of a Stack follows the same family view.
+When a family contains only its default product, its Dataset is shown directly
+at the family name. When named products are registered, the display shows a
+group with the available default and named leaves. This is a presentation of
+the Stack; the underlying DataTree paths still include the ``default`` child, and
+``stack.scenes.default`` (and the corresponding paths for the other families)
+remains available.
+
 Choose a product and select data
 --------------------------------
 

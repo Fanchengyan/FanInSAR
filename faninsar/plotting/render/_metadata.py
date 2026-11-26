@@ -100,6 +100,7 @@ class DisplayNode:
     indexes: tuple[DisplayIndex, ...]
     attrs: tuple[tuple[str, str], ...]
     children: tuple[DisplayNode, ...]
+    type_label: str | None = None
 
 
 @dataclass(frozen=True)

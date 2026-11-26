@@ -133,6 +133,7 @@ if TYPE_CHECKING:
     from faninsar.io.storage.ifg_store import InterferogramArtifactStore
     from faninsar.io.storage.product import Product
     from faninsar.missions.protocols import BurstSelection, CoregistrationGrid
+    from faninsar.plotting.render._metadata import DisplayModel, DisplaySettings
     from faninsar.processing.geocoding import GeocodeableProduct
     from faninsar.processing.geocoding.geo_resample import GeocodeKind
     from faninsar.processing.geocoding.geocoder import GeocodedRaster
@@ -1220,6 +1221,53 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, ABC):
                 _displaying_stack.value = previous
 
     _faninsar_display_context = _display_current_products
+
+    def _faninsar_display_model(self) -> tuple[DisplayModel, DisplaySettings]:
+        """Project default-only product families as their public dataset views."""
+        model, settings = super()._faninsar_display_model()
+        family_types = {
+            "scenes": "SceneDataset",
+            "interferograms": "InterferogramDataset",
+            "timeseries": "TimeSeriesDataset",
+        }
+        children = []
+        for family in model.node.children:
+            if family.name not in family_types:
+                children.append(family)
+                continue
+            dataset_type = family_types[family.name]
+            if (
+                len(family.children) == 1
+                and family.children[0].name == "default"
+                and not (
+                    family.sizes
+                    or any(not coord.inherited for coord in family.coordinates)
+                    or family.data_vars
+                    or family.attrs
+                )
+            ):
+                children.append(
+                    replace(
+                        family.children[0],
+                        name=family.name,
+                        path=family.path,
+                        type_label=dataset_type,
+                    )
+                )
+            else:
+                children.append(
+                    replace(
+                        family,
+                        type_label="Group",
+                        children=tuple(
+                            replace(child, type_label=dataset_type)
+                            for child in family.children
+                        ),
+                    )
+                )
+        return replace(
+            model, node=replace(model.node, children=tuple(children))
+        ), settings
 
     def __str__(self) -> str:
         """Return the current text representation."""

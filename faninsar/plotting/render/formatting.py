@@ -193,7 +193,7 @@ def _tree_lines(
     last: bool = True,
 ) -> list[str]:
     branch = "" if root else ("└── " if last else "├── ")
-    lines = [f"{prefix}{branch}Group: {node.path}"]
+    lines = [f"{prefix}{branch}{node.type_label or 'Group'}: {node.path}"]
     child_prefix = prefix + ("" if root else ("    " if last else "│   "))
     content_prefix = (
         "│   "
