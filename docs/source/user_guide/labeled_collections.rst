@@ -192,7 +192,16 @@ for export see :doc:`cog_export`.
 Interactive inspection
 ----------------------
 
-Select a leaf, burst and independent look grid before opening a viewer. The
+Select a leaf and independent look grid before opening a viewer. Qualified
+physical bursts are merged lazily for display using the committed layout;
+select a burst first to inspect it individually:
+
+.. code-block:: python
+
+   burst = stack.scenes.default.sel(bursts="IW2-6731877")
+   burst.plot()
+
+Unqualified burst axes retain their individual burst selector. The
 Matplotlib view offers basic navigation and can save its current figure:
 
 .. code-block:: python

@@ -137,14 +137,12 @@ class DatasetPlot:
         self._export_dpi = float(dpi if dpi is not None else self.figure._original_dpi)
         self.image = None
         self.hist_colorbar = None
-        self._overflow = self.ax.text(
+        self._overflow = self.figure.text(
             0.02,
-            0.98,
+            0.01,
             "",
-            transform=self.ax.transAxes,
             fontsize=8,
-            va="top",
-            bbox={"facecolor": "white", "alpha": 0.7, "edgecolor": "none"},
+            va="bottom",
         )
         self._overflow.set_visible(False)
         self._view_geometry = None
@@ -233,6 +231,7 @@ class DatasetPlot:
                 if state["hist_colorbar"] is not None:
                     state["hist_colorbar"].remove()
             for state in self._panel_states:
+                state["_overflow"].remove()
                 state["ax"].remove()
             axes = self.figure.subplots(
                 1, count, sharex=True, sharey=True, squeeze=False
@@ -246,18 +245,12 @@ class DatasetPlot:
                         "ax": ax,
                         "image": None,
                         "hist_colorbar": None,
-                        "_overflow": ax.text(
+                        "_overflow": self.figure.text(
                             0.02,
-                            0.98,
+                            0.01,
                             "",
-                            transform=ax.transAxes,
                             fontsize=8,
-                            va="top",
-                            bbox={
-                                "facecolor": "white",
-                                "alpha": 0.7,
-                                "edgecolor": "none",
-                            },
+                            va="bottom",
                         ),
                         "_markers": [],
                         "_palette_base": None,
@@ -270,6 +263,8 @@ class DatasetPlot:
         for index, state in enumerate(self._panel_states):
             self._load_panel(state)
             self._draw_frame(frames[index] if frames else None)
+            if index:
+                self._overflow.set_visible(False)
             self._panel_states[index] = self._save_panel()
         self._load_panel(self._panel_states[0])
         if limits is not None:
@@ -416,11 +411,8 @@ class DatasetPlot:
         reference_status = getattr(frame, "reference_status", None)
         if reference_status:
             clipped.append(reference_status)
-        if getattr(frame, "clipped_low", False):
-            clipped.append("below minimum")
-        if getattr(frame, "clipped_high", False):
-            clipped.append("above maximum")
         self._overflow.set_text("; ".join(clipped))
+        self._overflow.set_x(self.ax.get_position().x0)
         self._refresh_colorbar_ticks(frame)
         for marker in self._markers:
             marker.remove()
@@ -433,9 +425,8 @@ class DatasetPlot:
                     self._markers.append(
                         self.ax.scatter(x[selected], y[selected], marker="x", c=color)
                     )
-        self.ax.set_title(
-            "\n".join(part for part in (frame.title, self._overflow.get_text()) if part)
-        )
+        self._overflow.set_visible(bool(self._overflow.get_text()))
+        self.ax.set_title(frame.title)
         self.figure.canvas.draw_idle()
         self._refresh_image_widget()
 
@@ -443,6 +434,7 @@ class DatasetPlot:
         """Reapply literal and overflow ticks after mappable callbacks."""
         if self.hist_colorbar is not None:
             if frame.role in {"labels", "mask", "footprint"}:
+                self.hist_colorbar._set_extend("neither")
                 ticks = category_tick_labels(
                     frame.values,
                     frame.valid_mask,
@@ -454,10 +446,20 @@ class DatasetPlot:
 
                 low = getattr(frame, "clipped_low", False)
                 high = getattr(frame, "clipped_high", False)
+                extend = (
+                    "both"
+                    if low and high
+                    else "min"
+                    if low
+                    else "max"
+                    if high
+                    else "neither"
+                )
+                self.hist_colorbar._set_extend(extend)
                 if low or high:
                     labels = [
-                        f"{'▼ ' if low else ''}{frame.vmin:g}",
-                        f"{'▲ ' if high else ''}{frame.vmax:g}",
+                        f"{frame.vmin:g}",
+                        f"{frame.vmax:g}",
                     ]
                     self.hist_colorbar.set_cbar_ticks([frame.vmin, frame.vmax], labels)
                 else:
@@ -695,11 +697,11 @@ class DatasetPlot:
                 ]
             )
         )
-        self._palette_widget = widgets.Combobox(
+        self._palette_widget = widgets.Dropdown(
             options=palette_names,
             value=selected_name,
             description="Colormap",
-            ensure_option=True,
+            layout=widgets.Layout(width="400px"),
         )
         self._reverse_widget = widgets.Checkbox(value=False, description="Reverse")
         self._image_widget = None
@@ -781,7 +783,7 @@ class DatasetPlot:
         )
 
         def palette_changed(_change: Any) -> None:
-            if not self._syncing and ":" in self._palette_widget.value:
+            if not self._syncing and self._palette_widget.value is not None:
                 family, name = self._palette_widget.value.split(":", 1)
                 self.set_palette(
                     family,
@@ -800,9 +802,14 @@ class DatasetPlot:
                 else self._category_widget.value,
                 query=self._search_widget.value,
             )
-            self._palette_widget.options = tuple(
-                f"{p.family}:{p.name}" for p in entries
-            )
+            current = self._palette_widget.value
+            options = tuple(f"{p.family}:{p.name}" for p in entries)
+            self._syncing = True
+            try:
+                self._palette_widget.options = options
+                self._palette_widget.value = current if current in options else None
+            finally:
+                self._syncing = False
 
         for control in (
             self._family_widget,

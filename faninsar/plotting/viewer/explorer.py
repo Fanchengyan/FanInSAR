@@ -345,9 +345,7 @@ class DatasetExplorer:
             family = pn.widgets.Select(name="Collection", options=["All"], value="All")
             category = pn.widgets.Select(name="Category", options=["All"], value="All")
             search = pn.widgets.TextInput(name="Search palettes")
-            colormap = pn.widgets.AutocompleteInput(
-                name="Colormap", options=[], restrict=True
-            )
+            colormap = pn.widgets.Select(name="Colormap", options=[])
             reverse = pn.widgets.Checkbox(name="Reverse")
             view = SimpleNamespace(
                 source=source,
@@ -813,8 +811,8 @@ class DatasetExplorer:
                         ticks=[frame.vmin, frame.vmax]
                     )
                     self.figure.right[0].major_label_overrides = {
-                        frame.vmin: f"{'▼ ' if clipped_low else ''}{frame.vmin:g}",
-                        frame.vmax: f"{'▲ ' if clipped_high else ''}{frame.vmax:g}",
+                        frame.vmin: f"{'≤ ' if clipped_low else ''}{frame.vmin:g}",
+                        frame.vmax: f"{'≥ ' if clipped_high else ''}{frame.vmax:g}",
                     }
                 else:
                     self.figure.right[0].ticker = BasicTicker()

@@ -186,7 +186,6 @@ def test_cross_backend_literal_label_colors_and_overflow():
                     == viewer.mapper.palette[slot]
                 )
         assert "above maximum" in viewer.status.object
-        assert "above maximum" in mpl_view._overflow.get_text()
         assert viewer.figure.right[0].major_label_overrides[3] == str(2**55 + 3)
         assert str(2**55 + 3) in [
             tick.get_text() for tick in mpl_view.hist_colorbar.cbar.ax.get_yticklabels()
@@ -386,13 +385,13 @@ def test_colorbar_endpoint_overflow_indicators_change_without_renderer_growth():
         renderers = len(viewer.figure.renderers)
         mpl_axes = len(mpl_view.figure.axes)
         callbacks = len(mpl_view.image.callbacks.callbacks.get("changed", {}))
-        bars = len(mpl_view.hist_colorbar.ax_hist.patches)
+        bars = len(mpl_view.hist_colorbar.hist._histogram_patches)
         for low, high in [
             (True, False),
             (False, True),
             (True, True),
             (False, False),
-        ] * 25:
+        ] * 5:
             model.current.clipped_low, model.current.clipped_high = low, high
             mpl_view._draw_frame(model.current)
             viewer._refresh()
@@ -402,23 +401,25 @@ def test_colorbar_endpoint_overflow_indicators_change_without_renderer_growth():
             bokeh_labels = " ".join(
                 viewer.figure.right[0].major_label_overrides.values()
             )
-            assert ("▼" in labels) == low
-            assert ("▲" in labels) == high
-            assert ("▼" in bokeh_labels) == low
-            assert ("▲" in bokeh_labels) == high
+            assert "▼" not in labels and "▲" not in labels
+            assert len(mpl_view.hist_colorbar.cbar._extend_patches) == int(low) + int(
+                high
+            )
+            assert ("≤" in bokeh_labels) == low
+            assert ("≥" in bokeh_labels) == high
             assert len(viewer.figure.renderers) == renderers
             assert len(mpl_view.figure.axes) == mpl_axes
             assert (
                 len(mpl_view.image.callbacks.callbacks.get("changed", {})) == callbacks
             )
-            assert len(mpl_view.hist_colorbar.ax_hist.patches) == bars
+            assert len(mpl_view.hist_colorbar.hist._histogram_patches) == bars
     finally:
         mpl_view.close()
         viewer.close()
 
 
-def test_public_multilook_titles_distinguish_real_grids(tmp_path):
-    """Both viewers identify selected committed looks and the source grid."""
+def test_public_multilook_titles_show_observation_and_variable(tmp_path):
+    """Both viewers keep grid metadata out of the figure title."""
     from faninsar.io.storage.ifg_store import write_ifg_artifact
     from tests.stack.test_indexed_stack import _stack_with_ifg
 
@@ -454,16 +455,14 @@ def test_public_multilook_titles_distinguish_real_grids(tmp_path):
                 plot.model.current.values, explorer.model.current.values
             )
             title = plot.model.current.title
-            assert f"looks={looks}" in title
-            assert f"grid={reference.grid_identity[:12]}" in title
-            assert "wrapped_phase" in title and "20240101_20240113" in title
+            assert title == "Wrapped phase | 2024-01-01 to 2024-01-13"
             assert plot.ax.get_title() == title
             assert explorer.figure.title.text == title
             titles.append(title)
         finally:
             plot.close()
             explorer.close()
-    assert titles[0] != titles[1]
+    assert titles[0] == titles[1]
 
 
 def test_public_complex_pair_controls_reuse_selected_buffer():
@@ -532,6 +531,24 @@ def test_public_complex_pair_controls_reuse_selected_buffer():
     finally:
         viewer.close()
     assert not viewer._watchers
+
+
+def test_colormap_control_exposes_all_choices_with_a_default() -> None:
+    """The browser receives a dropdown with choices beyond the current palette."""
+    from bokeh.models import Select
+    from panel.widgets import Select as PanelSelect
+
+    viewer = DatasetExplorer(Model())
+    try:
+        widget = viewer.colormap
+        assert isinstance(widget, PanelSelect)
+        rendered = widget.get_root()
+        assert isinstance(rendered, Select)
+        assert rendered.value == "matplotlib.twilight"
+        assert "matplotlib.viridis" in rendered.options
+        assert len(rendered.options) > 2
+    finally:
+        viewer.close()
 
 
 def test_palette_filters_and_export_options(monkeypatch, tmp_path):

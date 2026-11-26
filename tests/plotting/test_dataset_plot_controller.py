@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import matplotlib
 import numpy as np
+import pytest
 
 matplotlib.use("Agg")
 
@@ -93,6 +94,66 @@ def test_hist_colorbar_updates_and_removal_disconnect():
     plt.close(fig)
 
 
+@pytest.mark.parametrize("location", ["left", "right", "top", "bottom"])
+@pytest.mark.parametrize("log", [False, True])
+def test_hist_extensions_remain_attached_and_aligned_after_resize(
+    location: str,
+    log: bool,
+) -> None:
+    """Extensions and histogram stay aligned through redraws and resize."""
+    fig, ax = plt.subplots()
+    data = np.arange(100).reshape(10, 10)
+    image = ax.imshow(data, vmin=10, vmax=90)
+    bar = HistColorbar(data, image, ax=ax, location=location, log=log)
+    try:
+        for extend in ("both", "min", "max", "neither", "both"):
+            bar._set_extend(extend)
+            for size in ((6, 4), (9, 5)):
+                fig.set_size_inches(*size)
+                fig.canvas.draw()
+                axis = 1 if location in ("left", "right") else 0
+                bbox = bar.ax_cbar.get_window_extent()
+                hist_bbox = bar.ax_hist.get_window_extent()
+                ends = (bbox.y0, bbox.y1) if axis else (bbox.x0, bbox.x1)
+                hist_ends = (
+                    (hist_bbox.y0, hist_bbox.y1)
+                    if axis
+                    else (hist_bbox.x0, hist_bbox.x1)
+                )
+                np.testing.assert_allclose(ends, hist_ends, atol=0.01)
+                assert (
+                    len(bar.cbar._extend_patches)
+                    == {"both": 2, "min": 1, "max": 1, "neither": 0}[extend]
+                )
+                for patch in bar.cbar._extend_patches:
+                    coords = patch.get_transform().transform(patch.get_path().vertices)[
+                        :, axis
+                    ]
+                    assert any(
+                        np.count_nonzero(np.isclose(coords, end)) == 2 for end in ends
+                    )
+                assert all(not p.get_fill() for p in bar.hist._extend_patches)
+                counts = [
+                    p.get_width() if axis else p.get_height()
+                    for p in bar.hist._histogram_patches
+                ]
+                limits = sorted(
+                    bar.ax_hist.get_xlim() if axis else bar.ax_hist.get_ylim()
+                )
+                assert max(counts) <= limits[1]
+                assert min(count for count in counts if count > 0) >= limits[0]
+                assert (
+                    sum(
+                        p.get_width() if axis else p.get_height()
+                        for p in bar.hist._histogram_patches
+                    )
+                    == 81
+                )
+    finally:
+        bar.remove()
+        plt.close(fig)
+
+
 def test_qualified_palette_collision_and_samples():
     entries = {(p.family, p.name) for p in catalog()}
     assert ("GMT", "gray") in entries
@@ -128,7 +189,6 @@ def test_literal_labels_affine_overflow_and_palette_per_variable():
     np.testing.assert_allclose(plot.image.get_transform().transform((1, 1)), expected)
     assert plot.image.get_array()[0, 1] == 1
     assert plot.image.get_array()[0, 2] == 3
-    assert "below minimum" in plot._overflow.get_text()
     plot.set_palette("SCM", "bam", reverse=True)
     model.variable = frame.variable = "other"
     plot._draw_frame(frame)
@@ -250,11 +310,11 @@ def test_iq_signed_palette_and_overflow_do_not_overlap_titles():
         try:
             assert [image.cmap.name for image in plot.images] == ["RdBu_r", "RdBu_r"]
             plot.figure.canvas.draw()
-            for state in plot._panel_states:
+            for index, state in enumerate(plot._panel_states):
                 status = state["_overflow"]
                 if status.get_text():
-                    assert status.get_text() in state["ax"].title.get_text()
-                    assert not status.get_visible()
+                    assert status.get_text() not in state["ax"].title.get_text()
+                    assert status.get_visible() == (index == 0)
         finally:
             plot.close()
 

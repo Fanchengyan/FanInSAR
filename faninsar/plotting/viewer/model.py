@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, replace
 from typing import Any, Literal
 
@@ -14,6 +15,29 @@ from faninsar.processing.errors import InvalidProcessingStateError
 logger = setup_logger(__name__)
 
 Projection = Literal["amplitude", "phase", "real", "imag"]
+
+
+def _title_observation(value: object) -> str:
+    """Format date labels without exposing technical identifiers."""
+    if isinstance(value, np.datetime64):
+        return np.datetime_as_string(value, unit="D")
+    text = str(value)
+    dates = re.findall(r"(?<!\d)(\d{4})-?(\d{2})-?(\d{2})(?!\d)", text)
+    if dates:
+        return " to ".join("-".join(parts) for parts in dates)
+    return text
+
+
+def _title_variable(value: object, *, interferogram: bool = False) -> str:
+    """Make a variable name readable while retaining common acronyms."""
+    name = str(value)
+    if name == "complex" and interferogram:
+        return "Interferogram"
+    acronyms = {"slc": "SLC", "los": "LOS", "ifg": "IFG", "dem": "DEM"}
+    words = [acronyms.get(word.lower(), word) for word in name.split("_")]
+    if words and words[0] not in acronyms.values():
+        words[0] = words[0][:1].upper() + words[0][1:]
+    return " ".join(words)
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,6 +92,20 @@ class FrameModel:
                 raise ValueError(message)
             if len(looks) == 1:
                 dataset = dataset.sel(looks=next(iter(looks)))
+        if "bursts" in dataset.dims:
+            from faninsar.interferograms.readers._indexed import (
+                _has_scientific_capability,
+                _ProductDataset,
+            )
+
+            merge = getattr(type(dataset), "merge_bursts", None)
+            if (
+                isinstance(dataset, _ProductDataset)
+                and callable(merge)
+                and _has_scientific_capability(dataset, "merge_bursts")
+            ):
+                names = tuple(dataset.data_vars)
+                dataset = merge(dataset)[list(names)]
         self.dataset = dataset
         self.full_resolution = bool(full_resolution)
         if component not in (
@@ -1070,41 +1108,22 @@ class FrameModel:
                 y0 + (len(rows) - 0.5) * dy,
                 y0 - dy / 2,
             )
-        title = " ".join(
-            str(x)
-            for x in (self.variable, self.observation, self.burst)
-            if x is not None
+        display_name = self.dataset.attrs.get("_faninsar_display_name", self.variable)
+        title = _title_variable(
+            display_name,
+            interferogram=(
+                "pairs" in self.dataset.dims or "pairs" in self.dataset.coords
+            ),
         )
-        look_coord = self.dataset.coords.get("looks")
-        looks = self.dataset.attrs.get("looks")
-        if look_coord is not None:
-            looks = look_coord.item() if look_coord.ndim == 0 else None
-        if looks is not None:
-            from faninsar.core.sar_tools import Look
-
-            if isinstance(looks, Look):
-                looks = tuple(looks)
-            if (
-                isinstance(looks, (tuple, list))
-                and len(looks) == 2
-                and all(
-                    isinstance(value, (int, np.integer))
-                    and not isinstance(value, (bool, np.bool_))
-                    and value > 0
-                    for value in looks
-                )
-            ):
-                title += f" | looks=({looks[0]}, {looks[1]})"
-        grid_identity = self.dataset.attrs.get("grid_identity")
-        if isinstance(grid_identity, str) and grid_identity:
-            title += f" | grid={grid_identity[:12]}"
-        if self.dataset.attrs.get("reference") is not None:
-            title += " | stored spatial datum"
-        temporal = self.dataset.attrs.get("temporal_reference")
-        if temporal is not None:
-            title += f" | temporal reference {temporal}"
-        if self._reference_status:
-            title += f" | {self._reference_status}"
+        observation = self.observation
+        if observation is None:
+            for axis in ("dates", "pairs"):
+                coord = self.dataset.coords.get(axis)
+                if coord is not None and coord.ndim == 0:
+                    observation = coord.values[()]
+                    break
+        if observation is not None:
+            title = f"{title} | {_title_observation(observation)}"
         raw_values = values
         if is_complex:
             selected = self.component or "amplitude_phase"

@@ -5,6 +5,26 @@ import numpy as np
 from faninsar.timeseries.dataset import TimeSeriesDataset
 
 
+def test_clipped_histogram_counts_remain_visible() -> None:
+    """Clipping both ends leaves in-range histogram bars visible."""
+    values = np.array([[[-1.0, 0.5], [1.0, 3.0]]])
+    ds = TimeSeriesDataset(
+        {"cumulative_phase": (("dates", "y", "x"), values, {"units": "rad"})},
+        coords={"dates": ["2020-01-01"], "y": [0, 1], "x": [0, 1]},
+    )
+    plot = ds.plot(interactive=False)
+    try:
+        plot._apply("set_limits", 0.1, 2.0)
+        plot.figure.canvas.draw()
+        counts = [p.get_width() for p in plot.hist_colorbar.hist._histogram_patches]
+        lower, upper = sorted(plot.hist_colorbar.ax_hist.get_xlim())
+        assert sum(counts) == 2
+        assert lower <= min(count for count in counts if count > 0)
+        assert max(counts) <= upper
+    finally:
+        plot.close()
+
+
 def test_colorbar_overflow_survives_palette_and_draw():
     values = np.array([[[-1.0, 0.5], [1.0, 3.0]]])
     ds = TimeSeriesDataset(
@@ -24,6 +44,9 @@ def test_colorbar_overflow_survives_palette_and_draw():
             plot._apply("set_limits", lower, upper)
             plot.set_palette("matplotlib", "viridis")
             plot.figure.canvas.draw()
+            counts = [p.get_width() for p in plot.hist_colorbar.hist._histogram_patches]
+            limits = sorted(plot.hist_colorbar.ax_hist.get_xlim())
+            assert max(counts) <= limits[1]
             colorbar_artists = len(plot.hist_colorbar.cbar.ax.get_children())
             histogram_artists = len(plot.hist_colorbar.ax_hist.patches)
             for index in range(25):
@@ -32,8 +55,16 @@ def test_colorbar_overflow_survives_palette_and_draw():
                 labels = " ".join(
                     t.get_text() for t in plot.hist_colorbar.cbar.ax.get_yticklabels()
                 )
-                assert ("▼" in labels) == low
-                assert ("▲" in labels) == high
+                assert "▼" not in labels and "▲" not in labels
+                bar = plot.hist_colorbar.cbar
+                assert len(bar._extend_patches) == int(low) + int(high)
+                for patch in bar._extend_patches:
+                    vertices = patch.get_transform().transform(
+                        patch.get_path().vertices
+                    )
+                    bbox = bar.ax.get_window_extent()
+                    endpoint = bbox.y0 if vertices[:, 1].min() < bbox.y0 else bbox.y1
+                    assert np.count_nonzero(np.isclose(vertices[:, 1], endpoint)) == 2
                 assert len(plot.figure.axes) == axes
                 assert (
                     len(plot.image.callbacks.callbacks.get("changed", {})) == callbacks
@@ -83,6 +114,7 @@ def test_complex_pair_views_and_single_axis():
 def test_notebook_controls_are_independent_and_filter_palettes(monkeypatch):
     """Notebook menus operate on the selected component and cached frame."""
     import IPython.display
+    import ipywidgets as widgets
     import xarray as xr
 
     from faninsar.interferograms.readers._indexed import SceneDataset
@@ -95,14 +127,41 @@ def test_notebook_controls_are_independent_and_filter_palettes(monkeypatch):
     )
     plot = ds.plot(interactive=True)
     try:
+        assert isinstance(plot._palette_widget, widgets.Dropdown)
+        assert len(plot._palette_widget.options) > 100
+        original = plot.images[0].get_cmap().name
+        plot._search_widget.value = "viridis"
+        assert plot.images[0].get_cmap().name == original
+        assert all("viridis" in value.lower() for value in plot._palette_widget.options)
+        plot._search_widget.value = "no_such_palette_xyz"
+        assert not plot._palette_widget.options
+        assert plot._palette_widget.value is None
+        plot._search_widget.value = ""
+        assert len(plot._palette_widget.options) > 100
         plot._panel_widget.value = "phase"
         plot._family_widget.value = "matplotlib"
         plot._search_widget.value = "viridis"
         assert "matplotlib:viridis" in plot._palette_widget.options
+        primary_colors = plot.images[0].to_rgba(plot.images[0].get_array()).copy()
+        phase_colors = plot.images[1].to_rgba(plot.images[1].get_array()).copy()
         plot._palette_widget.value = "matplotlib:viridis"
+        assert not np.array_equal(
+            plot.images[1].to_rgba(plot.images[1].get_array()), phase_colors
+        )
+        np.testing.assert_array_equal(
+            plot.images[0].to_rgba(plot.images[0].get_array()), primary_colors
+        )
+        phase_colors = plot.images[1].to_rgba(plot.images[1].get_array()).copy()
         plot._reverse_widget.value = True
+        assert not np.array_equal(
+            plot.images[1].to_rgba(plot.images[1].get_array()), phase_colors
+        )
         assert plot.images[1].get_cmap().name == "viridis_r"
         assert plot.images[0].get_cmap().name != "viridis_r"
+        plot._panel_widget.value = "amplitude"
+        assert not plot._reverse_widget.value
+        plot._panel_widget.value = "phase"
+        assert plot._reverse_widget.value
         plot._component_widget.value = "iq"
         assert len(plot.images) == 2
         assert plot.images[0].get_clim() == plot.images[1].get_clim()

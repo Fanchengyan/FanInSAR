@@ -151,6 +151,11 @@ class _Histogram(Colorbar):
             patch.set_fill(False)
             patch.set_edgecolor("none")
 
+    def _do_extends(self, ax: Axes | None = None) -> None:
+        """Keep histogram extensions invisible when Matplotlib redraws them."""
+        super()._do_extends(ax)
+        self.hide_triangles()
+
     def _add_solids(self) -> None:
         """Override to draw histogram instead of colorbar gradient.
 
@@ -239,19 +244,26 @@ class _Histogram(Colorbar):
         spine.set_visible(True)
         plt.setp(spine, **self._divider_style)
 
-        # Apply min_count and axis inversion
+        # Recompute limits after replacing the bars; prior limits can be inverted.
+        self.ax.relim()
         if self._hist_orientation == "horizontal":
             self.ax.autoscale(enable=True, axis="x")
-            lim = self._min_count, self.ax.get_xlim()[1]
+            upper = max(self.ax.get_xlim())
+            lim = (
+                (upper, self._min_count)
+                if self._location == "right"
+                else (self._min_count, upper)
+            )
             self.ax.set_xlim(lim)
-            if self._location == "right":
-                self.ax.invert_xaxis()
         else:
             self.ax.autoscale(enable=True, axis="y")
-            lim = self._min_count, self.ax.get_ylim()[1]
+            upper = max(self.ax.get_ylim())
+            lim = (
+                (upper, self._min_count)
+                if self._location == "top"
+                else (self._min_count, upper)
+            )
             self.ax.set_ylim(lim)
-            if self._location == "top":
-                self.ax.invert_yaxis()
 
 
 class HistColorbar:
@@ -749,6 +761,22 @@ class HistColorbar:
             self._extend_cid2 = self.ax_cbar.callbacks.connect(
                 "ylim_changed", self._show_cbar_outline
             )
+
+    def _set_extend(self, extend: Literal["neither", "both", "min", "max"]) -> None:
+        """Update both aligned colorbars when the displayed range is clipped."""
+        if self.extend == extend:
+            return
+        self.extend = extend
+        inside = {
+            "neither": slice(0, None),
+            "both": slice(1, -1),
+            "min": slice(1, None),
+            "max": slice(0, -1),
+        }[extend]
+        for bar in (self.cbar, self.hist):
+            bar.extend = extend
+            bar._inside = inside
+            bar._draw_all()
 
     def _draw_histogram(self) -> None:
         """Draw the histogram using _Histogram class."""

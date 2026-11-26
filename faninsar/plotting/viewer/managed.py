@@ -169,6 +169,20 @@ def _check_visualizable(array: xr.DataArray) -> None:
         raise ValueError(message)
 
 
+def _viewer_array_dataset(array: xr.DataArray) -> xr.Dataset:
+    """Merge qualified current burst samples before adapting to the viewer."""
+    from faninsar.interferograms.readers._indexed import _has_scientific_capability
+
+    merge = getattr(type(array), "merge_bursts", None)
+    if (
+        "bursts" in array.dims
+        and callable(merge)
+        and _has_scientific_capability(array, "merge_bursts")
+    ):
+        array = merge(array)
+    return array_as_dataset(array)
+
+
 class ArrayPlotAccessor:
     """Dispatch a managed array to the FanInSAR viewer."""
 
@@ -181,7 +195,7 @@ class ArrayPlotAccessor:
         from faninsar.plotting.viewer.matplotlib import plot_dataset
 
         _check_visualizable(self.array)
-        return plot_dataset(array_as_dataset(self.array), **kwargs)
+        return plot_dataset(_viewer_array_dataset(self.array), **kwargs)
 
     def __getattr__(self, name: str) -> Any:
         """Explain how to access native plotting methods."""
@@ -205,7 +219,7 @@ class ArrayViewerMixin:
         from faninsar.plotting.viewer.explorer import explore_dataset
 
         _check_visualizable(self)
-        return explore_dataset(array_as_dataset(self), **kwargs)
+        return explore_dataset(_viewer_array_dataset(self), **kwargs)
 
     def to_dataset(
         self, dim: Any = None, *, name: Any = None, promote_attrs: bool = False
