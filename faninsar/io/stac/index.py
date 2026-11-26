@@ -17,7 +17,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NoReturn
 
-from faninsar.io.stac.normalize import normalize_product
+from faninsar.io.stac.normalize import _index_footprint_cache, normalize_product
 from faninsar.io.stac.record import StacNormalizationError
 from faninsar.io.storage.product import ITEM_NAME, Product, is_write_id
 
@@ -272,26 +272,29 @@ def build_index(
     }
 
     records: list[StacRecord] = []
-    for candidate in stale:
-        try:
-            record = normalize_product(
-                candidate.product,
-                work_dir=root,
-                products_by_write_id=inheritance_products,
-            )
-        except StacNormalizationError as error:
-            reason = (
-                error.reason if error.reason in _EXCLUSION_REASONS else "invalid-item"
-            )
-            exclusions.append(
-                IndexExclusion(
-                    source_relative_path=candidate.source_relative_path,
-                    reason=reason,
-                    detail=error.detail,
+    with _index_footprint_cache():
+        for candidate in stale:
+            try:
+                record = normalize_product(
+                    candidate.product,
+                    work_dir=root,
+                    products_by_write_id=inheritance_products,
                 )
-            )
-        else:
-            records.append(record)
+            except StacNormalizationError as error:
+                reason = (
+                    error.reason
+                    if error.reason in _EXCLUSION_REASONS
+                    else "invalid-item"
+                )
+                exclusions.append(
+                    IndexExclusion(
+                        source_relative_path=candidate.source_relative_path,
+                        reason=reason,
+                        detail=error.detail,
+                    )
+                )
+            else:
+                records.append(record)
 
     records.sort(key=lambda record: record.public_id)
     collections = _build_collections(records)

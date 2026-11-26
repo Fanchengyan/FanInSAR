@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
@@ -54,3 +55,65 @@ def family_title(view: View, family: str) -> str:
     if view == "neutral":
         return family
     return f"{family} ({VIEW_SUFFIXES[view]})"
+
+
+def family_collection(index: Any, view: str, family: str) -> Any | None:
+    """Return the real geographic Collection for a browse family, if any."""
+    if view != "geo":
+        return None
+    collection = next((c for c in index.collections if c.family == family), None)
+    if collection is None:
+        return None
+    covered = set(collection.item_ids)
+    if any(
+        record.family == family
+        and coordinate_view(record) == "geo"
+        and record.public_id not in covered
+        for record in index.records
+    ):
+        return None
+    return collection
+
+
+def item_title(record: Any) -> str:
+    """Return an observation label when authoritative IFG metadata permits."""
+    properties = record.item.get("properties", {})
+    if record.kind == "ifg" or (
+        record.kind == "geocoded" and record.family == "interferograms"
+    ):
+        pair = properties.get("faninsar:pair")
+        if isinstance(pair, (list, tuple)) and len(pair) == 2:
+            try:
+                days = [date.fromisoformat(value).isoformat() for value in pair]
+            except (TypeError, ValueError):
+                pass
+            else:
+                if record.kind == "ifg":
+                    label = "IFG"
+                else:
+                    name = properties.get("faninsar:name")
+                    label = (
+                        f"Geocoded {name}"
+                        if isinstance(name, str) and name
+                        else "Geocoded product"
+                    )
+                parts = [f"{label} {days[0]} → {days[1]}"]
+                rg = properties.get("faninsar:range_looks")
+                az = properties.get("faninsar:azimuth_looks")
+                if all(
+                    isinstance(value, int) and not isinstance(value, bool) and value > 0
+                    for value in (rg, az)
+                ):
+                    parts.append(f"looks {rg}x{az} (range x azimuth)")
+                burst = properties.get("faninsar:burst_id")
+                if isinstance(burst, str) and burst:
+                    parts.append(f"burst {burst}")
+                return " · ".join(parts)
+        path = record.source_relative_path
+        if path.startswith("ifg/ifg_"):
+            return "ifg/" + path.removeprefix("ifg/ifg_")
+        return path
+    title = properties.get("title")
+    if isinstance(title, str) and title:
+        return title
+    return record.source_relative_path

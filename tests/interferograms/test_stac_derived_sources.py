@@ -23,6 +23,26 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
+def test_raster_dem_does_not_resolve_unqualified_geographic_grid() -> None:
+    """A raster DEM cannot qualify, so grid resolution is unnecessary."""
+    from types import SimpleNamespace
+
+    from faninsar.interferograms.readers._stac_derived_geometry import (
+        context_for_reference,
+    )
+    from faninsar.processing.geometry import RasterDEM
+    from faninsar.processing.geometry.grids import GridSpec
+
+    grid = GridSpec("EPSG:4326", (1, 0, 0, 0, -1, 1), shape=(1, 1))
+
+    def unexpected_grid() -> None:
+        raise AssertionError("grid must not be resolved")
+
+    dem = RasterDEM(np.zeros((1, 1)), grid, vertical_datum="ellipsoidal")
+    stack = SimpleNamespace(dem=dem, resolve_grid=unexpected_grid)
+    assert context_for_reference(stack, None, (), lambda _record: "") is None
+
+
 class _CountingStore(LocalStore):
     """Count actual Zarr payload chunk requests for one asset."""
 

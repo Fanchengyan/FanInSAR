@@ -12,7 +12,10 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, date, datetime, time
+from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
@@ -26,6 +29,8 @@ from faninsar.io.stac.record import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from faninsar.io.storage.product import Product
 
 __all__ = [
@@ -51,6 +56,21 @@ _RADAR = "radar"
 _PAIR_ROLES = ("primary", "secondary")
 _ZARR_MEDIA_TYPE = "application/vnd+zarr"
 _ZARR_METADATA_NAMES = ("zarr.json", ".zgroup", ".zarray")
+
+# The cache is confined to one index build and one context. Standalone
+# normalization remains uncached, and a refresh sees the current PROJ setup.
+_FOOTPRINT_CACHE: ContextVar[Any] = ContextVar("stac_footprint_cache", default=None)
+
+
+@contextmanager
+def _index_footprint_cache() -> Iterator[None]:
+    """Reuse a bounded number of immutable footprints during one index build."""
+    token = _FOOTPRINT_CACHE.set(lru_cache(maxsize=256)(_grid_footprint))
+    try:
+        yield
+    finally:
+        _FOOTPRINT_CACHE.reset(token)
+
 
 _INVALID: NormalizationReason = "invalid-item"
 _UNSUPPORTED: NormalizationReason = "unsupported-kind"
@@ -874,10 +894,27 @@ def _geometry_from_grid(
     properties: dict[str, Any], grid: tuple[str, Any, tuple[int, int]]
 ) -> tuple[dict[str, Any], tuple[float, float, float, float]]:
     """Map the four pixel corners to a closed WGS84 ring and numeric bbox."""
+    crs, affine, (height, width) = grid
+    transform = (affine.a, affine.b, affine.c, affine.d, affine.e, affine.f)
+    calculate = _FOOTPRINT_CACHE.get() or _grid_footprint
+    code, ring, bbox = calculate(crs, transform, (height, width))
+    properties["proj:code"] = code
+    properties["proj:shape"] = [height, width]
+    properties["proj:transform"] = [*transform, 0.0, 0.0, 1.0]
+    return {"type": "Polygon", "coordinates": [[list(point) for point in ring]]}, bbox
+
+
+def _grid_footprint(
+    crs: str,
+    transform: tuple[float, float, float, float, float, float],
+    shape: tuple[int, int],
+) -> tuple[str, tuple[tuple[float, float], ...], tuple[float, float, float, float]]:
+    """Calculate one immutable footprint, validating CRS and polygon."""
     from pyproj import CRS, Transformer
     from shapely.geometry import Polygon
 
-    crs, affine, (height, width) = grid
+    height, width = shape
+    a, b, c, d, e, f = transform
     try:
         source_crs = CRS.from_user_input(crs)
         transformer = Transformer.from_crs(source_crs, "EPSG:4326", always_xy=True)
@@ -886,8 +923,8 @@ def _geometry_from_grid(
         raise StacNormalizationError(_INVALID, message) from error
     ring: list[list[float]] = []
     for column, row in ((0, 0), (width, 0), (width, height), (0, height)):
-        x = affine.a * column + affine.b * row + affine.c
-        y = affine.d * column + affine.e * row + affine.f
+        x = a * column + b * row + c
+        y = d * column + e * row + f
         try:
             longitude, latitude = transformer.transform(x, y)
         except Exception as error:
@@ -910,20 +947,7 @@ def _geometry_from_grid(
         max(longitudes),
         max(latitudes),
     )
-    properties["proj:code"] = source_crs.to_string()
-    properties["proj:shape"] = [height, width]
-    properties["proj:transform"] = [
-        affine.a,
-        affine.b,
-        affine.c,
-        affine.d,
-        affine.e,
-        affine.f,
-        0.0,
-        0.0,
-        1.0,
-    ]
-    return {"type": "Polygon", "coordinates": [ring]}, bbox
+    return source_crs.to_string(), tuple(tuple(point) for point in ring), bbox
 
 
 def _drop_projection(properties: dict[str, Any]) -> None:

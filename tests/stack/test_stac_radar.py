@@ -1121,6 +1121,39 @@ def test_radar_cache_evicts_handles_and_bounds_chunk_bytes() -> None:
     assert opened[-1].closed is True
 
 
+def test_ifg_display_title_preserves_public_identity(tmp_path: Path) -> None:
+    """A repeated kind in the stable ID is absent from the product title."""
+    reference, secondary, ifg = _workspace(tmp_path)
+    _publish_ifg(
+        tmp_path, "looked", primary=reference, secondary=secondary, looks=(1, 5)
+    )
+    destination = tmp_path / "ifg" / "ifg_20240101_20240102"
+    destination.parent.mkdir()
+    ifg.path.rename(destination)
+    with _running_service(tmp_path) as service:
+        items = [
+            item
+            for item in _features(service.base_url)
+            if "coherence" in item["assets"]
+        ]
+        assert len(items) == 2
+        titles = {item["properties"]["title"] for item in items}
+        assert titles == {
+            "IFG 2024-01-01 → 2024-01-02 · looks 1x1 (range x azimuth)",
+            "IFG 2024-01-01 → 2024-01-02 · looks 5x1 (range x azimuth)",
+        }
+        assert any(
+            item["id"].startswith("ifg-ifg-ifg-20240101-20240102-") for item in items
+        )
+        for view in ("radar", "lazy"):
+            catalog = _json(
+                service.base_url, f"/browse/{view}/families/interferograms.json"
+            )
+            assert {
+                link["title"] for link in catalog["links"] if link["rel"] == "item"
+            } == titles
+
+
 def test_coordinate_browse_views_keep_canonical_item_identity(tmp_path: Path) -> None:
     """Radar and lazy browse links select distinct assets for one Item."""
     _workspace(tmp_path)
@@ -1193,11 +1226,43 @@ def test_coordinate_browse_views_keep_canonical_item_identity(tmp_path: Path) ->
             assert window.shape == (3, 3)
 
 
+@pytest.mark.parametrize("radar_present", [False, True])
+def test_collection_parent_does_not_classify_previews(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, radar_present: bool
+) -> None:
+    """Collection parents depend on persisted coordinate views, not previews."""
+    from tests.stack.test_stac_georef import _publish_geo_zarr
+
+    if radar_present:
+        _workspace(tmp_path)
+    _publish_geo_zarr(tmp_path, name="geo", values=np.ones((4, 4), dtype=np.float32))
+    with _running_service(tmp_path) as service:
+
+        def unexpected_preview(*_args: Any) -> bool:
+            raise AssertionError("collection parents must not inspect previews")
+
+        monkeypatch.setattr(stac_service, "_has_lazy_preview", unexpected_preview)
+        response = _json(service.base_url, "/collections")
+        parent = next(
+            link["href"]
+            for link in response["collections"][0]["links"]
+            if link["rel"] == "parent"
+        )
+        assert parent == service.base_url + (
+            "/browse/geo/catalog.json" if radar_present else "/"
+        )
+
+
 def test_mixed_coordinate_browse_preserves_collection_and_schema(
     tmp_path: Path,
 ) -> None:
     """Mixed live views retain real geographic Collections and stable search."""
-    from tests.io.stac.test_schema import _validate, _CATALOG_SCHEMA, _ITEM_SCHEMA
+    from tests.io.stac.test_schema import (
+        _CATALOG_SCHEMA,
+        _COLLECTION_SCHEMA,
+        _ITEM_SCHEMA,
+        _validate,
+    )
     from tests.stack.test_stac_georef import _publish_geo_zarr
 
     _workspace(tmp_path)
@@ -1222,7 +1287,16 @@ def test_mixed_coordinate_browse_preserves_collection_and_schema(
                 catalog = _json(
                     service.base_url, urllib.parse.urlsplit(family["href"]).path
                 )
-                _validate(_CATALOG_SCHEMA, catalog)
+                if title == "Geocoded (on disk)":
+                    assert catalog["type"] == "Collection"
+                    assert catalog["id"].endswith("-geographic")
+                    assert catalog["title"] == family["title"]
+                _validate(
+                    _COLLECTION_SCHEMA
+                    if catalog["type"] == "Collection"
+                    else _CATALOG_SCHEMA,
+                    catalog,
+                )
                 item_links = [
                     link for link in catalog["links"] if link["rel"] == "item"
                 ]
@@ -1231,6 +1305,7 @@ def test_mixed_coordinate_browse_preserves_collection_and_schema(
                     item = _json(
                         service.base_url, urllib.parse.urlsplit(link["href"]).path
                     )
+                    assert link["title"] == item["properties"]["title"]
                     _validate(_ITEM_SCHEMA, item)
                     assert (
                         next(
@@ -1752,6 +1827,65 @@ def test_derived_chunk_mutation_is_rejected_until_refresh(tmp_path: Path) -> Non
         support = zarr.open_array(ifg.path / "valid_mask.zarr", mode="r+")
         support[0, 0] = False
         assert _request(service.base_url, f"{updated}validity/c/0/0")[0] in {404, 503}
+
+
+def test_missing_support_skips_inventory_until_refresh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Unpaired sources stay readable and cannot exhaust derived inventory."""
+    _, _, ifg = _workspace(tmp_path, geometry=False)
+    original = stac_service._snapshot_derived_asset
+    scanned: list[tuple[str, str]] = []
+
+    def capture(work_dir: Path, record: Any, key: str, **kwargs: Any) -> Any:
+        scanned.append((record.write_id, key))
+        return original(work_dir, record, key, **kwargs)
+
+    monkeypatch.setattr(stac_service, "_snapshot_derived_asset", capture)
+    with _running_service(tmp_path) as service:
+        assert not scanned
+        item, _ = _item_for_asset(service.base_url, "complex")
+        native = urllib.parse.urlsplit(item["assets"]["complex"]["href"]).path
+        assert _request(service.base_url, native + "c/0/0")[0] == 200
+        assert not scanned
+        _add_assets(ifg, {"valid_mask": np.ones((SIZE, SIZE), dtype=bool)})
+        service.refresh()
+        assert {(ifg.write_id, "complex"), (ifg.write_id, "valid_mask")} <= set(scanned)
+        item, _ = _item_for_asset(service.base_url, "complex")
+        assert any(
+            asset.get("faninsar:dataset_variable") == "complex_iq"
+            for asset in item["assets"].values()
+        )
+
+
+@pytest.mark.parametrize("geometry", [False, True])
+def test_root_browse_avoids_unneeded_derived_inventory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, geometry: bool
+) -> None:
+    """Root browse skips scans for absent or already-qualified legacy previews."""
+    _, _, ifg = _workspace(tmp_path, geometry=geometry)
+    _add_assets(ifg, {"valid_mask": np.ones((SIZE, SIZE), dtype=bool)})
+    original = stac_service._snapshot_derived_asset
+    scanned: list[str] = []
+
+    def capture(work_dir: Path, record: Any, key: str, **kwargs: Any) -> Any:
+        scanned.append(key)
+        return original(work_dir, record, key, **kwargs)
+
+    monkeypatch.setattr(stac_service, "_snapshot_derived_asset", capture)
+    with _running_service(tmp_path) as service:
+        assert scanned
+        scanned.clear()
+        root = _json(service.base_url, "/catalog.json")
+        titles = [link.get("title") for link in root["links"]]
+        assert ("Lazy Geocode" in titles) is geometry
+        assert not scanned
+        item, _ = _item_for_asset(service.base_url, "complex")
+        assert {"complex", "valid_mask"} <= set(scanned)
+        assert any(
+            asset.get("faninsar:dataset_variable") == "complex_iq"
+            for asset in item["assets"].values()
+        )
 
 
 @pytest.mark.parametrize("changed", ["source", "support", "sparse"])

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+from pathlib import Path
+
 import numpy as np
 import pytest
 import zarr
@@ -131,3 +134,167 @@ def test_snapshot_rejects_added_sparse_chunk_and_in_place_change(tmp_path):
         service._read_derived_source_key(
             tmp_path, record, "slc", "zarr.json", receipt, snapshot
         )
+
+
+def test_snapshot_walk_pins_each_directory_once_and_rejects_symlinks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nested inventories reuse pinned parents and reject unsafe entries."""
+    import json
+    from types import SimpleNamespace
+
+    from faninsar.stack import _stac_service as service
+
+    product = tmp_path / "product"
+    leaf = product / "array" / "c" / "0" / "1"
+    leaf.mkdir(parents=True)
+    (leaf / "0").write_bytes(b"chunk")
+    item = {"properties": {"faninsar:write_id": "one"}, "assets": {}}
+    receipt = product / "item.json"
+    receipt.write_text(json.dumps(item))
+    record = SimpleNamespace(
+        source_item_path=receipt,
+        asset_paths={"slc": "array"},
+        write_id="one",
+        item=item,
+    )
+    original = service._open_at
+    opened = []
+
+    def counting_open(
+        parent_fd: int, name: str, *, directory: bool | None
+    ) -> tuple[int, os.stat_result]:
+        if directory is True:
+            opened.append(name)
+        return original(parent_fd, name, directory=directory)
+
+    monkeypatch.setattr(service, "_open_at", counting_open)
+    snapshot = service._snapshot_derived_asset(tmp_path, record, "slc")
+    assert "c/0/1/0" in snapshot.keys
+    assert opened.count("c") == 1
+    assert opened.count("1") == 1
+    (leaf / "unsafe").symlink_to(receipt)
+    with pytest.raises(service._UnsafeAssetPathError):
+        service._snapshot_derived_asset(tmp_path, record, "slc")
+
+
+def test_capture_rejects_receipt_change_during_metadata_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A changed receipt invalidates every captured asset for that product."""
+    import json
+
+    from faninsar.io.stac.index import build_index
+    from faninsar.stack import _stac_service as service
+    from tests.stack.test_stac_radar import SIZE, _add_assets, _workspace
+
+    _, _, ifg = _workspace(tmp_path)
+    _add_assets(ifg, {"valid_mask": np.ones((SIZE, SIZE), dtype=bool)})
+    index = build_index(tmp_path)
+    target = next(record for record in index.records if record.write_id == ifg.write_id)
+    original = service._read_capture_metadata
+    mutated = False
+
+    def alter_receipt(work_dir, product_fd, record, asset_key, snapshot):
+        nonlocal mutated
+        result = original(work_dir, product_fd, record, asset_key, snapshot)
+        if record.write_id == ifg.write_id and not mutated:
+            item_path = ifg.path / "item.json"
+            receipt = json.loads(item_path.read_text())
+            receipt["properties"]["faninsar:test_change"] = True
+            item_path.write_text(json.dumps(receipt))
+            mutated = True
+        return result
+
+    monkeypatch.setattr(service, "_read_capture_metadata", alter_receipt)
+    state = service._IndexState(index, tmp_path)
+    _, assets, errors = state.derived(index, target.public_id)
+    assert mutated
+    assert assets == {}
+    assert {entry["source_asset"] for entry in errors} == {"complex", "valid_mask"}
+
+
+@pytest.mark.parametrize("replacement", ["rewrite", "symlink"])
+def test_capture_rejects_metadata_replaced_after_inventory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replacement: str
+) -> None:
+    """A pinned Zarr metadata identity cannot be substituted during capture."""
+    from faninsar.io.stac.index import build_index
+    from faninsar.stack import _stac_service as service
+    from tests.stack.test_stac_radar import SIZE, _add_assets, _workspace
+
+    _, _, ifg = _workspace(tmp_path)
+    _add_assets(ifg, {"valid_mask": np.ones((SIZE, SIZE), dtype=bool)})
+    index = build_index(tmp_path)
+    target = next(record for record in index.records if record.write_id == ifg.write_id)
+    original = service._read_capture_metadata
+    mutated = False
+
+    def replace_metadata(work_dir, product_fd, record, asset_key, snapshot):
+        nonlocal mutated
+        if record.write_id == ifg.write_id and asset_key == "complex" and not mutated:
+            path = ifg.path / "complex.zarr" / "zarr.json"
+            if replacement == "symlink":
+                path.unlink()
+                path.symlink_to(ifg.path / "item.json")
+            else:
+                path.write_text("{}")
+            mutated = True
+        return original(work_dir, product_fd, record, asset_key, snapshot)
+
+    monkeypatch.setattr(service, "_read_capture_metadata", replace_metadata)
+    state = service._IndexState(index, tmp_path)
+    _, assets, errors = state.derived(index, target.public_id)
+    assert mutated
+    assert "complex" not in assets
+    assert any(entry["source_asset"] == "complex" for entry in errors)
+
+
+def test_capture_skips_receipts_when_inventory_is_exhausted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An exhausted generation reports limits without opening product receipts."""
+    from faninsar.io.stac.index import build_index
+    from faninsar.stack import _stac_service as service
+    from tests.stack.test_stac_radar import SIZE, _add_assets, _workspace
+
+    _, _, ifg = _workspace(tmp_path)
+    _add_assets(ifg, {"valid_mask": np.ones((SIZE, SIZE), dtype=bool)})
+    index = build_index(tmp_path)
+    target = next(record for record in index.records if record.write_id == ifg.write_id)
+    monkeypatch.setattr(service, "_MAX_DERIVED_KEYS", 0)
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("receipt should not be read")
+
+    monkeypatch.setattr(service, "_derived_receipt_fingerprint", unexpected)
+    state = service._IndexState(index, tmp_path)
+    _, assets, errors = state.derived(index, target.public_id)
+    assert assets == {}
+    assert {entry["source_asset"] for entry in errors} == {"complex", "valid_mask"}
+    assert {entry["reason"] for entry in errors} == {"zarr-inventory-limit"}
+
+
+def test_capture_closes_product_descriptor_on_unexpected_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Unexpected failures do not leak a pinned product descriptor."""
+    from faninsar.io.stac.index import build_index
+    from faninsar.stack import _stac_service as service
+    from tests.stack.test_stac_radar import SIZE, _add_assets, _workspace
+
+    _, _, ifg = _workspace(tmp_path)
+    _add_assets(ifg, {"valid_mask": np.ones((SIZE, SIZE), dtype=bool)})
+    index = build_index(tmp_path)
+    descriptors = []
+
+    def unexpected(work_dir, product_fd, record, asset_key, snapshot):
+        descriptors.append(product_fd)
+        raise RuntimeError("unexpected")
+
+    monkeypatch.setattr(service, "_read_capture_metadata", unexpected)
+    with pytest.raises(RuntimeError, match="unexpected"):
+        service._IndexState(index, tmp_path)
+    assert len(descriptors) == 1
+    with pytest.raises(OSError):
+        os.fstat(descriptors[0])

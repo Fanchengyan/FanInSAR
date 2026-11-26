@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from faninsar.io.stac import browse
 import faninsar.io.stac.catalog as catalog_module
 import faninsar.io.stac.index as index_module
 from faninsar.io.stac.catalog import write_portable_catalog
@@ -335,6 +336,46 @@ def test_build_index_does_not_descend_registered_asset_directories(
     index = build_index(work_dir)
     assert {record.write_id for record in index.records} == {parent_id, unwrap_id}
     assert index.exclusions == ()
+
+
+def test_index_reuses_only_identical_geographic_footprints(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A bounded per-build cache keeps records independent and resets on refresh."""
+    import faninsar.io.stac.normalize as normalize
+
+    original = normalize._grid_footprint
+    calls = []
+
+    def footprint(*args):
+        calls.append(args)
+        return original(*args)
+
+    monkeypatch.setattr(normalize, "_grid_footprint", footprint)
+    products = []
+    for number, origin in enumerate((0, 0, 2)):
+        item = _product_item("scene", new_write_id())
+        item["properties"].update(
+            {
+                "faninsar:domain": "geo",
+                "faninsar:grid": {
+                    "crs": "EPSG:4326",
+                    "transform": [1, 0, origin, 0, -1, 2],
+                    "shape": [2, 2],
+                },
+            }
+        )
+        path = tmp_path / str(number)
+        _write_item(path, item)
+        products.append(Product(path=path, item=item))
+    index = build_index(tmp_path, products=products)
+    assert len(index.records) == 3
+    assert len(calls) == 2
+    records = sorted(index.records, key=lambda record: record.source_relative_path)
+    assert records[0].item["geometry"] is not records[1].item["geometry"]
+    assert records[0].bbox != records[2].bbox
+    build_index(tmp_path, products=products)
+    assert len(calls) == 4
 
 
 def test_duplicate_unsafe_outside_and_symlink_exclusions(tmp_path: Path) -> None:
@@ -1021,6 +1062,28 @@ def test_malformed_and_oversized_items_are_excluded(tmp_path: Path) -> None:
     ]
 
 
+def test_ifg_title_uses_burst_and_falls_back_to_source_path(tmp_path: Path) -> None:
+    """Only authoritative pair, look, and burst values form an IFG label."""
+    record = _record(tmp_path, "ifg", family="interferograms", kind="ifg")
+    item = record.as_item()
+    item["properties"].update(
+        {
+            "faninsar:pair": ["20240101", "20240102"],
+            "faninsar:range_looks": 5,
+            "faninsar:azimuth_looks": 1,
+            "faninsar:burst_id": "T123_000001_IW2",
+        }
+    )
+    record = replace(record, item=item, source_relative_path="ifg/ifg_pair")
+    assert browse.item_title(record) == (
+        "IFG 2024-01-01 → 2024-01-02 · looks 5x1 (range x azimuth)"
+        " · burst T123_000001_IW2"
+    )
+    item["properties"]["faninsar:pair"] = ["PRIMARY", "SECONDARY"]
+    record = replace(record, item=item)
+    assert browse.item_title(record) == "ifg/pair"
+
+
 def test_portable_coordinate_catalog_browses_mixed_records(tmp_path: Path) -> None:
     """Offline mixed views keep geographic and radar products distinct."""
     work_dir = tmp_path / "stack"
@@ -1049,3 +1112,12 @@ def test_portable_coordinate_catalog_browses_mixed_records(tmp_path: Path) -> No
         assert family_doc["title"].endswith(
             "(geo)" if title.startswith("Geocoded") else "(radar)"
         )
+        if title.startswith("Geocoded"):
+            assert family_doc["type"] == "Collection"
+            assert family_doc["id"] == "scenes-geographic"
+            item_link = next(
+                link for link in family_doc["links"] if link["rel"] == "item"
+            )
+            item = json.loads((family_path.parent / item_link["href"]).read_text())
+            assert item_link["title"] == item["properties"]["title"]
+            assert item["id"] == geo.item["id"]

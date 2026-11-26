@@ -322,6 +322,9 @@ def test_geocoded_inherits_source_family_time_and_pair_not_reference(
     assert item["properties"]["start_datetime"] == ("2020-01-01T00:00:00.000000Z")
     assert item["properties"]["end_datetime"] == ("2020-01-03T23:59:59.999999Z")
     assert item["properties"]["faninsar:pair"] == ["20200101", "20200103"]
+    from faninsar.io.stac.browse import item_title
+
+    assert item_title(record) == "Geocoded coherence 2020-01-01 → 2020-01-03"
     assert item["properties"]["faninsar:inputs"] == {
         "source": source.write_id,
         "reference": reference.write_id,

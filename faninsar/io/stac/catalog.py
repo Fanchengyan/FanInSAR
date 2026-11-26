@@ -201,6 +201,12 @@ def _write_views(index: StacIndex, root: Path, staging: Path) -> dict[str, Any]:
             return root / "stac" / "catalogs" / f"{family}.json"
         return root / "stac" / "browse" / view / "families" / f"{family}.json"
 
+    def family_target(view: str, family: str) -> Path:
+        collection = browse.family_collection(index, view, family)
+        if collection is not None:
+            return root / "stac" / "collections" / f"{collection.collection_id}.json"
+        return family_path(view, family)
+
     def href(source: Path, target: Path) -> str:
         return Path(os.path.relpath(target, source.parent)).as_posix()
 
@@ -230,7 +236,7 @@ def _write_views(index: StacIndex, root: Path, staging: Path) -> dict[str, Any]:
                 link(
                     "child",
                     path,
-                    family_path(view, family),
+                    family_target(view, family),
                     title=browse.family_title(view, family),
                 )
                 for family in families
@@ -250,7 +256,9 @@ def _write_views(index: StacIndex, root: Path, staging: Path) -> dict[str, Any]:
             path = family_path(view, family)
             title = browse.family_title(view, family)
             if len(present) == 1 or view == "neutral":
-                document["links"].append(link("child", root_path, path, title=title))
+                document["links"].append(
+                    link("child", root_path, family_target(view, family), title=title)
+                )
             parent = (
                 root_path
                 if len(present) == 1 or view == "neutral"
@@ -289,7 +297,7 @@ def _write_views(index: StacIndex, root: Path, staging: Path) -> dict[str, Any]:
                             "rel": "item",
                             "href": href(path, item_path),
                             "type": "application/geo+json",
-                            "title": record.public_id,
+                            "title": browse.item_title(record),
                         }
                     )
             _write_document(
@@ -310,7 +318,11 @@ def _write_views(index: StacIndex, root: Path, staging: Path) -> dict[str, Any]:
         )
         for entry in collection_doc["links"]:
             if entry["rel"] == "parent":
-                entry["href"] = href(path, family_path("geo", collection.family))
+                if browse.family_collection(index, "geo", collection.family) is None:
+                    parent = family_path("geo", collection.family)
+                else:
+                    parent = branch_path("geo") if len(present) > 1 else root_path
+                entry["href"] = href(path, parent)
         _write_document(_staged(staging, root, path), collection_doc)
     for record in index.records:
         path = root / "stac" / "items" / f"{record.public_id}.json"
@@ -360,7 +372,10 @@ def _write_document(path: Path, document: dict[str, Any]) -> None:
 
 
 def _fsync_tree(root: Path) -> None:
-    """Flush every staged file and directory, deepest directory last."""
+    """Validate staged entries and flush directories from leaves to root.
+
+    Each document is already flushed and synced by ``_write_document``.
+    """
     directories: list[Path] = []
     for path in sorted(root.rglob("*")):
         if path.is_symlink():
@@ -372,8 +387,6 @@ def _fsync_tree(root: Path) -> None:
         if not path.is_file():
             message = f"staging tree contains a non-file: {path}"
             raise OSError(message)
-        with path.open("rb") as stream:
-            os.fsync(stream.fileno())
     directories.append(root)
     for directory in sorted(
         directories,

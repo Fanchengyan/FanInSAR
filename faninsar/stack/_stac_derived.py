@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import hashlib
 import json
 from collections.abc import Callable
@@ -45,13 +44,29 @@ class DerivedView:
 
 
 def _encoded_key(source_key: str, variable: str, geographic: bool = False) -> str:
-    """Encode two independent strings without delimiter collisions."""
-    value = json.dumps(
-        [source_key, variable, geographic], ensure_ascii=True, separators=(",", ":")
-    )
-    return "faninsar_derived_" + base64.urlsafe_b64encode(
-        value.encode()
-    ).decode().rstrip("=")
+    """Keep source and variable readable while escaping the separator."""
+    source = quote(source_key, safe="").replace(".", "%2E")
+    name = quote(variable, safe="").replace(".", "%2E")
+    suffix = ".lazy_geo" if geographic else ""
+    return f"{source}.{name}{suffix}"
+
+
+def _asset_title(variable: str, source_key: str, geographic: bool) -> str:
+    """Describe the variable and identify its source and coordinate view."""
+    labels = {
+        "amplitude": "Amplitude",
+        "intensity": "Intensity",
+        "phase": "Phase (radians)",
+        "wrapped_phase": "Wrapped phase (radians)",
+        "slc_iq": "SLC I/Q (real, imaginary)",
+        "complex_iq": "Complex I/Q (real, imaginary)",
+        "valid_mask": "Valid mask",
+    }
+    label = labels.get(variable, variable.replace("_", " ").capitalize())
+    if source_key == "complex" and variable == "amplitude":
+        label = "Interferogram amplitude"
+    view = ", geographic" if geographic else ""
+    return f"{label} ({source_key}{view})"
 
 
 def inventory(
@@ -187,7 +202,9 @@ def augment_item(
         assets[key] = {
             "href": href,
             "type": "application/vnd+zarr",
-            "title": f"{source.variable} ({source.source_key})",
+            "title": _asset_title(
+                source.variable, source.source_key, view.context is not None
+            ),
             "roles": ["data"],
             "faninsar:dataset_variable": source.variable,
             "faninsar:source_asset": source.source_key,

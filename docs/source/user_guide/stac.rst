@@ -83,6 +83,16 @@ current ``faninsar:write_id``. The canonical raw Item id is preserved as a
 property; product families are grouped by family Catalogs rather than merged
 into one Item.
 
+Browsable Item links and ``properties.title`` use readable labels. For an IFG
+with a recorded date pair, the label identifies the two dates, for example
+``IFG 2024-01-01 → 2024-01-02 · looks 5x1 (range x azimuth)``. Looks and burst
+identity appear when recorded; when the pair is unavailable, the source path
+is used. The stable Item ``id`` and URL still encode the source locator and
+write id, so clients that display only IDs may show repeated ``ifg`` tokens.
+An interferogram-family ``geocoded`` child with an inherited pair is labeled
+with its own product name, for example ``Geocoded coherence 2020-01-01 →
+2020-01-03``; looks appear only when present on the child.
+
 Radar-coordinate products keep their radar grid. They are published with
 ``geometry: null`` and no ``bbox``, and they remain discoverable through the
 family Catalog tree and through global Item search with no spatial filter.
@@ -95,6 +105,11 @@ geometry and the scientific family and observation coverage of their recorded
 source input. Committed products remain distinct from lazy geographic previews. Committed
 geocoded products already in the workspace are visible, and a newly committed child
 appears after ``refresh()``. In-memory or uncommitted results are not served.
+
+The geographic family entry opens its real extent-backed Collection directly
+when all of that family's geographic Items belong to it. This avoids a separate
+family Catalog level while preserving the Collection ID and the ``/collections``
+API. Radar and lazy views remain separate paths to the native and preview assets.
 
 Search supports ``ids``, ``collections``, ``datetime``, ``bbox``, ``intersects``,
 ``limit``, and the opaque pagination token. The service advertises STAC API Core,
@@ -220,6 +235,15 @@ phase and ``complex_iq``. Views are omitted when the source or its explicit
 boolean support is unavailable. Each derived asset names its exact source in
 ``faninsar:source_asset`` and its Dataset operation in
 ``faninsar:dataset_variable``; a single unit does not represent a mosaic.
+
+For example, when a native IFG source asset is named ``complex``, its derived
+asset keys can include ``complex.amplitude``, ``complex.wrapped_phase``, and
+``complex.complex_iq``. Their displayed titles identify both operation and
+source, such as ``Interferogram amplitude (complex)`` and
+``Complex I/Q (real, imaginary) (complex)``. A geographic lazy view adds
+``.lazy_geo`` to the derived key. The original ``complex`` asset remains
+available. Derived keys depend on the actual source key; inspect the Item's
+``assets`` and metadata rather than assuming every Item has these views.
 
 I/Q values are a float32 ``values`` array with dimensions ``band, y, x``:
 band 1 is I (real), band 2 is Q (imaginary). The ordered ``band_names``

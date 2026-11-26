@@ -95,13 +95,41 @@ _LIFECYCLE_FAILED = "failed"
 _ZARR_METADATA_NAMES = ("zarr.json", ".zarray", ".zgroup")
 _JSON_METADATA_SUFFIXES = frozenset({".zarray", ".zgroup", ".zattrs"})
 
-_WEB_KEY = "faninsar:stac:web"
-_IO_KEY = "faninsar:stac:io"
-_STATE_KEY = "faninsar:stac:state"
-_WORK_DIR_KEY = "faninsar:stac:work_dir"
-_BASE_URL_KEY = "faninsar:stac:base_url"
-_GEOREF_KEY = "faninsar:stac:georef"
-_RADAR_KEY = "faninsar:stac:radar"
+# AppKey instances are initialized once when the optional server is built.
+# Keeping initialization behind this lock preserves lazy aiohttp imports and
+# shares the exact same keys across concurrently created applications.
+_APP_KEYS_LOCK = threading.Lock()
+_APP_KEYS_READY = False
+_WEB_KEY: Any = None
+_IO_KEY: Any = None
+_STATE_KEY: Any = None
+_WORK_DIR_KEY: Any = None
+_BASE_URL_KEY: Any = None
+_GEOREF_KEY: Any = None
+_RADAR_KEY: Any = None
+_STACK_KEY: Any = None
+_DERIVED_SEMAPHORE_KEY: Any = None
+
+
+def _initialize_app_keys(web: Any) -> None:
+    """Create stable aiohttp application keys without importing it eagerly."""
+    global _APP_KEYS_READY, _WEB_KEY, _IO_KEY, _STATE_KEY, _WORK_DIR_KEY  # noqa: PLW0603
+    global _BASE_URL_KEY, _GEOREF_KEY, _RADAR_KEY, _STACK_KEY  # noqa: PLW0603
+    global _DERIVED_SEMAPHORE_KEY  # noqa: PLW0603
+    with _APP_KEYS_LOCK:
+        if _APP_KEYS_READY:
+            return
+        _WEB_KEY = web.AppKey("faninsar:stac:web")
+        _IO_KEY = web.AppKey("faninsar:stac:io")
+        _STATE_KEY = web.AppKey("faninsar:stac:state")
+        _WORK_DIR_KEY = web.AppKey("faninsar:stac:work_dir")
+        _BASE_URL_KEY = web.AppKey("faninsar:stac:base_url")
+        _GEOREF_KEY = web.AppKey("faninsar:stac:georef")
+        _RADAR_KEY = web.AppKey("faninsar:stac:radar")
+        _STACK_KEY = web.AppKey("faninsar:stac:stack")
+        _DERIVED_SEMAPHORE_KEY = web.AppKey("faninsar:stac:derived-semaphore")
+        _APP_KEYS_READY = True
+
 
 # Process-local strong references to endpoint reservations and healthy
 # services, keyed by the literal requested host and actual bound port. One
@@ -915,38 +943,37 @@ def _snapshot_derived_asset(
             _asset_root_parts(work_dir, record, asset_key),
             final_directory=True,
         )
-        pending: list[tuple[str, ...]] = [()]
         count = 0
         key_bytes = 0
-        while pending:
-            parts = pending.pop()
-            directory = (
-                os.dup(root_fd)
-                if not parts
-                else _open_parts(root_fd, parts, final_directory=True)[0]
-            )
-            try:
-                with os.scandir(directory) as entries:
-                    for entry in entries:
-                        count += 1
-                        if count > max_keys:
-                            raise _DerivedInventoryLimitError("inventory limit")  # noqa: EM101, TRY003
-                        child_parts = (*parts, entry.name)
-                        key = "/".join(child_parts)
-                        key_bytes += len(key.encode("utf-8"))
-                        if key_bytes > max_bytes:
-                            raise _DerivedInventoryLimitError("inventory limit")  # noqa: EM101, TRY003
-                        if len(child_parts) > 64 or len(key) > 4096:
-                            raise _UnsafeAssetPathError("unsafe store key")  # noqa: EM101, TRY003
-                        info = entry.stat(follow_symlinks=False)
-                        if stat.S_ISDIR(info.st_mode):
-                            pending.append(child_parts)
-                        elif stat.S_ISREG(info.st_mode):
-                            keys[key] = _file_identity(info)
-                        else:
-                            raise _UnsafeAssetPathError("unsafe store entry")  # noqa: EM101, TRY003
-            finally:
-                os.close(directory)
+
+        def walk(directory: int, parts: tuple[str, ...]) -> None:
+            """Walk through pinned parents without reopening each ancestor."""
+            nonlocal count, key_bytes
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    count += 1
+                    if count > max_keys:
+                        raise _DerivedInventoryLimitError("inventory limit")  # noqa: EM101, TRY003
+                    child_parts = (*parts, entry.name)
+                    key = "/".join(child_parts)
+                    key_bytes += len(key.encode("utf-8"))
+                    if key_bytes > max_bytes:
+                        raise _DerivedInventoryLimitError("inventory limit")  # noqa: EM101, TRY003
+                    if len(child_parts) > 64 or len(key) > 4096:
+                        raise _UnsafeAssetPathError("unsafe store key")  # noqa: EM101, TRY003
+                    info = entry.stat(follow_symlinks=False)
+                    if stat.S_ISDIR(info.st_mode):
+                        child_fd, _ = _open_at(directory, entry.name, directory=True)
+                        try:
+                            walk(child_fd, child_parts)
+                        finally:
+                            os.close(child_fd)
+                    elif stat.S_ISREG(info.st_mode):
+                        keys[key] = _file_identity(info)
+                    else:
+                        raise _UnsafeAssetPathError("unsafe store entry")  # noqa: EM101, TRY003
+
+        walk(root_fd, ())
         if _read_write_id(product_fd) != str(record.write_id):
             raise _UnsafeAssetPathError("stale")  # noqa: EM101
         digest = hashlib.sha256(
@@ -965,7 +992,8 @@ def _derived_asset_keys(record: Any) -> set[str]:
     if not isinstance(assets, Mapping):
         return set()
     if str(record.kind) == "ifg" and "complex" in assets:
-        return {key for key in ("complex", "valid_mask") if key in record.asset_paths}
+        pair = {"complex", "valid_mask"}
+        return pair if pair <= record.asset_paths.keys() else set()
     if str(record.kind) != "scene":
         return set()
     result = set()
@@ -975,9 +1003,9 @@ def _derived_asset_keys(record: Any) -> set[str]:
             and isinstance(asset, Mapping)
             and asset.get("faninsar:role") == "slc"
         ):
-            result.update(
-                name for name in (key, f"{key}.valid") if name in record.asset_paths
-            )
+            pair = {key, f"{key}.valid"}
+            if pair <= record.asset_paths.keys():
+                result.update(pair)
     return result
 
 
@@ -1427,16 +1455,29 @@ _VIEW_SUFFIXES = browse.VIEW_SUFFIXES
 
 
 def _has_lazy_preview(request: Any, index: Any, record: Any) -> bool:
-    """Check one record's preview metadata without reading image pixels."""
-    item = _render_http_item(request, record, "/", index=index)
-    return any(
-        isinstance(asset, dict)
-        and (
-            asset.get("faninsar:preview") is True
-            or asset.get("faninsar:coordinate_view") == "geographic"
+    """Check preview availability without scanning unrelated derived stores."""
+    io = request.app[_IO_KEY]
+    base_url = request.app[_BASE_URL_KEY]
+    item = io.render_item(record, _http_targets(io, base_url, "/"))
+    request.app[_GEOREF_KEY].augment_item(record, item, base_url, index.generation)
+    request.app[_RADAR_KEY].augment_item(record, item, index)
+
+    def has_preview(document: dict[str, Any]) -> bool:
+        """Recognize both legacy previews and derived geographic assets."""
+        return any(
+            isinstance(asset, dict)
+            and (
+                asset.get("faninsar:preview") is True
+                or asset.get("faninsar:coordinate_view") == "geographic"
+            )
+            for asset in document.get("assets", {}).values()
         )
-        for asset in item.get("assets", {}).values()
-    )
+
+    if has_preview(item):
+        return True
+    if _derived_geographic_context(request, index, record) is None:
+        return False
+    return has_preview(_render_http_item(request, record, "/", index=index))
 
 
 def _browse_members(request: Any, index: Any) -> dict[str, list[Any]]:
@@ -1456,6 +1497,23 @@ def _browse_path(view: str, family: str | None = None) -> str:
     return f"/browse/{view}/families/{quote(family, safe='')}.json"
 
 
+def _browse_family_target(index: Any, view: str, family: str) -> str:
+    """Link geographic family entries directly to their real Collection."""
+    collection = browse.family_collection(index, view, family)
+    if collection is not None:
+        return "/collections/" + quote(collection.collection_id, safe="")
+    return _browse_path(view, family)
+
+
+def _collection_browse_parent(_request: Any, index: Any, family: str) -> str:
+    """Return the actual browse parent of a geographic Collection."""
+    if browse.family_collection(index, "geo", family) is None:
+        return _browse_path("geo", family)
+    if any(browse.coordinate_view(record) == "radar" for record in index.records):
+        return _browse_path("geo")
+    return "/"
+
+
 def _browse_root(request: Any, index: Any, document: dict[str, Any]) -> dict[str, Any]:
     """Replace legacy duplicate children with populated coordinate paths."""
     base = request.app[_BASE_URL_KEY]
@@ -1468,7 +1526,7 @@ def _browse_root(request: Any, index: Any, document: dict[str, Any]) -> dict[str
             links.append(  # noqa: PERF401
                 {
                     "rel": "child",
-                    "href": base + _browse_path(view, family),
+                    "href": base + _browse_family_target(index, view, family),
                     "type": _JSON_MEDIA_TYPE,
                     "title": browse.family_title(view, family),
                 }
@@ -1523,7 +1581,7 @@ def _browse_document(request: Any, view: str, family: str | None) -> dict[str, A
         links.extend(
             {
                 "rel": "child",
-                "href": base + _browse_path(view, name),
+                "href": base + _browse_family_target(index, view, name),
                 "type": _JSON_MEDIA_TYPE,
                 "title": browse.family_title(view, name),
             }
@@ -1557,7 +1615,7 @@ def _browse_document(request: Any, view: str, family: str | None) -> dict[str, A
                 "href": f"{base}/browse/{view}/items/"
                 + quote(record.public_id, safe=""),
                 "type": _GEOJSON_MEDIA_TYPE,
-                "title": record.public_id,
+                "title": browse.item_title(record),
             }
             for record in selected
             if record.public_id not in covered
@@ -1759,7 +1817,9 @@ async def _collections(request: Any) -> Any:
         )
         for link in document["links"]:
             if link.get("rel") == "parent":
-                link["href"] = base_url + _browse_path("geo", collection.family)
+                link["href"] = base_url + _collection_browse_parent(
+                    request, index, collection.family
+                )
         rendered.append(document)
     document = {
         "collections": rendered,
@@ -1791,13 +1851,15 @@ async def _collection(request: Any) -> Any:
     )
     for link in document["links"]:
         if link.get("rel") == "parent":
-            link["href"] = base_url + _browse_path("geo", collection.family)
+            link["href"] = base_url + _collection_browse_parent(
+                request, index, collection.family
+            )
     return _json_response(web, document)
 
 
 def _derived_geographic_context(request: Any, index: Any, record: Any) -> Any | None:
     """Bind a scene or IFG to verified Reference geometry and input receipts."""
-    stack = request.app.get("faninsar:stac:stack")
+    stack = request.app.get(_STACK_KEY)
     if stack is None:
         return None
     from faninsar.interferograms.readers._stac_derived_geometry import (
@@ -2494,7 +2556,7 @@ async def _zarr_view(request: Any) -> Any:
 
 async def _derived_view(request: Any) -> Any:
     """Bound concurrent validation and reads for virtual scientific views."""
-    async with request.app["faninsar:stac:derived-semaphore"]:
+    async with request.app[_DERIVED_SEMAPHORE_KEY]:
         return await _derived_view_locked(request)
 
 
@@ -3132,14 +3194,15 @@ def _create_app(
     stack: Any = None,
 ) -> Any:
     """Build the aiohttp application for one index holder."""
+    _initialize_app_keys(web)
     app = web.Application(middlewares=[web.middleware(_error_middleware)])
     app[_WEB_KEY] = web
     app[_IO_KEY] = io
     app[_STATE_KEY] = state
     app[_WORK_DIR_KEY] = work_dir
     app[_BASE_URL_KEY] = base_url
-    app["faninsar:stac:stack"] = stack
-    app["faninsar:stac:derived-semaphore"] = asyncio.Semaphore(4)
+    app[_STACK_KEY] = stack
+    app[_DERIVED_SEMAPHORE_KEY] = asyncio.Semaphore(4)
     app[_GEOREF_KEY] = georef.GeorefProvider(
         open_metadata=lambda record, asset_key: _read_native_zarr_metadata(
             work_dir, record, asset_key
@@ -3182,6 +3245,40 @@ def _create_app(
     return app
 
 
+def _read_capture_metadata(
+    work_dir: Path,
+    product_fd: int,
+    record: Any,
+    asset_key: str,
+    snapshot: _DerivedAssetSnapshot,
+) -> bytes:
+    """Read a bounded metadata file against a pinned inventory identity."""
+    descriptor, metadata = _open_asset(
+        work_dir, product_fd, record, asset_key, "zarr.json"
+    )
+    try:
+        expected = snapshot.keys.get("zarr.json")
+        if (
+            expected != _file_identity(metadata)
+            or metadata.st_size > _MAX_ZARR_METADATA_BYTES
+        ):
+            raise _UnsafeAssetPathError("stale source key")  # noqa: EM101, TRY003
+        data = _read_bounded(descriptor, _MAX_ZARR_METADATA_BYTES)
+        if data is None:
+            raise _UnsafeAssetPathError("invalid source key")  # noqa: EM101, TRY003
+        current_fd, current_info = _open_asset(
+            work_dir, product_fd, record, asset_key, "zarr.json"
+        )
+        os.close(current_fd)
+        if expected != _file_identity(current_info) or expected != _file_identity(
+            os.fstat(descriptor)
+        ):
+            raise _UnsafeAssetPathError("stale source key")  # noqa: EM101, TRY003
+        return data
+    finally:
+        os.close(descriptor)
+
+
 class _IndexState:
     """Hold a current index and its bounded derived-source identity snapshot."""
 
@@ -3206,58 +3303,92 @@ class _IndexState:
             pinned = {}
             failures = []
             documents = {}
-            for key in sorted(_derived_asset_keys(record)):
-                reason = "unsafe-or-inaccessible-zarr-source"
-                try:
-                    if (
-                        total >= _MAX_DERIVED_KEYS
-                        or total_bytes >= _MAX_DERIVED_KEY_BYTES
-                    ):
-                        reason = "zarr-inventory-limit"
-                        raise _UnsafeAssetPathError("generation inventory limit")  # noqa: EM101, TRY003, TRY301
-                    snapshot = _snapshot_derived_asset(self._work_dir, record, key)
-                    total += snapshot.entry_count
-                    total_bytes += snapshot.key_bytes
-                    if (
-                        total > _MAX_DERIVED_KEYS
-                        or total_bytes > _MAX_DERIVED_KEY_BYTES
-                    ):
-                        reason = "zarr-inventory-limit"
-                        raise _UnsafeAssetPathError("generation inventory limit")  # noqa: EM101, TRY003, TRY301
-                    reason = "corrupt-zarr-metadata"
-                    if "zarr.json" not in snapshot.keys:
-                        raise _UnsafeAssetPathError("missing Zarr metadata")  # noqa: EM101, TRY003, TRY301
-                    receipt = _derived_receipt_fingerprint(self._work_dir, record)
-                    raw = _read_derived_source_key(
-                        self._work_dir, record, key, "zarr.json", receipt, snapshot
+            keys = sorted(_derived_asset_keys(record))
+            if not keys:
+                continue
+            if total >= _MAX_DERIVED_KEYS or total_bytes >= _MAX_DERIVED_KEY_BYTES:
+                assets[str(record.public_id)] = {}
+                errors[str(record.public_id)] = [
+                    {"source_asset": key, "reason": "zarr-inventory-limit"}
+                    for key in keys
+                ]
+                continue
+            receipt = _derived_receipt_fingerprint(self._work_dir, record)
+            product_fd = None
+            try:
+                if receipt:
+                    product_fd = _open_directory(
+                        self._work_dir, _product_parts(self._work_dir, record)
                     )
-                    metadata = _strict_loads(raw) if raw is not None else None
-                    if (
-                        not isinstance(metadata, Mapping)
-                        or _array_info(metadata) is None
+            except (OSError, _UnsafeAssetPathError, _IdentityMismatchError):
+                pass
+            try:
+                for key in keys:
+                    reason = "unsafe-or-inaccessible-zarr-source"
+                    try:
+                        if product_fd is None:
+                            raise _UnsafeAssetPathError("stale product receipt")  # noqa: EM101, TRY003, TRY301
+                        if (
+                            total >= _MAX_DERIVED_KEYS
+                            or total_bytes >= _MAX_DERIVED_KEY_BYTES
+                        ):
+                            reason = "zarr-inventory-limit"
+                            raise _UnsafeAssetPathError("generation inventory limit")  # noqa: EM101, TRY003, TRY301
+                        snapshot = _snapshot_derived_asset(self._work_dir, record, key)
+                        total += snapshot.entry_count
+                        total_bytes += snapshot.key_bytes
+                        if (
+                            total > _MAX_DERIVED_KEYS
+                            or total_bytes > _MAX_DERIVED_KEY_BYTES
+                        ):
+                            reason = "zarr-inventory-limit"
+                            raise _UnsafeAssetPathError("generation inventory limit")  # noqa: EM101, TRY003, TRY301
+                        reason = "corrupt-zarr-metadata"
+                        if "zarr.json" not in snapshot.keys:
+                            raise _UnsafeAssetPathError("missing Zarr metadata")  # noqa: EM101, TRY003, TRY301
+                        raw = _read_capture_metadata(
+                            self._work_dir, product_fd, record, key, snapshot
+                        )
+                        metadata = _strict_loads(raw)
+                        if (
+                            not isinstance(metadata, Mapping)
+                            or _array_info(metadata) is None
+                        ):
+                            raise ValueError("invalid Zarr metadata")  # noqa: EM101, TRY003, TRY301
+                        pinned[key] = snapshot
+                        documents[key] = metadata
+                    except _DerivedInventoryLimitError:
+                        total = _MAX_DERIVED_KEYS
+                        failures.append(
+                            {"source_asset": key, "reason": "zarr-inventory-limit"}
+                        )
+                    except (
+                        OSError,
+                        ValueError,
+                        TypeError,
+                        _UnsafeAssetPathError,
+                        _IdentityMismatchError,
                     ):
-                        raise ValueError("invalid Zarr metadata")  # noqa: EM101, TRY003, TRY301
-                    pinned[key] = snapshot
-                    documents[key] = metadata
-                except _DerivedInventoryLimitError:
-                    total = _MAX_DERIVED_KEYS
-                    failures.append(
-                        {"source_asset": key, "reason": "zarr-inventory-limit"}
-                    )
-                except (
-                    OSError,
-                    ValueError,
-                    TypeError,
-                    _UnsafeAssetPathError,
-                    _IdentityMismatchError,
-                ):
-                    failures.append(
-                        {
-                            "source_asset": key,
-                            "reason": reason,
-                        }
-                    )
-            for source_key in sorted(_derived_asset_keys(record)):
+                        failures.append(
+                            {
+                                "source_asset": key,
+                                "reason": reason,
+                            }
+                        )
+            finally:
+                if product_fd is not None:
+                    os.close(product_fd)
+            if not receipt or _receipt_fingerprint(self._work_dir, record) != receipt:
+                pinned.clear()
+                documents.clear()
+                failures = [
+                    {
+                        "source_asset": key,
+                        "reason": "unsafe-or-inaccessible-zarr-source",
+                    }
+                    for key in keys
+                ]
+            for source_key in keys:
                 if source_key == "valid_mask" or source_key.endswith(".valid"):
                     continue
                 support_key = (

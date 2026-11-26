@@ -15,6 +15,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Self
 from urllib.parse import quote
 
+from faninsar.io.stac import browse
+
 if TYPE_CHECKING:
     from collections.abc import Callable
 
@@ -143,6 +145,7 @@ class LinkTargets:
 def render_item(record: StacRecord, targets: LinkTargets) -> dict[str, Any]:
     """Render one normalized Item as a valid STAC Feature."""
     item = record.as_item()
+    item["properties"]["title"] = browse.item_title(record)
     links = [
         _link("root", targets.root),
         _link("self", targets.item(record.public_id), media_type=_ITEM_TYPE),
@@ -158,6 +161,27 @@ def render_item(record: StacRecord, targets: LinkTargets) -> dict[str, Any]:
         for key in assets:
             if key in record.asset_paths:
                 assets[key]["href"] = targets.asset(record, key)
+            asset = assets[key]
+            if "title" in asset:
+                continue
+            role = asset.get("faninsar:role")
+            if record.kind == "scene" and role == "slc":
+                asset["title"] = f"SLC ({key})"
+            elif (
+                record.kind == "scene"
+                and role == "valid_mask"
+                and key.endswith(".valid")
+            ):
+                source_key = key.removesuffix(".valid")
+                source = assets.get(source_key, {})
+                if source.get("faninsar:role") == "slc":
+                    asset["title"] = f"Valid pixel mask ({source_key})"
+            elif (
+                record.kind == "ifg"
+                and key == "valid_mask"
+                and role in (None, "valid_mask")
+            ):
+                asset["title"] = "Valid pixel mask"
     item["links"] = links
     return item
 
@@ -207,7 +231,7 @@ def render_family_catalog(
             "item",
             targets.item(record.public_id),
             media_type=_ITEM_TYPE,
-            title=record.public_id,
+            title=browse.item_title(record),
         )
         for record in index.records_for_family(family)
     )
@@ -232,7 +256,7 @@ def render_family_catalog(
 
 def render_collection(
     collection: StacCollection,
-    index: StacIndex,  # noqa: ARG001 - shared renderer signature
+    index: StacIndex,
     targets: LinkTargets,
 ) -> dict[str, Any]:
     """Render one real extent-backed Collection with its member Items."""
@@ -241,8 +265,14 @@ def render_collection(
         _link("self", targets.collection(collection.collection_id)),
         _link("parent", targets.family(collection.family)),
     ]
+    records_by_id = {record.public_id: record for record in index.records}
     links.extend(
-        _link("item", targets.item(public_id), media_type=_ITEM_TYPE)
+        _link(
+            "item",
+            targets.item(public_id),
+            media_type=_ITEM_TYPE,
+            title=browse.item_title(records_by_id[public_id]),
+        )
         for public_id in collection.item_ids
     )
     start, end = collection.interval
@@ -250,7 +280,7 @@ def render_collection(
         "type": "Collection",
         "stac_version": _STAC_VERSION,
         "id": collection.collection_id,
-        "title": collection.collection_id,
+        "title": f"{collection.family} (geo)",
         "description": (
             f"Geographic items of the FanInSAR '{collection.family}' family."
         ),

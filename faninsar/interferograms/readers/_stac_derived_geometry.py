@@ -132,7 +132,7 @@ def create_geographic_context(
     )
 
 
-def context_for_reference(
+def context_for_reference(  # noqa: PLR0911 - reject each unqualified input early
     stack: Any,
     reference: Any,
     dependencies: tuple[Any, ...],
@@ -160,18 +160,15 @@ def context_for_reference(
     from faninsar.processing.geometry import ConstantDEM
     from faninsar.processing.geometry.grids import GridSpec
 
+    dem = stack.dem
+    if not isinstance(dem, ConstantDEM) or dem.vertical_datum != "ellipsoidal":
+        return None
     try:
         grid = stack.resolve_grid()
     except Exception:
         logger.warning("Cannot resolve the geographic destination grid")
         return None
-    dem = stack.dem
-    if (
-        not isinstance(grid, GridSpec)
-        or grid.validity is not None
-        or not isinstance(dem, ConstantDEM)
-        or dem.vertical_datum != "ellipsoidal"
-    ):
+    if not isinstance(grid, GridSpec) or grid.validity is not None:
         return None
     grid = GridSpec(grid.crs, grid.transform, shape=(grid.height, grid.width))
     properties = reference.item.get("properties", {})
