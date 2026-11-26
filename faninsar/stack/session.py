@@ -2722,6 +2722,7 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, ABC):
             host=host,
             port=port,
             persist_catalog=persist_catalog,
+            stack=self,
         )
 
     def _reference_radar_geometry(self) -> tuple[object, tuple[int, int]]:

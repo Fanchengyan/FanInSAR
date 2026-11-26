@@ -15,10 +15,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn
 
+from faninsar.io.stac import browse
 from faninsar.io.stac.render import (
     LinkTargets,
     render_collection,
-    render_family_catalog,
     render_item,
     render_root_catalog,
 )
@@ -182,36 +182,149 @@ def _clean_stale(root: Path) -> None:
 
 
 def _write_views(index: StacIndex, root: Path, staging: Path) -> dict[str, Any]:
-    """Write every non-root view into staging and return the root document."""
+    """Write portable coordinate views, Collections and canonical Items."""
     root_path = root / "catalog.json"
     targets = LinkTargets.for_disk(work_dir=root, view_path=root_path)
-    root_document = render_root_catalog(index, targets)
-    root_document["faninsar:generated_by"] = _GENERATED_BY
+    document = render_root_catalog(index, targets)
+    document["faninsar:generated_by"] = _GENERATED_BY
     _write_document(staging / _MARKER_NAME, _marker_document(index))
-    for family in index.families():
-        path = root / "stac" / "catalogs" / f"{family}.json"
-        document = render_family_catalog(
-            index,
-            family,
-            LinkTargets.for_disk(work_dir=root, view_path=path),
-        )
-        _write_document(_staged(staging, root, path), document)
+
+    members = browse.members(index)
+    present = browse.populated(members)
+    names = browse.VIEW_TITLES
+
+    def branch_path(view: str) -> Path:
+        return root / "stac" / "browse" / view / "catalog.json"
+
+    def family_path(view: str, family: str) -> Path:
+        if view == "neutral":
+            return root / "stac" / "catalogs" / f"{family}.json"
+        return root / "stac" / "browse" / view / "families" / f"{family}.json"
+
+    def href(source: Path, target: Path) -> str:
+        return Path(os.path.relpath(target, source.parent)).as_posix()
+
+    def link(rel: str, source: Path, target: Path, **extra: str) -> dict[str, str]:
+        return {
+            "rel": rel,
+            "href": href(source, target),
+            "type": "application/json",
+            **extra,
+        }
+
+    document["links"] = [
+        entry for entry in document["links"] if entry["rel"] != "child"
+    ]
+    for view in present + (["neutral"] if members["neutral"] else []):
+        records = members[view]
+        families = sorted({record.family for record in records})
+        if len(present) > 1 and view != "neutral":
+            path = branch_path(view)
+            document["links"].append(link("child", root_path, path, title=names[view]))
+            branch_links = [
+                link("root", path, root_path),
+                link("self", path, path),
+                link("parent", path, root_path),
+            ]
+            branch_links.extend(
+                link(
+                    "child",
+                    path,
+                    family_path(view, family),
+                    title=browse.family_title(view, family),
+                )
+                for family in families
+            )
+            _write_document(
+                _staged(staging, root, path),
+                {
+                    "type": "Catalog",
+                    "stac_version": "1.0.0",
+                    "id": view,
+                    "title": names[view],
+                    "description": f"FanInSAR {names[view]}.",
+                    "links": branch_links,
+                },
+            )
+        for family in families:
+            path = family_path(view, family)
+            title = browse.family_title(view, family)
+            if len(present) == 1 or view == "neutral":
+                document["links"].append(link("child", root_path, path, title=title))
+            parent = (
+                root_path
+                if len(present) == 1 or view == "neutral"
+                else branch_path(view)
+            )
+            links = [
+                link("root", path, root_path),
+                link("self", path, path),
+                link("parent", path, parent),
+            ]
+            collections = [
+                collection
+                for collection in index.collections
+                if view == "geo" and collection.family == family
+            ]
+            covered = {
+                item_id for collection in collections for item_id in collection.item_ids
+            }
+            for collection in collections:
+                links.append(  # noqa: PERF401
+                    link(
+                        "child",
+                        path,
+                        root
+                        / "stac"
+                        / "collections"
+                        / f"{collection.collection_id}.json",
+                        title=collection.collection_id,
+                    )
+                )
+            for record in records:
+                if record.family == family and record.public_id not in covered:
+                    item_path = root / "stac" / "items" / f"{record.public_id}.json"
+                    links.append(
+                        {
+                            "rel": "item",
+                            "href": href(path, item_path),
+                            "type": "application/geo+json",
+                            "title": record.public_id,
+                        }
+                    )
+            _write_document(
+                _staged(staging, root, path),
+                {
+                    "type": "Catalog",
+                    "stac_version": "1.0.0",
+                    "id": family if view == "neutral" else f"{view}-{family}",
+                    "title": title,
+                    "description": f"FanInSAR {title}.",
+                    "links": links,
+                },
+            )
     for collection in index.collections:
         path = root / "stac" / "collections" / f"{collection.collection_id}.json"
-        document = render_collection(
-            collection,
-            index,
-            LinkTargets.for_disk(work_dir=root, view_path=path),
+        collection_doc = render_collection(
+            collection, index, LinkTargets.for_disk(work_dir=root, view_path=path)
         )
-        _write_document(_staged(staging, root, path), document)
+        for entry in collection_doc["links"]:
+            if entry["rel"] == "parent":
+                entry["href"] = href(path, family_path("geo", collection.family))
+        _write_document(_staged(staging, root, path), collection_doc)
     for record in index.records:
         path = root / "stac" / "items" / f"{record.public_id}.json"
-        document = render_item(
-            record,
-            LinkTargets.for_disk(work_dir=root, view_path=path),
+        item = render_item(record, LinkTargets.for_disk(work_dir=root, view_path=path))
+        parent = (
+            root / "stac" / "collections" / f"{record.collection_id}.json"
+            if record.collection_id
+            else family_path(browse.coordinate_view(record), record.family)
         )
-        _write_document(_staged(staging, root, path), document)
-    return root_document
+        for entry in item["links"]:
+            if entry["rel"] == "parent":
+                entry["href"] = href(path, parent)
+        _write_document(_staged(staging, root, path), item)
+    return document
 
 
 def _marker_document(index: StacIndex) -> dict[str, Any]:

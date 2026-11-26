@@ -67,7 +67,7 @@ def test_stack_serve_stac_delegates_to_agreed_factory(
 ) -> None:
     """The Stack seam forwards its work directory and options lazily."""
     service = _FakeService()
-    calls: list[tuple[Path, str, int, bool]] = []
+    calls: list[tuple[Path, str, int, bool, object]] = []
 
     def start_stac_service(
         work_dir: Path,
@@ -75,8 +75,9 @@ def test_stack_serve_stac_delegates_to_agreed_factory(
         host: str,
         port: int,
         persist_catalog: bool,
+        stack: object,
     ) -> _FakeService:
-        calls.append((Path(work_dir), host, port, persist_catalog))
+        calls.append((Path(work_dir), host, port, persist_catalog, stack))
         return service
 
     module = types.ModuleType("faninsar.stack._stac_service")
@@ -89,13 +90,14 @@ def test_stack_serve_stac_delegates_to_agreed_factory(
     class _Stack:
         config = _Config()
 
+    stack = _Stack()
     result = session_module.Stack.serve_stac(
-        _Stack(), host="127.0.0.1", port=0, persist_catalog=False
+        stack, host="127.0.0.1", port=0, persist_catalog=False
     )
 
     assert not hasattr(session_module.Stack, "stac_serve")
     assert result is service
-    assert calls == [(tmp_path, "127.0.0.1", 0, False)]
+    assert calls == [(tmp_path, "127.0.0.1", 0, False, stack)]
 
 
 def test_stac_serve_runs_foreground_and_stops(

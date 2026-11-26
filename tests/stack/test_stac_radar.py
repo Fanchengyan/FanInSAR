@@ -325,7 +325,7 @@ def _item_for_asset(
     for feature in _features(base_url):
         assets = feature.get("assets", {})
         if asset_key in assets:
-            return feature, assets[asset_key]
+            return feature, assets.get(f"{asset_key}_lazy_geo", assets[asset_key])
     message = f"no asset for {asset_key!r}"
     raise AssertionError(message)
 
@@ -860,11 +860,33 @@ def test_backend_map_limit_is_an_explicit_503(
         reason = "geolocation-limit"
         raise radar.RadarUnavailableError(reason, 503)
 
+    actual_open = radar._open_backend_view
     monkeypatch.setattr(radar, "_open_backend_view", _limited)
     with _running_service(tmp_path) as service:
         _item, asset = _item_for_asset(service.base_url, "coherence")
         status, _headers, _payload = _request(service.base_url, _view_path(asset))
         assert status == 503
+        item = next(
+            item for item in _features(service.base_url) if item["id"] == _item["id"]
+        )
+        assert "coherence_lazy_geo" not in item["assets"]
+        assert (
+            item["assets"]["coherence"]["faninsar:view_unavailable"]
+            == "geolocation-limit"
+        )
+        assert item["assets"]["coherence"]["href"].startswith(
+            service.base_url + "/assets/"
+        )
+        monkeypatch.setattr(radar, "_open_backend_view", actual_open)
+        service.refresh()
+        restored = next(
+            item for item in _features(service.base_url) if item["id"] == _item["id"]
+        )
+        assert "coherence_lazy_geo" in restored["assets"]
+        status, _, _ = _request(
+            service.base_url, _view_path(restored["assets"]["coherence_lazy_geo"])
+        )
+        assert status == 200
 
 
 def test_stale_source_and_unsafe_tails_return_404(tmp_path: Path) -> None:
@@ -898,7 +920,7 @@ def test_stale_source_and_unsafe_tails_return_404(tmp_path: Path) -> None:
                 "faninsar:pair": [DATE, SECONDARY_DATE],
                 "faninsar:dates": [DATE, SECONDARY_DATE],
                 "faninsar:range_looks": 1,
-        "faninsar:azimuth_looks": 1,
+                "faninsar:azimuth_looks": 1,
                 "faninsar:domain": "radar",
                 "faninsar:shape": [SIZE, SIZE],
                 "faninsar:grid_identity": "radar-grid",
@@ -1097,3 +1119,820 @@ def test_radar_cache_evicts_handles_and_bounds_chunk_bytes() -> None:
     provider.close()
     provider.close()
     assert opened[-1].closed is True
+
+
+def test_coordinate_browse_views_keep_canonical_item_identity(tmp_path: Path) -> None:
+    """Radar and lazy browse links select distinct assets for one Item."""
+    _workspace(tmp_path)
+    with _running_service(tmp_path) as service:
+        root = _json(service.base_url, "/catalog.json")
+        children = {
+            link.get("title"): link["href"]
+            for link in root["links"]
+            if link["rel"] == "child"
+        }
+        assert {"Radar (on disk)", "Lazy Geocode"} <= children.keys()
+        paths = {}
+        for title in ("Radar (on disk)", "Lazy Geocode"):
+            branch = _json(
+                service.base_url, urllib.parse.urlsplit(children[title]).path
+            )
+            family = next(
+                link
+                for link in branch["links"]
+                if link.get("title")
+                == (
+                    "interferograms (radar)"
+                    if title == "Radar (on disk)"
+                    else "interferograms (lazy geo)"
+                )
+            )
+            catalog = _json(
+                service.base_url, urllib.parse.urlsplit(family["href"]).path
+            )
+            for link in catalog["links"]:
+                if link["rel"] == "item":
+                    item = _json(
+                        service.base_url, urllib.parse.urlsplit(link["href"]).path
+                    )
+                    if "coherence" in item["assets"]:
+                        paths[title] = item
+                        break
+        assert paths["Radar (on disk)"]["id"] == paths["Lazy Geocode"]["id"]
+        assert paths["Radar (on disk)"]["assets"]["coherence"]["href"].startswith(
+            service.base_url + "/assets/"
+        )
+        assert paths["Lazy Geocode"]["assets"]["coherence"]["href"].startswith(
+            service.base_url + "/radar/"
+        )
+        matching = [
+            item
+            for item in _features(service.base_url)
+            if item["id"] == paths["Radar (on disk)"]["id"]
+        ]
+        assert len(matching) == 1
+        assert matching[0]["assets"]["coherence"]["href"].startswith(
+            service.base_url + "/assets/"
+        )
+        for title in ("Radar (on disk)", "Lazy Geocode"):
+            path = _view_path(paths[title]["assets"]["coherence"])
+            metadata_path = path + (
+                "zarr.json" if title == "Radar (on disk)" else "values/zarr.json"
+            )
+            metadata = _json(service.base_url, metadata_path)
+            assert metadata["shape"]
+            chunk = path + ("c/0/0" if title == "Radar (on disk)" else "values/c/0/0")
+            status, _, payload = _request(
+                service.base_url, chunk, headers={"Range": "bytes=0-15"}
+            )
+            assert status == 206 and len(payload) == 16
+        lazy = paths["Lazy Geocode"]["assets"]["coherence"]
+        with rasterio.open(lazy["faninsar:gdal_uri"]) as dataset:
+            assert dataset.crs.to_epsg() == 4326
+            window = dataset.read(1, window=((0, 3), (0, 3)))
+            assert window.shape == (3, 3)
+
+
+def test_mixed_coordinate_browse_preserves_collection_and_schema(
+    tmp_path: Path,
+) -> None:
+    """Mixed live views retain real geographic Collections and stable search."""
+    from tests.io.stac.test_schema import _validate, _CATALOG_SCHEMA, _ITEM_SCHEMA
+    from tests.stack.test_stac_georef import _publish_geo_zarr
+
+    _workspace(tmp_path)
+    _publish_geo_zarr(tmp_path, name="geo", values=np.ones((4, 4), dtype=np.float32))
+    with _running_service(tmp_path) as service:
+        root = _json(service.base_url, "/catalog.json")
+        _validate(_CATALOG_SCHEMA, root)
+        branches = {
+            link.get("title"): link["href"]
+            for link in root["links"]
+            if link["rel"] == "child"
+        }
+        assert set(branches) == {
+            "Geocoded (on disk)",
+            "Radar (on disk)",
+            "Lazy Geocode",
+        }
+        for title, href in branches.items():
+            branch = _json(service.base_url, urllib.parse.urlsplit(href).path)
+            _validate(_CATALOG_SCHEMA, branch)
+            for family in (link for link in branch["links"] if link["rel"] == "child"):
+                catalog = _json(
+                    service.base_url, urllib.parse.urlsplit(family["href"]).path
+                )
+                _validate(_CATALOG_SCHEMA, catalog)
+                item_links = [
+                    link for link in catalog["links"] if link["rel"] == "item"
+                ]
+                assert len({link["href"] for link in item_links}) == len(item_links)
+                for link in item_links:
+                    item = _json(
+                        service.base_url, urllib.parse.urlsplit(link["href"]).path
+                    )
+                    _validate(_ITEM_SCHEMA, item)
+                    assert (
+                        next(
+                            link["href"]
+                            for link in item["links"]
+                            if link["rel"] == "parent"
+                        )
+                        == family["href"]
+                    )
+        geographic = _json(service.base_url, "/collections")
+        assert geographic["collections"]
+        assert all(
+            collection["extent"]["spatial"]["bbox"]
+            for collection in geographic["collections"]
+        )
+        ids = [item["id"] for item in _features(service.base_url)]
+        assert len(ids) == len(set(ids))
+
+
+def test_browse_item_does_not_reclassify_unrelated_products(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An Item request checks only its own sources, not every product."""
+    _workspace(tmp_path)
+    calls: list[str] = []
+    original = radar.RadarProvider._classify
+
+    def counted(self: Any, index: Any, record: Any, key: str) -> Any:
+        calls.append(record.public_id)
+        return original(self, index, record, key)
+
+    monkeypatch.setattr(radar.RadarProvider, "_classify", counted)
+    with _running_service(tmp_path) as service:
+        item, _ = _item_for_asset(service.base_url, "coherence")
+        calls.clear()
+        path = f"/browse/lazy/items/{urllib.parse.quote(item['id'], safe='')}"
+        assert _json(service.base_url, path)["id"] == item["id"]
+        assert calls and set(calls) == {item["id"]}
+
+
+def test_unavailable_backend_is_omitted_from_browse(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Unavailable backend leaves native data discoverable without a lazy branch."""
+    _workspace(tmp_path)
+    monkeypatch.setattr(radar, "_backend_available", lambda: False)
+    with _running_service(tmp_path) as service:
+        root = _json(service.base_url, "/catalog.json")
+        titles = [link.get("title") for link in root["links"] if link["rel"] == "child"]
+        assert "Lazy Geocode" not in titles
+        assert "interferograms (radar)" in titles
+        item, asset = _item_for_asset(service.base_url, "coherence")
+        assert "coherence_lazy_geo" not in item["assets"]
+        assert asset["faninsar:view_unavailable"] == "backend-unavailable"
+        assert asset["href"].startswith(service.base_url + "/assets/")
+
+
+def test_unlocated_committed_item_has_neutral_family_browse(tmp_path: Path) -> None:
+    """A valid product lacking domain and grid is not called radar or geo."""
+
+    def write_payloads(staging: Path) -> dict[str, dict[str, str]]:
+        (staging / "data.bin").write_bytes(b"unlocated")
+        return {"data": {"href": "data.bin"}}
+
+    publish_product(
+        tmp_path / "products" / "unlocated",
+        kind="scene",
+        properties={"faninsar:date": DATE},
+        write_payloads=write_payloads,
+    )
+    with _running_service(tmp_path) as service:
+        root = _json(service.base_url, "/catalog.json")
+        child = next(link for link in root["links"] if link.get("title") == "scenes")
+        assert urllib.parse.urlsplit(child["href"]).path == "/catalogs/scenes.json"
+        family = _json(service.base_url, "/catalogs/scenes.json")
+        item_link = next(link for link in family["links"] if link["rel"] == "item")
+        item = _json(service.base_url, urllib.parse.urlsplit(item_link["href"]).path)
+        assert item["geometry"] is None
+        assert item["id"] in {feature["id"] for feature in _features(service.base_url)}
+        assert (
+            _request(service.base_url, _view_path(item["assets"]["data"]))[2]
+            == b"unlocated"
+        )
+
+
+@pytest.mark.parametrize("stage", ["contract", "chunk"])
+def test_post_open_preview_failure_withdraws_until_refresh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stage: str
+) -> None:
+    """Contract and chunk failures withdraw only that version's preview."""
+    _workspace(tmp_path)
+    with _running_service(tmp_path) as service:
+        item, preview = _item_for_asset(service.base_url, "coherence")
+        path = _view_path(preview)
+        native_path = urllib.parse.urlsplit(item["assets"]["coherence"]["href"]).path
+        assert _request(service.base_url, path + "values/zarr.json")[0] == 200
+        expected_native = _request(service.base_url, native_path + "c/0/0")[2]
+        reason = "backend-contract" if stage == "contract" else "backend-shape-mismatch"
+
+        def fail(*args: Any, **kwargs: Any) -> Any:
+            raise radar.RadarUnavailableError(reason, 503)
+
+        with monkeypatch.context() as patch:
+            if stage == "contract":
+                patch.setattr(radar, "_view_contract", fail)
+                failed_path = path + "values/zarr.json"
+            else:
+                patch.setattr(radar.RadarProvider, "read_chunk", fail)
+                failed_path = path + "values/c/0/0"
+            assert _request(service.base_url, failed_path)[0] == 503
+        current = _json(service.base_url, f"/items/{item['id']}")
+        assert "coherence_lazy_geo" not in current["assets"]
+        assert current["assets"]["coherence"]["faninsar:view_unavailable"] == reason
+        assert _request(service.base_url, native_path + "c/0/0")[2] == expected_native
+        assert "Lazy Geocode" not in [
+            link.get("title")
+            for link in _json(service.base_url, "/catalog.json")["links"]
+        ]
+        assert _request(service.base_url, path + "values/zarr.json")[0] == 503
+        service.refresh()
+        restored = _json(service.base_url, f"/items/{item['id']}")
+        assert "coherence_lazy_geo" in restored["assets"]
+        assert _request(service.base_url, path + "values/c/0/0")[0] == 200
+
+
+def test_cold_same_process_gdal_open_is_bounded(tmp_path: Path) -> None:
+    """An unprimed same-process GDAL client reads the preview without deadlock."""
+    import subprocess
+    import sys
+
+    script = r"""
+from pathlib import Path
+import subprocess
+import numpy as np
+import rasterio
+from tests.stack.test_stac_radar import _workspace, _running_service, _features, _request
+from urllib.parse import urlsplit
+root = Path(__import__('sys').argv[1])
+_workspace(root)
+spawned = []
+original = subprocess.Popen
+def track(*args, **kwargs):
+    proc = original(*args, **kwargs)
+    spawned.append(proc)
+    return proc
+subprocess.Popen = track
+for iteration in range(2):
+    with _running_service(root) as service:
+        item = next(item for item in _features(service.base_url) if 'coherence_lazy_geo' in item['assets'])
+        href = item['assets']['coherence_lazy_geo']['href']
+        with rasterio.Env(GDAL_PAM_ENABLED='NO'), rasterio.open(f'ZARR:"/vsicurl/{href}"') as ds:
+            assert ds.crs.to_epsg() == 4326
+            assert np.all(ds.read(1, window=((0, 4), (0, 4))) == 0)
+            edge = ds.read(1, window=((ds.height-2, ds.height), (ds.width-2, ds.width)))
+        assert edge.shape == (2, 2) and np.isfinite(edge).all()
+        first = spawned[-1]
+        service.refresh()
+        assert _request(service.base_url, urlsplit(href).path + 'values/zarr.json')[0] == 200
+        assert first.poll() is not None
+    assert all(proc.poll() is not None for proc in spawned)
+"""
+    subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path)], check=True, timeout=40
+    )
+
+
+def test_stalled_preview_worker_times_out_and_is_reaped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A hung worker cannot keep the service waiting or leave a child behind."""
+    import sys
+    from faninsar.stack import _stac_radar_worker as worker
+
+    real_popen = worker.subprocess.Popen
+    children = []
+
+    def stalled(*args: Any, **kwargs: Any) -> Any:
+        process = real_popen(
+            [sys.executable, "-c", "import time; time.sleep(60)"], **kwargs
+        )
+        children.append(process)
+        return process
+
+    monkeypatch.setattr(worker.subprocess, "Popen", stalled)
+    monkeypatch.setattr(worker, "_TIMEOUT_SECONDS", 0.2)
+    with pytest.raises(radar.RadarUnavailableError) as exc_info:
+        worker.WorkerView(_fake_discovery("stalled"), 256, 16_000_000)
+    assert exc_info.value.reason == "backend-timeout"
+    assert children and children[0].poll() is not None
+
+
+def test_failed_previews_do_not_retain_old_indexes_after_refresh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Repeated failures retain at most the currently served snapshot."""
+    import gc
+    import weakref
+
+    _workspace(tmp_path)
+    with _running_service(tmp_path) as service:
+        provider = service._runtime._app[stac_service._RADAR_KEY]
+        old_indexes = []
+        for _ in range(3):
+            old_indexes.append(weakref.ref(service._state.snapshot()))
+            _, preview = _item_for_asset(service.base_url, "coherence")
+            with monkeypatch.context() as patch:
+
+                def fail(*args: Any, **kwargs: Any) -> Any:
+                    raise radar.RadarUnavailableError("backend-shape-mismatch", 503)
+
+                patch.setattr(radar.RadarProvider, "read_chunk", fail)
+                assert (
+                    _request(service.base_url, _view_path(preview) + "values/c/0/0")[0]
+                    == 503
+                )
+            assert len(provider._failures) <= 1
+            service.refresh()
+        assert len(provider._failures) == 0
+        gc.collect()
+        assert all(reference() is None for reference in old_indexes)
+
+
+def test_stop_interrupts_preview_worker_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Shutdown reaps a worker stalled before its first response."""
+    import subprocess
+    import sys
+    import threading
+    from faninsar.stack import _stac_radar_worker as worker
+
+    _workspace(tmp_path)
+    started = threading.Event()
+    children = []
+    real_popen = subprocess.Popen
+
+    def stalled(*args: Any, **kwargs: Any) -> Any:
+        process = real_popen(
+            [sys.executable, "-c", "import time; time.sleep(60)"], **kwargs
+        )
+        children.append(process)
+        started.set()
+        return process
+
+    monkeypatch.setattr(worker.subprocess, "Popen", stalled)
+    monkeypatch.setattr(worker, "_TIMEOUT_SECONDS", 10)
+    monkeypatch.setattr(stac_service, "_STOP_TIMEOUT", 2)
+    with _running_service(tmp_path) as service:
+        _, preview = _item_for_asset(service.base_url, "coherence")
+        thread = threading.Thread(
+            target=lambda: _request(
+                service.base_url, _view_path(preview) + "values/zarr.json"
+            ),
+            daemon=True,
+        )
+        thread.start()
+        assert started.wait(5)
+        service.stop()
+        thread.join(5)
+        assert not thread.is_alive()
+        assert children[0].poll() is not None
+        assert service._runtime.is_terminated()
+
+
+def test_late_failure_cannot_repopulate_a_refreshed_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read from an old snapshot cannot withdraw a newer preview."""
+    import threading
+
+    _workspace(tmp_path)
+    entered, release = threading.Event(), threading.Event()
+    responses: list[int] = []
+    with _running_service(tmp_path) as service:
+        item, preview = _item_for_asset(service.base_url, "coherence")
+        provider = service._runtime._app[stac_service._RADAR_KEY]
+
+        def delayed_failure(*args: Any, **kwargs: Any) -> Any:
+            entered.set()
+            assert release.wait(10)
+            raise radar.RadarUnavailableError("backend-shape-mismatch", 503)
+
+        monkeypatch.setattr(radar.RadarProvider, "read_chunk", delayed_failure)
+        thread = threading.Thread(
+            target=lambda: responses.append(
+                _request(service.base_url, _view_path(preview) + "values/c/0/0")[0]
+            )
+        )
+        thread.start()
+        assert entered.wait(10)
+        service.refresh()
+        release.set()
+        thread.join(10)
+        assert not thread.is_alive() and responses == [503]
+        assert not provider._failures
+        refreshed = _json(service.base_url, f"/items/{item['id']}")
+        assert "coherence_lazy_geo" in refreshed["assets"]
+
+
+def test_stop_interrupts_preview_worker_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Shutdown interrupts an in-flight worker window and reaps its process."""
+    import subprocess
+    import sys
+    import threading
+    from faninsar.stack import _stac_radar_worker as worker
+
+    _workspace(tmp_path)
+    entered = threading.Event()
+    children = []
+    real_popen = subprocess.Popen
+    real_call = worker.WorkerView._call
+    script = """import sys, json, time
+for line in sys.stdin:
+    request = json.loads(line)
+    if request['command'] == 'open':
+        print(json.dumps({'ok': True, 'value': {'shape': [8,8], 'transform': [1,0,0,0,-1,8], 'crs': 'EPSG:4326', 'data_type': 'float32', 'fill_value': None, 'chunk_shape': [8,8]}}), flush=True)
+    else:
+        time.sleep(60)
+"""
+
+    def stalled(*args: Any, **kwargs: Any) -> Any:
+        process = real_popen([sys.executable, "-c", script], **kwargs)
+        children.append(process)
+        return process
+
+    def tracked_call(self: Any, message: Any) -> Any:
+        if message["command"] == "read":
+            entered.set()
+        return real_call(self, message)
+
+    monkeypatch.setattr(worker.subprocess, "Popen", stalled)
+    monkeypatch.setattr(worker.WorkerView, "_call", tracked_call)
+    monkeypatch.setattr(worker, "_TIMEOUT_SECONDS", 10)
+    monkeypatch.setattr(stac_service, "_STOP_TIMEOUT", 2)
+    with _running_service(tmp_path) as service:
+        _, preview = _item_for_asset(service.base_url, "coherence")
+        path = _view_path(preview)
+        assert _request(service.base_url, path + "values/zarr.json")[0] == 200
+        thread = threading.Thread(
+            target=lambda: _request(service.base_url, path + "values/c/0/0"),
+            daemon=True,
+        )
+        thread.start()
+        assert entered.wait(5)
+        service.stop()
+        thread.join(5)
+        assert not thread.is_alive()
+        assert children[0].poll() is not None
+        assert service._runtime.is_terminated()
+
+
+def test_stop_waits_for_in_progress_worker_registration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A worker spawned concurrently with stop is registered and reaped."""
+    import subprocess
+    import sys
+    import threading
+    from faninsar.stack import _stac_radar_worker as worker
+
+    _workspace(tmp_path)
+    spawning, release = threading.Event(), threading.Event()
+    children = []
+    original = subprocess.Popen
+
+    def slow_spawn(*args: Any, **kwargs: Any) -> Any:
+        spawning.set()
+        assert release.wait(5)
+        child = original(
+            [sys.executable, "-c", "import time; time.sleep(60)"], **kwargs
+        )
+        children.append(child)
+        return child
+
+    monkeypatch.setattr(worker.subprocess, "Popen", slow_spawn)
+    monkeypatch.setattr(stac_service, "_STOP_TIMEOUT", 2)
+    with _running_service(tmp_path) as service:
+        _, preview = _item_for_asset(service.base_url, "coherence")
+        request_thread = threading.Thread(
+            target=lambda: _request(
+                service.base_url, _view_path(preview) + "values/zarr.json"
+            ),
+            daemon=True,
+        )
+        request_thread.start()
+        assert spawning.wait(5)
+        stopper = threading.Thread(target=service.stop)
+        stopper.start()
+        release.set()
+        stopper.join(5)
+        request_thread.join(5)
+        assert not stopper.is_alive() and not request_thread.is_alive()
+        assert children and children[0].poll() is not None
+        assert service._runtime.is_terminated()
+
+
+def test_stale_refresh_cleanup_preserves_current_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Out-of-order refresh cleanup cannot erase a current failure."""
+    _workspace(tmp_path)
+    with _running_service(tmp_path) as service:
+        provider = service._runtime._app[stac_service._RADAR_KEY]
+        old_index = service._state.snapshot()
+        service.refresh()
+        item, preview = _item_for_asset(service.base_url, "coherence")
+
+        def fail(*args: Any, **kwargs: Any) -> Any:
+            raise radar.RadarUnavailableError("backend-shape-mismatch", 503)
+
+        monkeypatch.setattr(radar.RadarProvider, "read_chunk", fail)
+        assert (
+            _request(service.base_url, _view_path(preview) + "values/c/0/0")[0] == 503
+        )
+        provider.advance(old_index)
+        current = _json(service.base_url, f"/items/{item['id']}")
+        assert "coherence_lazy_geo" not in current["assets"]
+        assert (
+            current["assets"]["coherence"]["faninsar:view_unavailable"]
+            == "backend-shape-mismatch"
+        )
+
+
+def test_derived_iq_served_over_http_to_gdal(tmp_path: Path) -> None:
+    """GDAL reads labeled I/Q and shared validity from a real live service."""
+    _reference, _secondary, ifg = _workspace(tmp_path)
+    support = np.ones((SIZE, SIZE), dtype=bool)
+    support[2, 3] = False
+    rows, cols = np.indices((SIZE, SIZE))
+    complex_values = (rows + 1j * cols).astype(np.complex64)
+    _add_assets(ifg, {"valid_mask": support, "complex": complex_values})
+    with _running_service(tmp_path) as service:
+        item, _native = _item_for_asset(service.base_url, "complex")
+        iq = next(
+            asset
+            for asset in item["assets"].values()
+            if asset.get("faninsar:dataset_variable") == "complex_iq"
+        )
+        assert iq["faninsar:source_asset"] == "complex"
+        import os
+        import subprocess
+        import sys
+
+        code = """
+import json, sys
+import rasterio
+from rasterio.windows import Window
+with rasterio.Env(GDAL_PAM_ENABLED='NO'):
+    with rasterio.open(sys.argv[1]) as ds:
+        print(json.dumps({'count': ds.count, 'tags': ds.tags(),
+          'values': ds.read(window=Window(0,0,4,4)).tolist(),
+          'masks': ds.read_masks(window=Window(0,0,4,4)).tolist(),
+          'edge': ds.read(window=Window(ds.width-3,ds.height-3,3,3)).tolist(),
+          'transform': list(ds.transform), 'crs': str(ds.crs)}))
+"""
+        environment = dict(os.environ)
+        environment.pop("PROJ_DATA", None)
+        environment.pop("PROJ_LIB", None)
+        result = subprocess.run(
+            [sys.executable, "-c", code, iq["faninsar:gdal_uri"]],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=30,
+            env=environment,
+        )
+        data = json.loads(result.stdout)
+        assert data["count"] == 2
+        assert data["tags"]["band_names"] == "{I,Q}"
+        values = np.asarray(data["values"])
+        masks = np.asarray(data["masks"])
+        assert values[0, 0, 0] == 0
+        assert values[1, 0, 0] == 0
+        assert masks[:, 0, 0].tolist() == [255, 255]
+        assert masks[:, 2, 3].tolist() == [0, 0]
+        np.testing.assert_allclose(
+            values[0, :2, :2] + 1j * values[1, :2, :2], complex_values[:2, :2]
+        )
+        edge = np.asarray(data["edge"])
+        np.testing.assert_allclose(edge[0] + 1j * edge[1], complex_values[-3:, -3:])
+        assert data["crs"] == "None"
+        assert data["transform"][:6] == [1.0, 0.0, -0.5, 0.0, 1.0, -0.5]
+
+
+def test_derived_chunk_mutation_is_rejected_until_refresh(tmp_path: Path) -> None:
+    """A stable receipt cannot make changed image or support bytes reuse a URL."""
+    import zarr
+
+    _reference, _secondary, ifg = _workspace(tmp_path)
+    _add_assets(ifg, {"valid_mask": np.ones((SIZE, SIZE), dtype=bool)})
+    with _running_service(tmp_path) as service:
+        item, _ = _item_for_asset(service.base_url, "complex")
+        iq = next(
+            asset
+            for asset in item["assets"].values()
+            if asset.get("faninsar:dataset_variable") == "complex_iq"
+        )
+        path = urllib.parse.urlsplit(iq["href"]).path
+        chunk = f"{path}values/c/0/0/0"
+        assert _request(service.base_url, chunk)[0] == 200
+        source = zarr.open_array(ifg.path / "complex.zarr", mode="r+")
+        source[0, 0] = np.complex64(7 + 2j)
+        assert _request(service.base_url, chunk)[0] in {404, 503}
+        service.refresh()
+        assert _request(service.base_url, chunk)[0] == 404
+        item, _ = _item_for_asset(service.base_url, "complex")
+        iq = next(
+            asset
+            for asset in item["assets"].values()
+            if asset.get("faninsar:dataset_variable") == "complex_iq"
+        )
+        updated = urllib.parse.urlsplit(iq["href"]).path
+        assert updated != path
+        status, _, payload = _request(service.base_url, f"{updated}values/c/0/0/0")
+        assert status == 200
+        assert np.frombuffer(payload, dtype="<f4")[0] == 7
+        support = zarr.open_array(ifg.path / "valid_mask.zarr", mode="r+")
+        support[0, 0] = False
+        assert _request(service.base_url, f"{updated}validity/c/0/0")[0] in {404, 503}
+
+
+@pytest.mark.parametrize("changed", ["source", "support", "sparse"])
+def test_derived_stale_identity_rejected_for_all_paths(
+    tmp_path: Path, changed: str
+) -> None:
+    """Changing any registered key withdraws the whole virtual identity."""
+    import zarr
+
+    _reference, _secondary, ifg = _workspace(tmp_path)
+    _add_assets(ifg, {"valid_mask": np.ones((SIZE, SIZE), dtype=bool)})
+    with _running_service(tmp_path) as service:
+        item, _ = _item_for_asset(service.base_url, "complex")
+        iq = next(
+            asset
+            for asset in item["assets"].values()
+            if asset.get("faninsar:dataset_variable") == "complex_iq"
+        )
+        path = urllib.parse.urlsplit(iq["href"]).path
+        paths = (
+            "",
+            "zarr.json",
+            "values/zarr.json",
+            "validity/zarr.json",
+            "x/zarr.json",
+            "x/c/0",
+            "values/c/0/0/0",
+            "validity/c/0/0",
+        )
+        _, headers, _ = _request(service.base_url, path + "values/zarr.json")
+        etag = headers["etag"]
+        for relative in paths:
+            assert _request(service.base_url, path + relative)[0] == 200
+            assert _request(service.base_url, path + relative, method="HEAD")[0] == 200
+        if changed == "sparse":
+            extra = ifg.path / "complex.zarr" / "c" / "99" / "99"
+            extra.parent.mkdir(parents=True, exist_ok=True)
+            extra.write_bytes(b"new sparse key")
+        else:
+            name = "complex" if changed == "source" else "valid_mask"
+            array = zarr.open_array(ifg.path / f"{name}.zarr", mode="r+")
+            array[-1, -1] = np.complex64(7 + 2j) if changed == "source" else False
+        for relative in paths:
+            for method in ("GET", "HEAD"):
+                assert (
+                    _request(service.base_url, path + relative, method=method)[0] == 404
+                )
+        assert (
+            _request(
+                service.base_url,
+                path + "values/zarr.json",
+                headers={"If-None-Match": etag},
+            )[0]
+            == 404
+        )
+        current = next(
+            feature
+            for feature in _features(service.base_url)
+            if feature["id"] == item["id"]
+        )
+        assert not any(
+            asset.get("faninsar:dataset_variable")
+            for asset in current["assets"].values()
+        )
+        assert current["properties"]["faninsar:derived_errors"]
+        service.refresh()
+        assert _request(service.base_url, path + "zarr.json")[0] == 404
+
+
+@pytest.mark.parametrize(
+    "operation, relative", [("metadata", "zarr.json"), ("coordinate_chunk", "x/c/0")]
+)
+def test_derived_metadata_failure_is_isolated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str, relative: str
+) -> None:
+    """Backend failures withdraw one view but leave unrelated views accessible."""
+    from faninsar.stack import _stac_derived
+
+    _reference, _secondary, ifg = _workspace(tmp_path)
+    _add_assets(ifg, {"valid_mask": np.ones((SIZE, SIZE), dtype=bool)})
+    with _running_service(tmp_path) as service:
+        item, _ = _item_for_asset(service.base_url, "complex")
+        views = [
+            asset
+            for asset in item["assets"].values()
+            if asset.get("faninsar:dataset_variable")
+        ]
+        failed = next(
+            asset
+            for asset in views
+            if asset["faninsar:dataset_variable"] == "amplitude"
+        )
+        other = next(
+            asset
+            for asset in views
+            if asset["faninsar:dataset_variable"] == "complex_iq"
+        )
+        path = _view_path(failed)
+        with monkeypatch.context() as patch:
+
+            def fail(*_args: Any, **_kwargs: Any) -> Any:
+                raise RuntimeError("injected view failure")  # noqa: EM101, TRY003
+
+            patch.setattr(_stac_derived, operation, fail)
+            assert _request(service.base_url, path + relative)[0] == 503
+        assert _request(service.base_url, path + "zarr.json")[0] == 404
+        assert _request(service.base_url, _view_path(other) + "zarr.json")[0] == 200
+        current = next(
+            feature
+            for feature in _features(service.base_url)
+            if feature["id"] == item["id"]
+        )
+        assert failed not in current["assets"].values()
+        assert other in current["assets"].values()
+
+
+def test_derived_failure_registry_is_bounded_and_generation_scoped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Failure overflow fails closed and late old-generation failures are ignored."""
+    first = SimpleNamespace(records=[], generation="first")
+    second = SimpleNamespace(records=[], generation="second")
+    state = stac_service._IndexState(first, tmp_path)
+    generation = state.derived(first, "unused")[0]
+    monkeypatch.setattr(stac_service, "_MAX_DERIVED_KEYS", 1)
+    state.fail_derived(first, generation, "one")
+    state.fail_derived(first, generation, "one")
+    assert not state.derived_failed(first, generation, "two")
+    state.fail_derived(first, generation, "two")
+    assert state.derived_failed(first, generation, "three")
+    state.swap(second)
+    new_generation = state.derived(second, "unused")[0]
+    state.fail_derived(first, generation, "late")
+    assert not state.derived_failed(second, new_generation, "late")
+
+
+def test_corrupt_registered_support_is_reported_per_item(tmp_path: Path) -> None:
+    """Malformed registered support is an explicit Item diagnostic."""
+    _reference, _secondary, ifg = _workspace(tmp_path)
+    _add_assets(ifg, {"valid_mask": np.ones((SIZE, SIZE), dtype=bool)})
+    (ifg.path / "valid_mask.zarr" / "zarr.json").write_text("{broken")
+    with _running_service(tmp_path) as service:
+        item, _ = _item_for_asset(service.base_url, "complex")
+        assert {
+            "source_asset": "valid_mask",
+            "reason": "corrupt-zarr-metadata",
+        } in item["properties"]["faninsar:derived_errors"]
+        assert not any(
+            asset.get("faninsar:dataset_variable") == "complex_iq"
+            for asset in item["assets"].values()
+        )
+
+
+def test_derived_inventory_limit_reports_unavailable_sources(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A bounded inventory fails closed with a public diagnostic."""
+    _reference, _secondary, ifg = _workspace(tmp_path)
+    _add_assets(ifg, {"valid_mask": np.ones((SIZE, SIZE), dtype=bool)})
+    monkeypatch.setattr(stac_service, "_MAX_DERIVED_KEYS", 1)
+    with _running_service(tmp_path) as service:
+        item, _ = _item_for_asset(service.base_url, "complex")
+        errors = item["properties"]["faninsar:derived_errors"]
+        assert any(error["reason"] == "zarr-inventory-limit" for error in errors)
+        assert not any(
+            asset.get("faninsar:dataset_variable") == "complex_iq"
+            for asset in item["assets"].values()
+        )
+
+
+def test_mismatched_support_metadata_is_not_silently_omitted(tmp_path: Path) -> None:
+    """A declared support array on a different grid is reported as invalid."""
+    _reference, _secondary, ifg = _workspace(tmp_path)
+    _add_assets(ifg, {"valid_mask": np.ones((SIZE, SIZE), dtype=bool)})
+    metadata_path = ifg.path / "valid_mask.zarr" / "zarr.json"
+    document = json.loads(metadata_path.read_text())
+    document["shape"] = [1, 1]
+    metadata_path.write_text(json.dumps(document))
+    with _running_service(tmp_path) as service:
+        item, _ = _item_for_asset(service.base_url, "complex")
+        assert {
+            "source_asset": "valid_mask",
+            "reason": "invalid-support-metadata",
+        } in item["properties"]["faninsar:derived_errors"]

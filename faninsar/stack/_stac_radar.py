@@ -22,9 +22,11 @@ import html
 import json
 import math
 import threading
+import weakref
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from importlib import import_module
 from typing import Any
 from urllib.parse import quote, unquote
 
@@ -128,6 +130,7 @@ class _CachedView:
 
     fingerprint: str
     view: Any
+    index_ref: Any = None
     lock: threading.Lock = field(default_factory=threading.Lock)
     chunks: OrderedDict[str, bytes] = field(default_factory=OrderedDict)
     chunk_bytes: int = 0
@@ -218,6 +221,15 @@ class RadarResolution:
         return rows * cols * np.dtype(self.data_type).itemsize
 
 
+def _backend_available() -> bool:
+    """Check whether the lazy backend is importable without opening a warp."""
+    try:
+        import_module("faninsar.processing.geocoding.lazyview")
+    except ImportError:
+        return False
+    return True
+
+
 class RadarProvider:
     """Discover, cache, and serve lazy radar geolocation previews.
 
@@ -249,6 +261,7 @@ class RadarProvider:
         receipt_valid: Callable[[Any], bool],
         receipt_fingerprint: Callable[[Any], str],
         open_view: Callable[[_Discovery], Any] | None = None,
+        current_index: Callable[[], Any] | None = None,
         block_size: int = _BLOCK_SIZE,
         max_geolocation_pixels: int = _MAX_GEOLOCATION_PIXELS,
         max_views: int = _MAX_POSITIVE_VIEWS,
@@ -259,24 +272,32 @@ class RadarProvider:
         self._receipt_valid = receipt_valid
         self._receipt_fingerprint = receipt_fingerprint
         self._open_view = open_view or (
-            lambda discovery: _open_backend_view(
+            lambda discovery: self._open_worker(
                 discovery, block_size, max_geolocation_pixels
             )
         )
+        self._current_index = current_index
+        self._pending_workers: dict[int, Any] = {}
         self._block_size = block_size
         self._max_geolocation_pixels = max_geolocation_pixels
         self._max_views = max(1, max_views)
         self._chunk_cache_bytes = max(0, chunk_cache_bytes)
         self._lock = threading.Lock()
         self._open_lock = threading.Lock()
+        self._spawn_lock = threading.Lock()
         self._views: OrderedDict[tuple[str, str], _CachedView] = OrderedDict()
+        self._failures: OrderedDict[tuple[int, str, str, str], tuple[Any, str, int]] = (
+            OrderedDict()
+        )
         self._index: Any | None = None
         self._by_write_id: dict[str, Any] = {}
         self._closed = False
 
     # -- Item presentation -------------------------------------------------
 
-    def augment_item(self, record: Any, item: dict[str, Any], index: Any) -> None:
+    def augment_item(
+        self, record: Any, item: dict[str, Any], index: Any, *, lazy_view: bool = False
+    ) -> None:
         """Add lazy radar previews or stable diagnostics to one HTTP Item.
 
         Only metadata and source provenance are resolved here. No backend
@@ -302,6 +323,16 @@ class RadarProvider:
             if not isinstance(source_asset, dict):
                 continue
             discovery, diagnostic = self._classify(index, record, source_key)
+            if discovery is not None and not _backend_available():
+                discovery = None
+                diagnostic = RadarDiagnostic("backend-unavailable")
+            if discovery is not None:
+                failure = self._failure(
+                    index, record, source_key, discovery.fingerprint
+                )
+                if failure is not None:
+                    discovery = None
+                    diagnostic = RadarDiagnostic(failure.reason)
             if discovery is None:
                 if diagnostic is not None and not (
                     kind == "scene"
@@ -312,14 +343,118 @@ class RadarProvider:
                     document["faninsar:view_unavailable"] = diagnostic.reason
                     assets[source_key] = document
                 continue
-            assets[source_key] = _preview_asset_for(
+            preview = _preview_asset_for(
                 source_asset,
                 source_key,
                 self._base_url,
                 str(record.public_id),
             )
+            if lazy_view:
+                assets[source_key] = preview
+            else:
+                preview_key = f"{source_key}_lazy_geo"
+                while preview_key in assets:
+                    preview_key += "_view"
+                assets[preview_key] = preview
 
     # -- HTTP resolution ---------------------------------------------------
+
+    def _failure(
+        self, index: Any, record: Any, source_key: str, fingerprint: str
+    ) -> RadarUnavailableError | None:
+        """Return a failure only for the same index and source version."""
+        key = (id(index), str(record.public_id), source_key, fingerprint)
+        with self._lock:
+            entry = self._failures.get(key)
+            if entry is not None and entry[0]() is index:
+                return RadarUnavailableError(entry[1], entry[2])
+        return None
+
+    def mark_unavailable(
+        self,
+        index: Any,
+        record: Any,
+        source_key: str,
+        fingerprint: str,
+        error: RadarUnavailableError,
+    ) -> None:
+        """Withdraw a failed preview for this exact index and source version."""
+        key = (id(index), str(record.public_id), source_key, fingerprint)
+        with self._lock:
+            if self._closed or (
+                self._current_index is not None and self._current_index() is not index
+            ):
+                return
+            index_ref = weakref.ref(index) if index is not None else lambda: None
+            self._failures[key] = (index_ref, error.reason, error.status)
+            self._failures.move_to_end(key)
+
+    def advance(self, index: Any) -> None:
+        """Discard obsolete failures and metadata maps after an index swap."""
+        with self._lock:
+            if self._current_index is not None and self._current_index() is not index:
+                return
+            self._failures = OrderedDict(
+                (key, value)
+                for key, value in self._failures.items()
+                if value[0]() is index
+            )
+            if self._index is not index:
+                self._index = None
+                self._by_write_id = {}
+
+    def _open_worker(
+        self, discovery: _Discovery, block_size: int, max_pixels: int
+    ) -> Any:
+        """Track a default worker before its potentially blocking open."""
+        started_workers: list[Any] = []
+        spawn_released = False
+        self._spawn_lock.acquire()
+
+        def started(worker: Any) -> None:
+            nonlocal spawn_released
+            try:
+                with self._lock:
+                    if self._closed:
+                        worker.abort()
+                        reason = "backend-unavailable"
+                        raise RadarUnavailableError(reason, 503, "service stopped")
+                    self._pending_workers[id(worker)] = worker
+                    started_workers.append(worker)
+            finally:
+                spawn_released = True
+                self._spawn_lock.release()
+
+        try:
+            with self._lock:
+                if self._closed:
+                    _unavailable("backend-unavailable", 503, "service stopped")
+            return _open_backend_view(
+                discovery, block_size, max_pixels, on_start=started
+            )
+        except BaseException:
+            with self._lock:
+                for worker in started_workers:
+                    self._pending_workers.pop(id(worker), None)
+            raise
+        finally:
+            if not spawn_released:
+                self._spawn_lock.release()
+
+    def cancel(self) -> None:
+        """Interrupt running default workers before server shutdown waits."""
+        with self._spawn_lock, self._lock:
+            self._closed = True
+            workers = list(self._pending_workers.values()) + [
+                cached.view for cached in self._views.values()
+            ]
+        for worker in workers:
+            abort = getattr(worker, "abort", None)
+            if callable(abort):
+                abort()
+        for worker in workers:
+            if callable(getattr(worker, "abort", None)):
+                worker.close()
 
     def resolve(
         self, index: Any, record: Any, source_key: str
@@ -335,28 +470,53 @@ class RadarProvider:
         discovery, _diagnostic = self._classify(index, record, source_key)
         if discovery is None:
             return None
+        failure = self._failure(index, record, source_key, discovery.fingerprint)
+        if failure is not None:
+            raise failure
         key = (str(record.public_id), source_key)
-        cached = self._current(key, discovery.fingerprint)
+        cached = self._current(key, discovery.fingerprint, index)
         if cached is None:
             with self._open_lock:
-                cached = self._current(key, discovery.fingerprint)
+                cached = self._current(key, discovery.fingerprint, index)
                 if cached is None:
                     try:
                         view = self._open_view(discovery)
-                    except RadarUnavailableError:
-                        raise
                     except Exception as error:
-                        raise _open_failure(error) from error
-                    cached = _CachedView(fingerprint=discovery.fingerprint, view=view)
+                        failure = (
+                            error
+                            if isinstance(error, RadarUnavailableError)
+                            else _open_failure(error)
+                        )
+                        self.mark_unavailable(
+                            index, record, source_key, discovery.fingerprint, failure
+                        )
+                        if failure is error:
+                            raise
+                        raise failure from error
+                    cached = _CachedView(
+                        fingerprint=discovery.fingerprint,
+                        view=view,
+                        index_ref=weakref.ref(index)
+                        if index is not None
+                        else lambda: None,
+                    )
                     self._install(key, cached)
         try:
             shape, transform, data_type, fill_value, chunk_shape = _view_contract(
                 cached.view
             )
-        except RadarUnavailableError:
-            raise
         except Exception as error:
-            raise _open_failure(error) from error
+            failure = (
+                error
+                if isinstance(error, RadarUnavailableError)
+                else _open_failure(error)
+            )
+            self.mark_unavailable(
+                index, record, source_key, discovery.fingerprint, failure
+            )
+            if failure is error:
+                raise
+            raise failure from error
         return RadarResolution(
             source_key=source_key,
             fingerprint=discovery.fingerprint,
@@ -414,6 +574,7 @@ class RadarProvider:
             self._closed = True
             views = list(self._views.values())
             self._views.clear()
+            self._failures.clear()
         for cached in views:
             cached.close()
 
@@ -432,15 +593,23 @@ class RadarProvider:
             cached.chunks[key] = payload
             cached.chunk_bytes += len(payload)
 
-    def _current(self, key: tuple[str, str], fingerprint: str) -> _CachedView | None:
+    def _current(
+        self, key: tuple[str, str], fingerprint: str, index: Any
+    ) -> _CachedView | None:
         """Return the cached handle when its fingerprint is still current."""
         with self._lock:
-            if self._closed:
+            if self._closed or (
+                self._current_index is not None and self._current_index() is not index
+            ):
                 return None
             cached = self._views.get(key)
             if cached is None:
                 return None
-            if cached.fingerprint == fingerprint and not cached.closed:
+            if (
+                cached.fingerprint == fingerprint
+                and cached.index_ref() is index
+                and not cached.closed
+            ):
                 self._views.move_to_end(key)
                 return cached
         cached.close()
@@ -453,7 +622,11 @@ class RadarProvider:
         """Install one opened handle and close the least recently used one."""
         evicted: _CachedView | None = None
         with self._lock:
-            if self._closed:
+            self._pending_workers.pop(id(cached.view), None)
+            if self._closed or (
+                self._current_index is not None
+                and self._current_index() is not cached.index_ref()
+            ):
                 evicted = cached
             else:
                 self._views[key] = cached
@@ -596,8 +769,9 @@ class RadarProvider:
             str(record.write_id): record for record in getattr(index, "records", ())
         }
         with self._lock:
-            self._index = index
-            self._by_write_id = mapping
+            if self._current_index is None or self._current_index() is index:
+                self._index = index
+                self._by_write_id = mapping
         return mapping
 
 
@@ -1177,6 +1351,19 @@ def manifest_html(public_id: str, source_key: str) -> bytes:
 
 
 def _open_backend_view(
+    discovery: _Discovery,
+    block_size: int = _BLOCK_SIZE,
+    max_geolocation_pixels: int = _MAX_GEOLOCATION_PIXELS,
+    *,
+    on_start: Callable[[Any], None] | None = None,
+) -> Any:
+    """Open GDAL in a separate interpreter to avoid client mutex cycles."""
+    from faninsar.stack._stac_radar_worker import WorkerView
+
+    return WorkerView(discovery, block_size, max_geolocation_pixels, on_start=on_start)
+
+
+def _open_local_backend_view(
     discovery: _Discovery,
     block_size: int = _BLOCK_SIZE,
     max_geolocation_pixels: int = _MAX_GEOLOCATION_PIXELS,

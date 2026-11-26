@@ -83,7 +83,7 @@ class StacCollection:
     interval: tuple[datetime, datetime]
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, weakref_slot=True)
 class StacIndex:
     """One immutable generation of normalized records and their catalog view."""
 

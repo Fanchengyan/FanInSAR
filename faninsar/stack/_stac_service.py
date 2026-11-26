@@ -14,6 +14,7 @@ import hashlib
 import json
 import math
 import os
+import secrets
 import socket
 import stat
 import threading
@@ -28,7 +29,9 @@ from pathlib import Path
 from typing import Any, Self
 from urllib.parse import quote, unquote, urlencode
 
+from faninsar.io.stac import browse
 from faninsar.logging import setup_logger
+from faninsar.stack import _stac_derived as derived
 from faninsar.stack import _stac_georef as georef
 from faninsar.stack import _stac_radar as radar
 
@@ -780,6 +783,284 @@ def _receipt_fingerprint(work_dir: Path, record: Any) -> str:
         os.close(product_fd)
 
 
+def _derived_receipt_fingerprint(work_dir: Path, record: Any) -> str:  # noqa: PLR0911
+    """Reject a current receipt that differs from the indexed scientific record."""
+    fingerprint = _receipt_fingerprint(work_dir, record)
+    if not fingerprint:
+        return ""
+    descriptor = None
+    product_fd = None
+    try:
+        product_fd = _open_directory(work_dir, _product_parts(work_dir, record))
+        descriptor, info = _open_at(product_fd, "item.json", directory=False)
+        if info.st_size > _MAX_ITEM_BYTES:
+            return ""
+        data = _read_bounded(descriptor, _MAX_ITEM_BYTES)
+        if data is None or hashlib.sha256(data).hexdigest() != fingerprint:
+            return ""
+        raw = _strict_loads(data)
+        raw_properties = raw.get("properties", {})
+        indexed_properties = record.item.get("properties", {})
+        if not isinstance(raw_properties, Mapping) or not isinstance(
+            indexed_properties, Mapping
+        ):
+            return ""
+        normalized_fields = {
+            "faninsar:family",
+            "faninsar:source_item",
+            "faninsar:source_item_id",
+            "faninsar:temporal_precision",
+        }
+        raw_keys = {key for key in raw_properties if key.startswith("faninsar:")}
+        indexed_keys = {
+            key
+            for key in indexed_properties
+            if key.startswith("faninsar:") and key not in normalized_fields
+        }
+        if raw_keys - normalized_fields != indexed_keys:
+            return ""
+        for key in raw_keys - normalized_fields:
+            if _jsonable(indexed_properties.get(key)) != raw_properties[key]:
+                return ""
+        raw_assets = raw.get("assets", {})
+        indexed_assets = record.item.get("assets", {})
+        if (
+            not isinstance(raw_assets, Mapping)
+            or not isinstance(indexed_assets, Mapping)
+            or set(raw_assets) != set(indexed_assets)
+        ):
+            return ""
+        product_dir = _product_directory(work_dir, record)
+        for key, asset in raw_assets.items():
+            if not isinstance(asset, Mapping) or key not in record.asset_paths:
+                return ""
+            href = asset.get("href")
+            if not isinstance(href, str):
+                return ""
+            resolved = Path(os.path.normpath(product_dir / href))
+            registered = Path(record.asset_paths[key])
+            if not registered.is_absolute():
+                registered = product_dir / registered
+            if resolved != Path(os.path.normpath(registered)):
+                return ""
+            indexed = indexed_assets[key]
+            if not isinstance(indexed, Mapping) or any(
+                _jsonable(indexed.get(name)) != value
+                for name, value in asset.items()
+                if name != "href"
+            ):
+                return ""
+        return (
+            fingerprint if _receipt_fingerprint(work_dir, record) == fingerprint else ""
+        )
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        _UnsafeAssetPathError,
+        _IdentityMismatchError,
+    ):
+        return ""
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
+        if product_fd is not None:
+            os.close(product_fd)
+
+
+_MAX_DERIVED_KEYS = 100_000
+_MAX_DERIVED_KEY_BYTES = 8 * 1024 * 1024
+
+
+class _DerivedInventoryLimitError(Exception):
+    """The service generation exceeded its bounded metadata inventory."""
+
+
+@dataclass(frozen=True, slots=True)
+class _DerivedAssetSnapshot:
+    """Bounded file identity inventory, containing no scientific payload."""
+
+    keys: Mapping[str, tuple[int, int, int, int, int]]
+    fingerprint: str
+    key_bytes: int
+    entry_count: int
+
+
+def _file_identity(info: os.stat_result) -> tuple[int, int, int, int, int]:
+    """Return metadata identity including in-place modification times."""
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _snapshot_derived_asset(
+    work_dir: Path,
+    record: Any,
+    asset_key: str,
+    *,
+    max_keys: int | None = None,
+    max_bytes: int | None = None,
+) -> _DerivedAssetSnapshot:
+    """Walk one registered store by no-follow descriptors and capture key metadata."""
+    if max_keys is None:
+        max_keys = _MAX_DERIVED_KEYS
+    if max_bytes is None:
+        max_bytes = _MAX_DERIVED_KEY_BYTES
+    product_fd = _open_directory(work_dir, _product_parts(work_dir, record))
+    root_fd = None
+    keys: dict[str, tuple[int, int, int, int, int]] = {}
+    try:
+        if _read_write_id(product_fd) != str(record.write_id):
+            raise _UnsafeAssetPathError("stale")  # noqa: EM101
+        root_fd, _ = _open_parts(
+            product_fd,
+            _asset_root_parts(work_dir, record, asset_key),
+            final_directory=True,
+        )
+        pending: list[tuple[str, ...]] = [()]
+        count = 0
+        key_bytes = 0
+        while pending:
+            parts = pending.pop()
+            directory = (
+                os.dup(root_fd)
+                if not parts
+                else _open_parts(root_fd, parts, final_directory=True)[0]
+            )
+            try:
+                with os.scandir(directory) as entries:
+                    for entry in entries:
+                        count += 1
+                        if count > max_keys:
+                            raise _DerivedInventoryLimitError("inventory limit")  # noqa: EM101, TRY003
+                        child_parts = (*parts, entry.name)
+                        key = "/".join(child_parts)
+                        key_bytes += len(key.encode("utf-8"))
+                        if key_bytes > max_bytes:
+                            raise _DerivedInventoryLimitError("inventory limit")  # noqa: EM101, TRY003
+                        if len(child_parts) > 64 or len(key) > 4096:
+                            raise _UnsafeAssetPathError("unsafe store key")  # noqa: EM101, TRY003
+                        info = entry.stat(follow_symlinks=False)
+                        if stat.S_ISDIR(info.st_mode):
+                            pending.append(child_parts)
+                        elif stat.S_ISREG(info.st_mode):
+                            keys[key] = _file_identity(info)
+                        else:
+                            raise _UnsafeAssetPathError("unsafe store entry")  # noqa: EM101, TRY003
+            finally:
+                os.close(directory)
+        if _read_write_id(product_fd) != str(record.write_id):
+            raise _UnsafeAssetPathError("stale")  # noqa: EM101
+        digest = hashlib.sha256(
+            _strict_dumps(sorted(keys.items())).encode()
+        ).hexdigest()
+        return _DerivedAssetSnapshot(keys, digest, key_bytes, count)
+    finally:
+        if root_fd is not None:
+            os.close(root_fd)
+        os.close(product_fd)
+
+
+def _derived_asset_keys(record: Any) -> set[str]:
+    """Return declared source and support assets without reading their data."""
+    assets = record.item.get("assets", {})
+    if not isinstance(assets, Mapping):
+        return set()
+    if str(record.kind) == "ifg" and "complex" in assets:
+        return {key for key in ("complex", "valid_mask") if key in record.asset_paths}
+    if str(record.kind) != "scene":
+        return set()
+    result = set()
+    for key, asset in assets.items():
+        if (
+            isinstance(key, str)
+            and isinstance(asset, Mapping)
+            and asset.get("faninsar:role") == "slc"
+        ):
+            result.update(
+                name for name in (key, f"{key}.valid") if name in record.asset_paths
+            )
+    return result
+
+
+def _read_derived_source_key(
+    work_dir: Path,
+    record: Any,
+    asset_key: str,
+    key: str,
+    receipt: str,
+    snapshot: _DerivedAssetSnapshot | None = None,
+) -> bytes | None:
+    """Read one registered Zarr key against a captured product receipt.
+
+    Missing chunk keys remain missing, while unsafe or stale access raises.
+    Every open uses the pinned descriptor and no-follow asset machinery.
+    """
+    if not receipt or _derived_receipt_fingerprint(work_dir, record) != receipt:
+        message = "stale product receipt"
+        logger.error(message)
+        raise _UnsafeAssetPathError(message)
+    if asset_key not in record.asset_paths:
+        message = "unregistered source asset"
+        logger.error(message)
+        raise _UnsafeAssetPathError(message)
+    _safe_asset_parts(key)
+    product_fd = _open_directory(work_dir, _product_parts(work_dir, record))
+    descriptor: int | None = None
+    try:
+        if _read_write_id(product_fd) != str(record.write_id):
+            message = "stale product write id"
+            logger.error(message)
+            raise _UnsafeAssetPathError(message)
+        try:
+            descriptor, metadata = _open_asset(
+                work_dir, product_fd, record, asset_key, key
+            )
+        except FileNotFoundError:
+            if snapshot is not None and key in snapshot.keys:
+                raise _UnsafeAssetPathError("stale source key") from None  # noqa: EM101, TRY003
+            if _derived_receipt_fingerprint(work_dir, record) != receipt:
+                message = "stale product receipt"
+                logger.exception(message)
+                raise _UnsafeAssetPathError(message) from None
+            return None
+        if snapshot is not None and snapshot.keys.get(key) != _file_identity(metadata):
+            raise _UnsafeAssetPathError("stale source key")  # noqa: EM101, TRY003
+        limit = (
+            _MAX_ZARR_METADATA_BYTES
+            if key.rsplit("/", 1)[-1] in _ZARR_METADATA_NAMES
+            else 16 * 1024 * 1024
+        )
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_size > limit:
+            message = "invalid source key"
+            logger.error(message)
+            raise _UnsafeAssetPathError(message)
+        data = _read_bounded(descriptor, limit)
+        if data is None:
+            message = "source key exceeds limit"
+            logger.error(message)
+            raise _UnsafeAssetPathError(message)
+        if snapshot is not None:
+            current_fd, current_info = _open_asset(
+                work_dir, product_fd, record, asset_key, key
+            )
+            os.close(current_fd)
+            if snapshot.keys.get(key) != _file_identity(
+                current_info
+            ) or snapshot.keys.get(key) != _file_identity(os.fstat(descriptor)):
+                raise _UnsafeAssetPathError("stale source key")  # noqa: EM101, TRY003
+        if (
+            _read_write_id(product_fd) != str(record.write_id)
+            or _derived_receipt_fingerprint(work_dir, record) != receipt
+        ):
+            message = "stale product receipt"
+            logger.error(message)
+            raise _UnsafeAssetPathError(message)
+        return data
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
+        os.close(product_fd)
+
+
 def _build_georeferenced_zarr_view(
     record: Any, asset_key: str, metadata: Mapping[str, Any]
 ) -> Any | None:
@@ -1141,6 +1422,214 @@ def _http_targets(io: _StackIO, base_url: str, view_path: str) -> Any:
     return io.link_targets.for_http(base_url=base_url, view_path=view_path)
 
 
+_VIEW_TITLES = browse.VIEW_TITLES
+_VIEW_SUFFIXES = browse.VIEW_SUFFIXES
+
+
+def _has_lazy_preview(request: Any, index: Any, record: Any) -> bool:
+    """Check one record's preview metadata without reading image pixels."""
+    item = _render_http_item(request, record, "/", index=index)
+    return any(
+        isinstance(asset, dict)
+        and (
+            asset.get("faninsar:preview") is True
+            or asset.get("faninsar:coordinate_view") == "geographic"
+        )
+        for asset in item.get("assets", {}).values()
+    )
+
+
+def _browse_members(request: Any, index: Any) -> dict[str, list[Any]]:
+    """Classify persisted records and metadata-qualified lazy views."""
+    return browse.members(
+        index,
+        preview_available=lambda record: _has_lazy_preview(request, index, record),
+    )
+
+
+def _browse_path(view: str, family: str | None = None) -> str:
+    """Return the URL path of a coordinate branch or family."""
+    if family is None:
+        return f"/browse/{view}/catalog.json"
+    if view == "neutral":
+        return f"/catalogs/{quote(family, safe='')}.json"
+    return f"/browse/{view}/families/{quote(family, safe='')}.json"
+
+
+def _browse_root(request: Any, index: Any, document: dict[str, Any]) -> dict[str, Any]:
+    """Replace legacy duplicate children with populated coordinate paths."""
+    base = request.app[_BASE_URL_KEY]
+    members = _browse_members(request, index)
+    present = browse.populated(members)
+    links = [link for link in document["links"] if link.get("rel") != "child"]
+    if len(present) == 1:
+        view = present[0]
+        for family in sorted({record.family for record in members[view]}):
+            links.append(  # noqa: PERF401
+                {
+                    "rel": "child",
+                    "href": base + _browse_path(view, family),
+                    "type": _JSON_MEDIA_TYPE,
+                    "title": browse.family_title(view, family),
+                }
+            )
+    else:
+        for view in present:
+            links.append(  # noqa: PERF401
+                {
+                    "rel": "child",
+                    "href": base + _browse_path(view),
+                    "type": _JSON_MEDIA_TYPE,
+                    "title": _VIEW_TITLES[view],
+                }
+            )
+    links.extend(
+        {
+            "rel": "child",
+            "href": base + _browse_path("neutral", family),
+            "type": _JSON_MEDIA_TYPE,
+            "title": family,
+        }
+        for family in sorted({record.family for record in members["neutral"]})
+    )
+    document["links"] = links
+    return document
+
+
+def _browse_document(request: Any, view: str, family: str | None) -> dict[str, Any]:
+    """Render a populated coordinate branch or family Catalog."""
+    index = request.app[_STATE_KEY].snapshot()
+    base = request.app[_BASE_URL_KEY]
+    members = _browse_members(request, index)
+    if view not in members or not members[view]:
+        raise _ApiError(404, "NotFound", "unknown coordinate view")
+    records = members[view]
+    families = sorted({record.family for record in records})
+    if family is not None and family not in families:
+        raise _ApiError(404, "NotFound", "unknown coordinate family")
+    present = browse.populated(members)
+    path = _browse_path(view, family)
+    parent = (
+        "/"
+        if family is None or len(present) == 1 or view == "neutral"
+        else _browse_path(view)
+    )
+    links = [
+        {"rel": "root", "href": base + "/", "type": _JSON_MEDIA_TYPE},
+        {"rel": "self", "href": base + path, "type": _JSON_MEDIA_TYPE},
+        {"rel": "parent", "href": base + parent, "type": _JSON_MEDIA_TYPE},
+    ]
+    if family is None:
+        links.extend(
+            {
+                "rel": "child",
+                "href": base + _browse_path(view, name),
+                "type": _JSON_MEDIA_TYPE,
+                "title": browse.family_title(view, name),
+            }
+            for name in families
+        )
+        title = _VIEW_TITLES[view]
+    else:
+        selected = [record for record in records if record.family == family]
+        collections = [
+            collection
+            for collection in index.collections
+            if view == "geo" and collection.family == family
+        ]
+        covered = {
+            item_id for collection in collections for item_id in collection.item_ids
+        }
+        links.extend(
+            {
+                "rel": "child",
+                "href": base
+                + "/collections/"
+                + quote(collection.collection_id, safe=""),
+                "type": _JSON_MEDIA_TYPE,
+                "title": collection.collection_id,
+            }
+            for collection in collections
+        )
+        links.extend(
+            {
+                "rel": "item",
+                "href": f"{base}/browse/{view}/items/"
+                + quote(record.public_id, safe=""),
+                "type": _GEOJSON_MEDIA_TYPE,
+                "title": record.public_id,
+            }
+            for record in selected
+            if record.public_id not in covered
+        )
+        title = browse.family_title(view, family)
+    return {
+        "type": "Catalog",
+        "stac_version": "1.0.0",
+        "id": family
+        if view == "neutral" and family is not None
+        else f"{view}-{family or 'catalog'}",
+        "title": title,
+        "description": f"FanInSAR {title}.",
+        "links": links,
+    }
+
+
+async def _browse_branch(request: Any) -> Any:
+    return _json_response(
+        request.app[_WEB_KEY],
+        _browse_document(request, request.match_info["view"], None),
+    )
+
+
+async def _browse_family(request: Any) -> Any:
+    return _json_response(
+        request.app[_WEB_KEY],
+        _browse_document(
+            request, request.match_info["view"], request.match_info["family"]
+        ),
+    )
+
+
+async def _browse_item(request: Any) -> Any:
+    index = request.app[_STATE_KEY].snapshot()
+    view = request.match_info["view"]
+    public_id = request.match_info["public_id"]
+    record = index.record(public_id)
+    if record is None or view not in {"geo", "radar", "lazy", "neutral"}:
+        raise _ApiError(404, "NotFound", "unknown view item")
+    persisted_view = browse.coordinate_view(record)
+    if (view not in {"lazy", persisted_view}) or (
+        view == "lazy"
+        and (persisted_view != "radar" or not _has_lazy_preview(request, index, record))
+    ):
+        raise _ApiError(404, "NotFound", "unknown view item")
+    base = request.app[_BASE_URL_KEY]
+    path = f"/browse/{view}/items/{quote(public_id, safe='')}"
+    item = _render_http_item(
+        request, record, path, lazy_view=view == "lazy", native_view=view == "radar"
+    )
+    item["links"] = [
+        link for link in item["links"] if link.get("rel") not in {"self", "parent"}
+    ]
+    item["links"].extend(
+        [
+            {"rel": "self", "href": base + path, "type": _GEOJSON_MEDIA_TYPE},
+            {
+                "rel": "parent",
+                "href": base + _browse_path(view, record.family),
+                "type": _JSON_MEDIA_TYPE,
+            },
+            {
+                "rel": "canonical",
+                "href": f"{base}/items/{quote(public_id, safe='')}",
+                "type": _GEOJSON_MEDIA_TYPE,
+            },
+        ]
+    )
+    return _json_response(request.app[_WEB_KEY], item, media_type=_GEOJSON_MEDIA_TYPE)
+
+
 async def _landing(request: Any) -> Any:
     """Serve the API landing Catalog."""
     web = request.app[_WEB_KEY]
@@ -1205,7 +1694,7 @@ async def _landing(request: Any) -> Any:
     }
     if isinstance(root.get("title"), str):
         document["title"] = root["title"]
-    return _json_response(web, document)
+    return _json_response(web, _browse_root(request, index, document))
 
 
 async def _root_catalog(request: Any) -> Any:
@@ -1217,7 +1706,7 @@ async def _root_catalog(request: Any) -> Any:
     document = io.render_root_catalog(
         index, _http_targets(io, base_url, "/catalog.json")
     )
-    return _json_response(web, document)
+    return _json_response(web, _browse_root(request, index, document))
 
 
 async def _conformance(request: Any) -> Any:
@@ -1236,19 +1725,22 @@ async def _api(request: Any) -> Any:
 
 
 async def _family_catalog(request: Any) -> Any:
-    """Serve one family Catalog view."""
-    web = request.app[_WEB_KEY]
-    io = request.app[_IO_KEY]
-    index = request.app[_STATE_KEY].snapshot()
-    base_url = request.app[_BASE_URL_KEY]
+    """Serve the neutral family view for records without a known grid."""
     family = request.match_info["family"]
-    if family not in index.families():
-        raise _ApiError(404, "NotFound", f"unknown family: {family}")
-    view = f"/catalogs/{quote(family, safe='')}.json"
-    document = io.render_family_catalog(
-        index, family, _http_targets(io, base_url, view)
-    )
-    return _json_response(web, document)
+    index = request.app[_STATE_KEY].snapshot()
+    if any(record.family == family for record in browse.members(index)["neutral"]):
+        document = _browse_document(request, "neutral", family)
+    else:
+        if family not in index.families():
+            raise _ApiError(404, "NotFound", f"unknown family: {family}")
+        io = request.app[_IO_KEY]
+        base = request.app[_BASE_URL_KEY]
+        document = io.render_family_catalog(
+            index,
+            family,
+            _http_targets(io, base, f"/catalogs/{quote(family, safe='')}.json"),
+        )
+    return _json_response(request.app[_WEB_KEY], document)
 
 
 async def _collections(request: Any) -> Any:
@@ -1260,13 +1752,15 @@ async def _collections(request: Any) -> Any:
     rendered = []
     for collection in index.collections:
         collection_id = quote(str(collection.collection_id), safe="")
-        rendered.append(
-            io.render_collection(
-                collection,
-                index,
-                _http_targets(io, base_url, f"/collections/{collection_id}"),
-            )
+        document = io.render_collection(
+            collection,
+            index,
+            _http_targets(io, base_url, f"/collections/{collection_id}"),
         )
+        for link in document["links"]:
+            if link.get("rel") == "parent":
+                link["href"] = base_url + _browse_path("geo", collection.family)
+        rendered.append(document)
     document = {
         "collections": rendered,
         "links": [
@@ -1295,17 +1789,161 @@ async def _collection(request: Any) -> Any:
     document = io.render_collection(
         collection, index, _http_targets(io, base_url, view)
     )
+    for link in document["links"]:
+        if link.get("rel") == "parent":
+            link["href"] = base_url + _browse_path("geo", collection.family)
     return _json_response(web, document)
 
 
-def _render_http_item(request: Any, record: Any, view_path: str) -> dict[str, Any]:
+def _derived_geographic_context(request: Any, index: Any, record: Any) -> Any | None:
+    """Bind a scene or IFG to verified Reference geometry and input receipts."""
+    stack = request.app.get("faninsar:stac:stack")
+    if stack is None:
+        return None
+    from faninsar.interferograms.readers._stac_derived_geometry import (
+        context_for_reference,
+    )
+
+    by_write = {str(entry.write_id): entry for entry in index.records}
+    if str(record.kind) == "scene":
+        binding = radar._bind_scene(index, record, by_write)
+        if isinstance(binding, radar.RadarDiagnostic):
+            return None
+        _, reference = binding
+        dependencies = (record, reference)
+    elif str(record.kind) == "ifg":
+        binding = radar._bind(index, record, by_write)
+        if isinstance(binding, radar.RadarDiagnostic):
+            return None
+        _, ifg, reference = binding
+        inputs = radar._inputs(ifg)
+        primary = by_write.get(inputs.get("primary"))
+        secondary = by_write.get(inputs.get("secondary"))
+        if primary is None or secondary is None:
+            return None
+        dependencies = (record, primary, secondary, reference)
+    else:
+        return None
+    work_dir = request.app[_WORK_DIR_KEY]
+    return context_for_reference(
+        stack,
+        reference,
+        dependencies,
+        lambda target: _derived_receipt_fingerprint(work_dir, target),
+    )
+
+
+def _derived_inputs(
+    state: Any, index: Any, record: Any, work_dir: Path
+) -> tuple[str, dict, dict, list]:
+    """Revalidate bounded key identities and metadata without reading pixels."""
+    generation, snapshots, recorded_errors = state.derived(index, record.public_id)
+    errors = list(recorded_errors)
+    metadata = {}
+    receipt = _derived_receipt_fingerprint(work_dir, record)
+    if not generation or not receipt:
+        return generation, {}, {}, errors
+    admitted = {}
+    scanned_keys = 0
+    scanned_bytes = 0
+    for key, snapshot in snapshots.items():
+        try:
+            current = _snapshot_derived_asset(
+                work_dir,
+                record,
+                key,
+                max_keys=_MAX_DERIVED_KEYS - scanned_keys,
+                max_bytes=_MAX_DERIVED_KEY_BYTES - scanned_bytes,
+            )
+            scanned_keys += current.entry_count
+            scanned_bytes += current.key_bytes
+            if current.fingerprint != snapshot.fingerprint:
+                raise _UnsafeAssetPathError("stale source inventory")  # noqa: EM101, TRY003, TRY301
+            raw = _read_derived_source_key(
+                work_dir, record, key, "zarr.json", receipt, snapshot
+            )
+            document = _strict_loads(raw) if raw is not None else None
+            if not isinstance(document, dict) or document.get("zarr_format") != 3:
+                raise ValueError("invalid metadata")  # noqa: EM101, TRY003, TRY301
+            metadata[key] = document
+            admitted[key] = snapshot
+        except _DerivedInventoryLimitError:
+            errors.append({"source_asset": key, "reason": "zarr-inventory-limit"})
+            break
+        except (
+            OSError,
+            ValueError,
+            TypeError,
+            _UnsafeAssetPathError,
+            _IdentityMismatchError,
+        ):
+            errors.append(
+                {"source_asset": key, "reason": "stale-or-corrupt-zarr-source"}
+            )
+    return generation, admitted, metadata, errors
+
+
+def _render_http_item(
+    request: Any,
+    record: Any,
+    view_path: str,
+    *,
+    lazy_view: bool = False,
+    native_view: bool = False,
+    index: Any = None,
+) -> dict[str, Any]:
     """Render one Item and add supported derived Zarr view assets."""
     io = request.app[_IO_KEY]
     base_url = request.app[_BASE_URL_KEY]
     item = io.render_item(record, _http_targets(io, base_url, view_path))
-    index = request.app[_STATE_KEY].snapshot()
+    if index is None:
+        index = request.app[_STATE_KEY].snapshot()
     request.app[_GEOREF_KEY].augment_item(record, item, base_url, index.generation)
-    request.app[_RADAR_KEY].augment_item(record, item, index)
+    request.app[_RADAR_KEY].augment_item(record, item, index, lazy_view=lazy_view)
+    for link in item["links"]:
+        if link.get("rel") == "parent":
+            if record.collection_id:
+                link["href"] = (
+                    f"{base_url}/collections/{quote(record.collection_id, safe='')}"
+                )
+            else:
+                view = browse.coordinate_view(record)
+                link["href"] = base_url + _browse_path(view, record.family)
+    work_dir = request.app[_WORK_DIR_KEY]
+    generation, snapshots, metadata, errors = _derived_inputs(
+        request.app[_STATE_KEY], index, record, work_dir
+    )
+    if errors:
+        item["properties"]["faninsar:derived_errors"] = errors
+    derived.augment_item(
+        record,
+        item,
+        generation,
+        base_url,
+        lambda _target, key: (metadata.get(key), 0.0),
+        lambda target: _derived_receipt_fingerprint(work_dir, target),
+        _derived_geographic_context(request, index, record),
+        {key: value.fingerprint for key, value in snapshots.items()},
+        lambda identity: request.app[_STATE_KEY].derived_failed(
+            index, generation, identity
+        ),
+    )
+    if lazy_view or native_view:
+        assets = item.get("assets", {})
+        item["assets"] = {
+            key: asset
+            for key, asset in assets.items()
+            if isinstance(asset, dict)
+            and (
+                (
+                    asset.get("faninsar:preview") is True
+                    or asset.get("faninsar:coordinate_view") == "geographic"
+                )
+                if lazy_view
+                else asset.get("faninsar:preview") is not True
+                and asset.get("faninsar:coordinate_view") != "geographic"
+            )
+        }
     return item
 
 
@@ -1854,6 +2492,154 @@ async def _zarr_view(request: Any) -> Any:
     )
 
 
+async def _derived_view(request: Any) -> Any:
+    """Bound concurrent validation and reads for virtual scientific views."""
+    async with request.app["faninsar:stac:derived-semaphore"]:
+        return await _derived_view_locked(request)
+
+
+async def _derived_view_locked(request: Any) -> Any:
+    """Serve one authorized, version-bound virtual scientific Zarr view."""
+    web = request.app[_WEB_KEY]
+    state = request.app[_STATE_KEY]
+    index = state.snapshot()
+    record = index.record(request.match_info["public_id"])
+    if record is None:
+        raise _ApiError(404, "NotFound", "asset is not available")
+    work_dir = request.app[_WORK_DIR_KEY]
+    generation, snapshots, metadata, _errors = await asyncio.to_thread(
+        _derived_inputs, state, index, record, work_dir
+    )
+    views = await asyncio.to_thread(
+        derived.inventory,
+        record,
+        generation,
+        lambda _target, key: (metadata.get(key), 0.0),
+        lambda target: _derived_receipt_fingerprint(work_dir, target),
+        _derived_geographic_context(request, index, record),
+        {key: value.fingerprint for key, value in snapshots.items()},
+    )
+    view = next(
+        (entry for entry in views if entry.identity == request.match_info["identity"]),
+        None,
+    )
+    if view is None or state.derived_failed(index, generation, view.identity):
+        raise _ApiError(404, "NotFound", "asset is not available")
+    relative = request.match_info.get("relative", "")
+    try:
+        normalized = "/".join(_safe_asset_parts(relative)) if relative else ""
+    except _UnsafeAssetPathError:
+        raise _ApiError(404, "NotFound", "asset is not available") from None
+    try:
+        documents = derived.metadata(view)
+    except Exception:
+        state.fail_derived(index, generation, view.identity)
+        logger.exception("Derived raster metadata failed for %s", record.public_id)
+        raise _ApiError(
+            503, "ServiceUnavailable", "derived raster is unavailable"
+        ) from None
+    etag = _asset_etag(view.identity, "derived", normalized or "/")
+    if not normalized:
+        children = ("zarr.json", "values/", "validity/", "x/", "y/")
+        rows = "\n".join(
+            f'<tr><td><a href="{name}">{name}</a></td></tr>' for name in children
+        )
+        payload = (
+            "<!DOCTYPE HTML>\n<html>\n<head><title>Index of /</title></head>\n"
+            f"<body><h1>Index of /</h1><table>\n{rows}\n</table></body></html>\n"
+        ).encode()
+        media_type = "text/html; charset=utf-8"
+    elif normalized in documents:
+        payload = _strict_dumps(documents[normalized]).encode()
+        media_type = _JSON_MEDIA_TYPE
+    elif normalized.startswith(("x/c/", "y/c/")):
+        parts = normalized.split("/")
+        if (
+            len(parts) != 3
+            or not parts[2].isascii()
+            or not parts[2].isdigit()
+            or (len(parts[2]) > 1 and parts[2][0] == "0")
+        ):
+            raise _ApiError(404, "NotFound", "asset is not available")
+        try:
+            payload = derived.coordinate_chunk(view, parts[0], int(parts[2]))
+        except Exception:
+            state.fail_derived(index, generation, view.identity)
+            logger.exception(
+                "Derived raster coordinates failed for %s", record.public_id
+            )
+            raise _ApiError(
+                503, "ServiceUnavailable", "derived raster is unavailable"
+            ) from None
+        if payload is None:
+            raise _ApiError(404, "NotFound", "asset is not available")
+        media_type = "application/octet-stream"
+    else:
+        parsed = derived.parse_chunk(view, normalized)
+        if parsed is None:
+            raise _ApiError(404, "NotFound", "asset is not available")
+        if request.method == "HEAD":
+            if (
+                state.derived_failed(index, generation, view.identity)
+                or state.derived(index, record.public_id)[0] != view.generation
+                or _derived_receipt_fingerprint(work_dir, record) != view.receipt
+                or (view.context is not None and not view.context.validate())
+            ):
+                raise _ApiError(404, "NotFound", "asset is not available")
+            size = (
+                view.chunk[0]
+                * view.chunk[1]
+                * (
+                    1
+                    if parsed[0] == "validity"
+                    else (4 if view.dtype == "float32" else 8)
+                )
+            )
+            return _radar_head_response(web, request, size, etag=etag, modified=0.0)
+        try:
+            payload = await asyncio.to_thread(
+                derived.read_chunk,
+                record,
+                view,
+                parsed,
+                lambda target, key, relative, receipt: _read_derived_source_key(
+                    work_dir, target, key, relative, receipt, snapshots[key]
+                ),
+            )
+            scanned_keys = 0
+            scanned_bytes = 0
+            for key in (view.source.source_key, view.source.support_key):
+                current = await asyncio.to_thread(
+                    _snapshot_derived_asset,
+                    work_dir,
+                    record,
+                    key,
+                    max_keys=_MAX_DERIVED_KEYS - scanned_keys,
+                    max_bytes=_MAX_DERIVED_KEY_BYTES - scanned_bytes,
+                )
+                scanned_keys += current.entry_count
+                scanned_bytes += current.key_bytes
+                if current.fingerprint != snapshots[key].fingerprint:
+                    raise _UnsafeAssetPathError("stale source inventory")  # noqa: EM101, TRY003, TRY301
+        except Exception:
+            state.fail_derived(index, generation, view.identity)
+            logger.exception("Derived raster read failed for %s", record.public_id)
+            raise _ApiError(
+                503, "ServiceUnavailable", "derived raster is unavailable"
+            ) from None
+        media_type = "application/octet-stream"
+    if (
+        state.derived_failed(index, generation, view.identity)
+        or state.derived(index, record.public_id)[0] != view.generation
+        or _derived_receipt_fingerprint(work_dir, record) != view.receipt
+        or (view.context is not None and not view.context.validate())
+    ):
+        raise _ApiError(404, "NotFound", "asset is not available")
+    return _view_bytes_response(
+        web, request, payload, etag=etag, modified=0.0, media_type=media_type
+    )
+
+
 def _radar_head_response(
     web: Any,
     request: Any,
@@ -1964,11 +2750,19 @@ async def _radar_view(request: Any) -> Any:
             payload = await asyncio.to_thread(
                 provider.read_chunk, resolution, *coordinates
             )
-        except radar.RadarUnavailableError as error:
+        except Exception as error:
+            failure = (
+                error
+                if isinstance(error, radar.RadarUnavailableError)
+                else radar._open_failure(error)
+            )
+            provider.mark_unavailable(
+                index, record, source_key, resolution.fingerprint, failure
+            )
             raise _ApiError(
-                error.status,
-                _status_code(error.status),
-                f"radar preview unavailable: {error.reason}",
+                failure.status,
+                _status_code(failure.status),
+                f"radar preview unavailable: {failure.reason}",
             ) from None
         if payload is None or not _receipt_matches(work_dir, record):
             raise _ApiError(404, "NotFound", "asset is not available")
@@ -2335,6 +3129,7 @@ def _create_app(
     state: _IndexState,
     work_dir: Path,
     base_url: str,
+    stack: Any = None,
 ) -> Any:
     """Build the aiohttp application for one index holder."""
     app = web.Application(middlewares=[web.middleware(_error_middleware)])
@@ -2343,6 +3138,8 @@ def _create_app(
     app[_STATE_KEY] = state
     app[_WORK_DIR_KEY] = work_dir
     app[_BASE_URL_KEY] = base_url
+    app["faninsar:stac:stack"] = stack
+    app["faninsar:stac:derived-semaphore"] = asyncio.Semaphore(4)
     app[_GEOREF_KEY] = georef.GeorefProvider(
         open_metadata=lambda record, asset_key: _read_native_zarr_metadata(
             work_dir, record, asset_key
@@ -2352,6 +3149,7 @@ def _create_app(
     )
     app[_RADAR_KEY] = radar.RadarProvider(
         base_url=base_url,
+        current_index=state.snapshot,
         open_metadata=lambda record, asset_key: _read_native_zarr_metadata(
             work_dir, record, asset_key
         ),
@@ -2364,12 +3162,16 @@ def _create_app(
     app.router.add_get("/catalog.json", _root_catalog)
     app.router.add_get("/conformance", _conformance)
     app.router.add_get("/api", _api)
+    app.router.add_get("/browse/{view}/catalog.json", _browse_branch)
+    app.router.add_get("/browse/{view}/families/{family}.json", _browse_family)
+    app.router.add_get("/browse/{view}/items/{public_id}", _browse_item)
     app.router.add_get("/catalogs/{family}.json", _family_catalog)
     app.router.add_get("/collections", _collections)
     app.router.add_get("/collections/{collection_id}", _collection)
     app.router.add_get("/items/{public_id}", _item)
     app.router.add_get("/zarr/{public_id}/{tail:.*}", _zarr_view)
     app.router.add_get("/radar/{public_id}/{tail:.*}", _radar_view)
+    app.router.add_get("/derived/{public_id}/{identity}/{relative:.*}", _derived_view)
     app.router.add_get("/search", _search, allow_head=False)
     app.router.add_post("/search", _search)
     app.router.add_get("/assets/{public_id}/{asset_key}", _asset)
@@ -2381,20 +3183,154 @@ def _create_app(
 
 
 class _IndexState:
-    """Hold the current immutable index snapshot for atomic swaps."""
+    """Hold a current index and its bounded derived-source identity snapshot."""
 
-    def __init__(self, index: Any) -> None:
-        self._index = index
+    def __init__(self, index: Any, work_dir: Path) -> None:
         self._lock = threading.Lock()
+        self._work_dir = work_dir
+        self._index = index
+        self._assets, self._errors = self._capture(index)
+        self._epoch = secrets.token_hex(16)
+        self._derived_failures: set[str] = set()
+        self._derived_failures_overflow = False
+
+    def _capture(self, index: Any) -> tuple[dict, dict]:
+        """Capture key identities once, bounded across the whole generation."""
+        from faninsar.interferograms.readers._stac_derived_sources import _array_info
+
+        assets: dict[str, dict[str, _DerivedAssetSnapshot]] = {}
+        errors: dict[str, list[dict[str, str]]] = {}
+        total = 0
+        total_bytes = 0
+        for record in index.records:
+            pinned = {}
+            failures = []
+            documents = {}
+            for key in sorted(_derived_asset_keys(record)):
+                reason = "unsafe-or-inaccessible-zarr-source"
+                try:
+                    if (
+                        total >= _MAX_DERIVED_KEYS
+                        or total_bytes >= _MAX_DERIVED_KEY_BYTES
+                    ):
+                        reason = "zarr-inventory-limit"
+                        raise _UnsafeAssetPathError("generation inventory limit")  # noqa: EM101, TRY003, TRY301
+                    snapshot = _snapshot_derived_asset(self._work_dir, record, key)
+                    total += snapshot.entry_count
+                    total_bytes += snapshot.key_bytes
+                    if (
+                        total > _MAX_DERIVED_KEYS
+                        or total_bytes > _MAX_DERIVED_KEY_BYTES
+                    ):
+                        reason = "zarr-inventory-limit"
+                        raise _UnsafeAssetPathError("generation inventory limit")  # noqa: EM101, TRY003, TRY301
+                    reason = "corrupt-zarr-metadata"
+                    if "zarr.json" not in snapshot.keys:
+                        raise _UnsafeAssetPathError("missing Zarr metadata")  # noqa: EM101, TRY003, TRY301
+                    receipt = _derived_receipt_fingerprint(self._work_dir, record)
+                    raw = _read_derived_source_key(
+                        self._work_dir, record, key, "zarr.json", receipt, snapshot
+                    )
+                    metadata = _strict_loads(raw) if raw is not None else None
+                    if (
+                        not isinstance(metadata, Mapping)
+                        or _array_info(metadata) is None
+                    ):
+                        raise ValueError("invalid Zarr metadata")  # noqa: EM101, TRY003, TRY301
+                    pinned[key] = snapshot
+                    documents[key] = metadata
+                except _DerivedInventoryLimitError:
+                    total = _MAX_DERIVED_KEYS
+                    failures.append(
+                        {"source_asset": key, "reason": "zarr-inventory-limit"}
+                    )
+                except (
+                    OSError,
+                    ValueError,
+                    TypeError,
+                    _UnsafeAssetPathError,
+                    _IdentityMismatchError,
+                ):
+                    failures.append(
+                        {
+                            "source_asset": key,
+                            "reason": reason,
+                        }
+                    )
+            for source_key in sorted(_derived_asset_keys(record)):
+                if source_key == "valid_mask" or source_key.endswith(".valid"):
+                    continue
+                support_key = (
+                    "valid_mask" if str(record.kind) == "ifg" else f"{source_key}.valid"
+                )
+                source_info = _array_info(documents.get(source_key))
+                support_info = _array_info(documents.get(support_key))
+                if (
+                    source_info is not None
+                    and support_info is not None
+                    and (source_info[0] != support_info[0] or support_info[1] != "bool")
+                ):
+                    pinned.pop(support_key, None)
+                    failures.append(
+                        {
+                            "source_asset": support_key,
+                            "reason": "invalid-support-metadata",
+                        }
+                    )
+            assets[str(record.public_id)] = pinned
+            errors[str(record.public_id)] = failures
+        return assets, errors
 
     def snapshot(self) -> Any:
-        """Return the current immutable index without locking readers."""
+        """Return the current immutable index."""
         return self._index
 
+    def derived(self, index: Any, public_id: str) -> tuple[str, dict, list]:
+        """Return the identity generation and registered snapshots for an Item."""
+        with self._lock:
+            if self._index is not index:
+                return "", {}, []
+            return (
+                f"{index.generation}:{self._epoch}",
+                self._assets.get(public_id, {}),
+                self._errors.get(public_id, []),
+            )
+
+    def derived_failed(self, index: Any, generation: str, identity: str) -> bool:
+        """Reject failed views and stale generations without retaining indexes."""
+        with self._lock:
+            return (
+                self._index is not index
+                or generation != f"{index.generation}:{self._epoch}"
+                or self._derived_failures_overflow
+                or identity in self._derived_failures
+            )
+
+    def fail_derived(self, index: Any, generation: str, identity: str) -> None:
+        """Record a bounded generation-scoped failure without retaining a view."""
+        with self._lock:
+            if (
+                self._index is not index
+                or generation != f"{index.generation}:{self._epoch}"
+            ):
+                return
+            if identity in self._derived_failures:
+                return
+            if len(self._derived_failures) >= _MAX_DERIVED_KEYS:
+                self._derived_failures_overflow = True
+            else:
+                self._derived_failures.add(identity)
+
     def swap(self, index: Any) -> None:
-        """Replace the served index atomically."""
+        """Capture a new generation before atomically replacing the snapshot."""
+        assets, errors = self._capture(index)
         with self._lock:
             self._index = index
+            self._assets = assets
+            self._errors = errors
+            self._epoch = secrets.token_hex(16)
+            self._derived_failures.clear()
+            self._derived_failures_overflow = False
 
 
 class _ServerRuntime:
@@ -2471,6 +3407,9 @@ class _ServerRuntime:
             if self._stopped:
                 return
             self._stopped = True
+        provider = self._app.get(_RADAR_KEY)
+        if provider is not None:
+            provider.cancel()
         loop = self._loop
         if loop is not None and loop.is_running():
             loop.call_soon_threadsafe(loop.stop)
@@ -2615,6 +3554,9 @@ class StackStacService:
             raise StacRefreshError(previous.generation, error) from error
         persistence = self._persist(index)
         self._state.swap(index)
+        provider = self._runtime._app.get(_RADAR_KEY)
+        if provider is not None:
+            provider.advance(index)
         report = _build_report(index, persistence)
         with self._lock:
             self._report = report
@@ -2742,6 +3684,7 @@ def start_stac_service(
     host: str = "127.0.0.1",
     port: int = 8000,
     persist_catalog: bool = True,
+    stack: Any = None,
 ) -> StackStacService:
     """Start the read-only Stack STAC service and return its handle.
 
@@ -2767,6 +3710,9 @@ def start_stac_service(
         Bind port; ``0`` selects an ephemeral port.
     persist_catalog : bool, optional
         Write derived portable catalogs at startup and refresh.
+
+    stack : Stack or None, optional
+        Prepared Stack providing a qualified read-only geographic context.
 
     Returns
     -------
@@ -2828,8 +3774,8 @@ def start_stac_service(
                 work_dir=work_root,
                 persist_catalog=persist_catalog,
             )
-        state = _IndexState(index)
-        app = _create_app(web, io, state, work_root, base_url)
+        state = _IndexState(index, work_root)
+        app = _create_app(web, io, state, work_root, base_url, stack)
         runtime = _ServerRuntime(web, app, sock)
         runtime.start()
         persistence = _persist(io, index, work_root, persist_catalog)

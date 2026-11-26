@@ -3,9 +3,10 @@ Serving a Stack as a read-only STAC API
 
 A Stack can expose its committed products as a local, read-only STAC API and
 HTTP asset service. The service is a disposable view over the canonical
-``item.json`` records and payloads already in the work directory. It does not
-prepare inputs, geocode, tile, reprocess, republish, or change scientific
-products. ``stack.json`` remains the single workspace identity and canonical
+``item.json`` records and payloads already in the work directory. Qualified
+live views can compute bounded derived or lazy geographic rasters on request.
+The service does not prepare inputs, publish, or change scientific products.
+``stack.json`` remains the single workspace identity and canonical
 ``item.json`` remains product truth.
 
 Start the service
@@ -91,8 +92,8 @@ instead.
 
 Committed ``geocoded`` children appear as their own Items with true geographic
 geometry and the scientific family and observation coverage of their recorded
-source input. The service never geocodes on request. Only geocoded products
-already committed to the workspace are visible, and a newly committed child
+source input. Committed products remain distinct from lazy geographic previews. Committed
+geocoded products already in the workspace are visible, and a newly committed child
 appears after ``refresh()``. In-memory or uncommitted results are not served.
 
 Search supports ``ids``, ``collections``, ``datetime``, ``bbox``, ``intersects``,
@@ -108,11 +109,13 @@ write a portable derived tree under the work directory::
 
    catalog.json
    stac/items/<public_id>.json
-   stac/catalogs/<family>.json
+   stac/browse/<view>/catalog.json
+   stac/browse/<view>/families/<family>.json
    stac/collections/<collection_id>.json
 
 The tree uses relative hrefs, including valid ``../`` pointers to original
-assets. Payloads are not copied, canonical Items are not edited, and the tree
+persisted assets; it does not advertise live-only lazy or virtual URLs. Payloads
+are not copied, canonical Items are not edited, and the tree
 is written only after the service binds successfully. It is not written on
 every product commit.
 
@@ -130,7 +133,9 @@ cross-request snapshot guarantee without retained product generations.
 Formats and clients
 -------------------
 
-The service promises read-only discovery and byte-range access, not conversion.
+Native asset endpoints provide read-only discovery and byte-range access to
+persisted bytes. Qualified live derived and lazy views compute the representations
+described below; they are not a general-purpose conversion service.
 COG and TIFF payloads are served as bytes, and a client can request windows with
 HTTP ``Range``. A Zarr directory asset is published with
 ``type: application/vnd+zarr`` when the canonical writer did not declare a media
@@ -196,14 +201,62 @@ HTTP autodetection::
 The connection string above is the supported contract; opening the bare view
 root also works when the driver reads the fixed HTML manifest. A generic GIS
 "add raster from URL" click is not guaranteed to select the Zarr driver, so use
-the GDAL connection string or a client with explicit Zarr support. The service
-does not resample, convert dtype, write COG files, recompute arrays, or geocode
-on request.
+the GDAL connection string or a client with explicit Zarr support. This
+metadata georeference view does not resample, convert, recompute or geocode
+its source array; its values chunks are the registered native bytes.
 
 The portable catalog remains the raw, frozen disk rendering. It contains
 native asset hrefs and no virtual view hrefs or ``faninsar:native_href``. View
 augmentation is an HTTP presentation layer rebuilt from current backend
 descriptors, so no offline or static view matching is promised.
+
+Dataset-derived raster views
+----------------------------
+
+Live Items can expose source-qualified derived Zarr v3 assets alongside their
+native complex assets. Scene SLC units provide amplitude, intensity, phase
+and ``slc_iq``; interferogram complex sources provide amplitude, wrapped
+phase and ``complex_iq``. Views are omitted when the source or its explicit
+boolean support is unavailable. Each derived asset names its exact source in
+``faninsar:source_asset`` and its Dataset operation in
+``faninsar:dataset_variable``; a single unit does not represent a mosaic.
+
+I/Q values are a float32 ``values`` array with dimensions ``band, y, x``:
+band 1 is I (real), band 2 is Q (imaginary). The ordered ``band_names``
+attribute carries these labels, and the separate ``validity`` array carries
+the common support. Both bands use NaN for invalid pixels, so GDAL's nodata
+mask distinguishes an invalid pixel from a valid zero. For the tested
+rasterio 1.5.0 / GDAL 3.12.1 client, the labels appear as the ordered dataset
+tag ``band_names={I,Q}``; individual GDAL band descriptions may be unset.
+The asset's ``faninsar:gdal_uri`` gives the exact GDAL connection string.
+Do not assume a graphical client displays the labels as band descriptions.
+In the tested rasterio/GDAL versions, opening a cold radar I/Q URL in the
+same Python process as the service can hang while rasterio holds the GIL
+and GDAL requests auxiliary metadata. Use a separate client process for that
+configuration; the external-client checks do not establish other versions.
+
+A radar Scene or interferogram can also expose a geographic derived view when a prepared Stack
+has a resolvable output grid, an ellipsoidal constant-height DEM and a
+receipt-bound Reference geometry. Managed or loaded raster DEMs, including
+common default Stack configurations, are not currently qualified for this
+operation and do not advertise the geographic derived view. Geographic windows use the Dataset operation
+and its role-aware kernel; no scientific raster is persisted. Discovery reads
+metadata only, while each requested chunk computes its bounded window and
+required source halo. The service processes at most four such reads at once,
+keeps no derived chunk cache, and rejects a changed source or Reference receipt.
+The service captures at most 100,000 source-store entries and 8 MiB of
+key names per generation without reading pixel payloads. Discovery and every
+virtual URL request revalidate the bounded source and support key identities,
+including sparse keys; data reads recheck their two stores after computation. A changed key cannot supply new pixels to the old
+URL, and refresh creates new view identities. Registered malformed or unsafe
+Zarr sources are reported in the Item property ``faninsar:derived_errors``.
+A stale view returns 404 when detected before reading; a source that becomes
+stale during a read or a computation that cannot meet the bounds returns 503.
+A view that fails during metadata, coordinate, or chunk computation is withdrawn
+from discovery for the current generation; other qualified views remain
+available, and refresh allows the failed view to be evaluated again. Failure
+tracking is bounded and fails closed if its limit is reached. Derived URLs are
+tied to the service generation and are absent from portable catalogs.
 
 Lazy radar geolocation preview
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -212,14 +265,21 @@ Radar-coordinate Items stay radar-coordinate Items: ``geometry`` remains
 ``null`` and no synthetic Item extent is published. When a committed Reference
 scene already declares full-grid ``latitude`` and ``longitude`` arrays, the
 service can serve a lazily resampled EPSG:4326 preview of a bound scalar asset
-under that asset's existing scientific key. Binding follows recorded
+as a separate selectable asset in canonical search results. The original key
+continues to identify the native radar grid. The ``Lazy Geocode`` browse path
+projects the same Item with the preview under the source key, while
+``Radar (on disk)`` selects native bytes. ``Geocoded (on disk)`` covers
+persisted geographic grids regardless of processing history. A branch is
+omitted when empty; geographic-only or radar-only catalogs show their family
+entries directly. View representations have different URLs but retain one
+scientific Item ID and are not extra search results. Binding follows recorded
 provenance only: an IFG's ``faninsar:inputs`` primary and secondary scene write
 ids lead to the scenes' ``faninsar:reference`` identifier and declared
 Reference write id, and an unwrap product follows its recorded IFG input. Shape
 or grid identity alone never selects a Reference, and an ambiguous or cyclic
 chain is not guessed.
 
-A supported asset gets a ``/radar/<public_id>/<asset_key>.zarr/`` href with
+A supported preview gets a ``/radar/<public_id>/<asset_key>.zarr/`` href with
 ``type: application/vnd+zarr``, its existing title and roles,
 ``faninsar:native_href`` pointing at the original raw asset URL,
 ``faninsar:gdal_uri`` with the exact GDAL Zarr connection string,
@@ -238,9 +298,13 @@ uncompressed little-endian byte codec, NaN fill, and EPSG:4326 ``_CRS``.
 chunks. A target image chunk is read through the lazy backend only for the
 requested block; metadata or Item rendering never initializes a warp or reads
 the scientific image array. The first metadata or chunk request for one asset
-initializes its geolocation maps once, under a bounded pixel cap. Open warps
-are cached up to eight entries with a byte-bounded target-chunk LRU and are
-closed on eviction and service shutdown.
+initializes its geolocation maps once, under a bounded pixel cap. Each open
+warp runs in an isolated Python worker so a same-process GDAL client cannot
+deadlock against GDAL's global VSICurl lock. Workers are started only on preview
+access, not during catalog discovery. Open warps are cached up to eight entries
+with a byte-bounded target-chunk LRU; workers are stopped on eviction, refresh
+replacement, and service shutdown. A stalled worker request fails with a bounded
+timeout rather than leaving the client waiting indefinitely.
 
 Supported inputs are scalar real ``coherence`` and continuous
 ``unwrapped_phase`` assets (and scalar scene unit assets with declared
@@ -251,7 +315,8 @@ geolocation, an ambiguous or cyclic chain, a mismatched parent grid, or an
 unsupported scalar type leaves the native asset unchanged and adds a stable
 ``faninsar:view_unavailable`` diagnostic such as ``missing-geolocation``; the
 ``/radar/`` route returns ``404`` rather than fabricating a preview. A backend
-geolocation cap is reported as ``503``. Geometry assets added while a scene
+geolocation cap is reported as ``503``; the failed preview is then omitted
+from discovery until refresh or a source fingerprint change. Geometry assets added while a scene
 write id is preserved require ``refresh()`` and are detected by a current
 receipt/asset fingerprint, not by the index generation or a permanent negative
 cache. Stale source or Reference-map receipts make existing preview URLs fail
@@ -261,8 +326,9 @@ Open the preview with the advertised GDAL connection string::
 
    ZARR:"/vsicurl/http://127.0.0.1:8000/radar/<public_id>/coherence.zarr/":/values
 
-This is a read-only derived preview. It does not change canonical products,
-convert dtype, write COGs, run an external GDAL command, or geocode at large.
+This read-only derived preview computes a bounded geographic view on request.
+It does not change canonical products, write COGs, or provide a general-purpose
+geocoding service.
 
 Network scope and CORS
 ----------------------
@@ -288,8 +354,9 @@ is broken.
 Limitations
 -----------
 
-- No writes to canonical Items or payloads, and no geocoding, tiling,
-  reprojection, COG conversion, repair, or recomputation on request.
+- No writes to canonical Items or payloads, repair, publication, general-purpose
+  geocoding, tiling, reprojection, or COG conversion. Qualified live lazy and
+  Dataset-derived views perform the bounded computations described above.
 - No database, external catalog service, tile server, authentication, TLS, or
   public deployment contract.
 - No merging of a product family into one Item and no virtual assets for
@@ -297,5 +364,7 @@ Limitations
 - No per-epoch Items or COGs synthesized from a persisted TimeSeries; the
   persisted TimeSeries is one aggregate Item.
 - Collection-only clients cannot enumerate radar-coordinate Items.
-- The derived index is disposable; in-place mutation outside the commit and
-  write-id contract is outside the service guarantee.
+- The derived index is disposable. Derived URLs bind a service generation and
+  source identity; source or support changes make the old virtual view stale.
+  Other in-place mutation outside the commit and write-id contract is outside
+  the service's general snapshot guarantee.

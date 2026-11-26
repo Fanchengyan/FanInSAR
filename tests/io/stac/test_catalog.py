@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -298,7 +299,9 @@ def test_build_index_prunes_derived_cache_tmp_and_hidden_dirs(
             work_dir / relative,
             _product_item("scene", new_write_id()),
         )
-    (work_dir / "link").symlink_to(work_dir / "scene" / "real", target_is_directory=True)
+    (work_dir / "link").symlink_to(
+        work_dir / "scene" / "real", target_is_directory=True
+    )
     index = build_index(work_dir)
     assert [record.write_id for record in index.records] == [write_id]
     assert index.exclusions == ()
@@ -359,16 +362,12 @@ def test_duplicate_unsafe_outside_and_symlink_exclusions(tmp_path: Path) -> None
     ]
     outside = tmp_path / "outside"
     outside.mkdir()
-    products.append(
-        Product(path=outside, item=_product_item("scene", new_write_id()))
-    )
+    products.append(Product(path=outside, item=_product_item("scene", new_write_id())))
     real = work_dir / "scene" / "real"
     _write_item(real, _product_item("scene", new_write_id()))
     link = work_dir / "link"
     link.symlink_to(real, target_is_directory=True)
-    products.append(
-        Product(path=link, item=_product_item("scene", new_write_id()))
-    )
+    products.append(Product(path=link, item=_product_item("scene", new_write_id())))
     index = build_index(work_dir, products=products)
     assert index.records == ()
     reasons = sorted(exclusion.reason for exclusion in index.exclusions)
@@ -450,6 +449,9 @@ def test_renderers_are_deterministic_and_schema_complete(tmp_path: Path) -> None
     work_dir = tmp_path / "stack"
     work_dir.mkdir()
     radar = _record(work_dir, "scene-radar")
+    radar_item = radar.as_item()
+    radar_item["properties"]["faninsar:domain"] = "radar"
+    radar = replace(radar, item=radar_item)
     geo = _record(
         work_dir,
         "scene-geo",
@@ -471,7 +473,9 @@ def test_renderers_are_deterministic_and_schema_complete(tmp_path: Path) -> None
     assert str(tmp_path) not in root_first["description"]
     assert "http" not in root_first["description"]
     assert {"type", "stac_version", "id", "description", "links"} <= set(root_first)
-    child_rels = [link["href"] for link in root_first["links"] if link["rel"] == "child"]
+    child_rels = [
+        link["href"] for link in root_first["links"] if link["rel"] == "child"
+    ]
     assert any(href.endswith("/catalogs/scenes.json") for href in child_rels)
     assert any(href.endswith("/collections/scenes-geographic") for href in child_rels)
 
@@ -604,6 +608,9 @@ def test_write_portable_catalog_builds_complete_tree(tmp_path: Path) -> None:
     work_dir = tmp_path / "stack"
     work_dir.mkdir()
     radar = _record(work_dir, "scene-radar")
+    radar_item = radar.as_item()
+    radar_item["properties"]["faninsar:domain"] = "radar"
+    radar = replace(radar, item=radar_item)
     geo = _record(
         work_dir,
         "scene-geo",
@@ -627,10 +634,10 @@ def test_write_portable_catalog_builds_complete_tree(tmp_path: Path) -> None:
     assert (work_dir / "stac" / ".faninsar-stac.json").is_file()
     assert (work_dir / "stac" / "items" / f"{radar.public_id}.json").is_file()
     assert (work_dir / "stac" / "items" / f"{geo.public_id}.json").is_file()
-    assert (work_dir / "stac" / "catalogs" / "scenes.json").is_file()
     assert (
-        work_dir / "stac" / "collections" / "scenes-geographic.json"
+        work_dir / "stac" / "browse" / "radar" / "families" / "scenes.json"
     ).is_file()
+    assert (work_dir / "stac" / "collections" / "scenes-geographic.json").is_file()
     assert not list(work_dir.glob(".stac-staging-*"))
     assert not list(work_dir.glob(".stac-previous-*"))
     assert source_item.read_bytes() == b"unchanged canonical item"
@@ -645,7 +652,9 @@ def test_write_portable_catalog_builds_complete_tree(tmp_path: Path) -> None:
     )
     assert marker["generation"] == index.generation
     family = json.loads(
-        (work_dir / "stac" / "catalogs" / "scenes.json").read_text(encoding="utf-8")
+        (work_dir / "stac" / "browse" / "radar" / "families" / "scenes.json").read_text(
+            encoding="utf-8"
+        )
     )
     assert any(link["rel"] == "item" for link in family["links"])
     collection = json.loads(
@@ -961,7 +970,10 @@ def test_dependent_of_a_stale_source_is_missing_source(
     ]
     index = build_index(work_dir, products=products)
     assert index.records == ()
-    reasons = {exclusion.source_relative_path: exclusion.reason for exclusion in index.exclusions}
+    reasons = {
+        exclusion.source_relative_path: exclusion.reason
+        for exclusion in index.exclusions
+    }
     assert reasons["scene/source"] == "stale"
     assert reasons["geocoded/child"] == "missing-source"
 
@@ -1008,3 +1020,32 @@ def test_malformed_and_oversized_items_are_excluded(tmp_path: Path) -> None:
         "invalid-item",
     ]
 
+
+def test_portable_coordinate_catalog_browses_mixed_records(tmp_path: Path) -> None:
+    """Offline mixed views keep geographic and radar products distinct."""
+    work_dir = tmp_path / "stack"
+    work_dir.mkdir()
+    geo = _record(work_dir, "geo", bbox=(0, 0, 2, 2), geometry=_SQUARE)
+    radar = _record(work_dir, "radar")
+    radar_item = radar.as_item()
+    radar_item["properties"]["faninsar:domain"] = "radar"
+    radar = replace(radar, item=radar_item)
+    index = _index(work_dir, [geo, radar])
+    assert write_portable_catalog(index, work_dir=work_dir).persisted
+    root = json.loads((work_dir / "catalog.json").read_text())
+    children = {
+        link.get("title"): link["href"]
+        for link in root["links"]
+        if link["rel"] == "child"
+    }
+    assert set(children) == {"Geocoded (on disk)", "Radar (on disk)"}
+    for title, href in children.items():
+        branch_path = work_dir / href
+        branch = json.loads(branch_path.read_text())
+        assert not any("http://" in link["href"] for link in branch["links"])
+        family = next(link for link in branch["links"] if link["rel"] == "child")
+        family_path = branch_path.parent / family["href"]
+        family_doc = json.loads(family_path.read_text())
+        assert family_doc["title"].endswith(
+            "(geo)" if title.startswith("Geocoded") else "(radar)"
+        )

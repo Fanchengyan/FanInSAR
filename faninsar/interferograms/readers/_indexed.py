@@ -38,6 +38,11 @@ import xarray as xr
 from faninsar.core.sar_tools import coerce_looks
 from faninsar.core.variable_role import VariableRole, validate_variable_role
 from faninsar.interferograms.products import AssetKind
+from faninsar.interferograms.readers._derived import (
+    IFG_DERIVED,
+    SCENE_DERIVED,
+    derive_complex,
+)
 from faninsar.interferograms.readers._product_indexes import (
     BoundLooks,
     BoundPairs,
@@ -866,11 +871,7 @@ class IndexedCollection:
             block = np.array(base, copy=True)
             if apply_support:
                 block[~source.support(window)] = np.nan
-            if name in {"amplitude", "amplitude_ion"}:
-                return np.abs(block).astype(spec.dtype)
-            if name == "intensity":
-                return (np.abs(block) ** 2).astype(spec.dtype)
-            return np.angle(block).astype(spec.dtype)
+            return derive_complex(block, name, spec.dtype)
         if name in {
             "coherence",
             "unwrapped_phase",
@@ -1252,9 +1253,7 @@ def _scene_sources_for_view(
     slc, derived, support = _scene_source(view, tags=tags, product=product, unit=unit)
     return {
         "slc": slc,
-        "amplitude": derived,
-        "intensity": derived,
-        "phase": derived,
+        **dict.fromkeys(SCENE_DERIVED, derived),
         "valid_mask": support,
     }
 
@@ -1885,20 +1884,16 @@ def _ifg_source(
             support_base=complex_layer,
             **common,
         ),
-        "wrapped_phase": _ObservationSource(
-            layer=None,
-            base=complex_layer,
-            support_layer=support_layer,
-            support_base=complex_layer,
-            **common,
-        ),
-        "amplitude": _ObservationSource(
-            layer=None,
-            base=complex_layer,
-            support_layer=support_layer,
-            support_base=complex_layer,
-            **common,
-        ),
+        **{
+            name: _ObservationSource(
+                layer=None,
+                base=complex_layer,
+                support_layer=support_layer,
+                support_base=complex_layer,
+                **common,
+            )
+            for name in IFG_DERIVED
+        },
         "valid_mask": _ObservationSource(
             layer=support_layer,
             support_layer=support_layer,
