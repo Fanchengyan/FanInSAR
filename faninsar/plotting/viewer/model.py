@@ -148,7 +148,7 @@ class FrameModel:
         self.burst: object | None = self.burst_labels[0] if self.burst_labels else None
         self.scale_mode: Literal["locked", "per_frame"] = "locked"
         self._limits: dict[str, tuple[float, float]] = {}
-        self._manual_limits: tuple[float, float] | None = None
+        self._manual_limits: dict[str, tuple[float, float]] = {}
         self._component_limits: dict[tuple[str, str], tuple[float, float]] = {}
         self._component_modes: dict[
             tuple[str, str], Literal["locked", "per_frame"]
@@ -275,8 +275,35 @@ class FrameModel:
         """
         self._complex_cache = None
         self._select_variable(name)
-        self._manual_limits = None
         return self._render()
+
+    def set_display_selection(
+        self,
+        name: str,
+        component: Literal[
+            "amplitude_phase", "iq", "amplitude", "phase", "real", "imag"
+        ]
+        | None,
+    ) -> Frame | None:
+        """Select a variable and projection together with a single frame read.
+
+        Parameters
+        ----------
+        name : str
+            Name of the gridded variable.
+        component : str or None
+            Complex projection, or None for the automatic display.
+
+        Returns
+        -------
+        Frame or None
+            Updated frame, or None when no frame is available.
+
+        """
+        if name == self.variable:
+            return self.set_component(component)
+        self.component = component
+        return self.set_variable(name)
 
     def set_observation_index(self, index: int) -> Frame | None:
         """Select one observation by position, preserving duplicate labels.
@@ -559,7 +586,7 @@ class FrameModel:
             raise ValueError(msg)
         key = self._component_key(component)
         if key is None:
-            self._manual_limits = (float(vmin), float(vmax))
+            self._manual_limits[self.variable] = (float(vmin), float(vmax))
         else:
             if key == "iq":
                 bound = max(abs(float(vmin)), abs(float(vmax)))
@@ -583,7 +610,7 @@ class FrameModel:
         """
         key = self._component_key(component)
         if key is None:
-            self._manual_limits = None
+            self._manual_limits.pop(self.variable, None)
             self._limits.pop(self.variable, None)
         else:
             self._component_limits.pop((self.variable, key), None)
@@ -1222,7 +1249,7 @@ class FrameModel:
             manual = (
                 self._component_limits.get((self.variable, key))
                 if key
-                else self._manual_limits
+                else self._manual_limits.get(self.variable)
             )
             if manual is not None:
                 limits = manual

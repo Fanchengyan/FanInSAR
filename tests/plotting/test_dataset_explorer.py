@@ -56,6 +56,9 @@ class Model:
         self.variable = value
         return self.current
 
+    def set_display_selection(self, value, component):
+        return self.set_variable(value)
+
     def set_burst(self, value):
         self.burst = value
         return self.current
@@ -98,6 +101,78 @@ def test_navigation_palette_and_offline_radar():
         viewer.close()
     assert not viewer._watchers
 
+
+def test_observation_dropdown_and_timeline_stay_in_sync() -> None:
+    """Display every selected label and read exactly once per navigation."""
+    from bokeh.models import Select
+
+    model = Model()
+    model.observation_labels = ["2020-02-01", "2020-01-01", "2020-02-01"]
+    viewer = DatasetExplorer(model)
+    try:
+        rendered = viewer.observation.get_root()
+        assert isinstance(rendered, Select)
+        assert rendered.options == [
+            ("0", "2020-02-01 [1]"),
+            ("1", "2020-01-01"),
+            ("2", "2020-02-01 [3]"),
+        ]
+        viewer.observation.value = 2
+        assert model.observation_index == viewer.timeline.value == 2
+        assert model.reads == 1
+        viewer.timeline.value = 1
+        assert model.observation_index == viewer.observation.value == 1
+        assert model.reads == 2
+        viewer._sync_controls()
+        assert model.reads == 2
+    finally:
+        viewer.close()
+
+
+def test_observation_dropdown_preserves_filtered_pair_order() -> None:
+    """Pair labels retain the positions of the selected observations."""
+    model = Model()
+    model.observation_labels = ["20200101_20200201", "20190101_20190301"]
+    model.observation_index = 1
+    viewer = DatasetExplorer(model)
+    try:
+        assert viewer.observation.options == {
+            "20200101_20200201": 0,
+            "20190101_20190301": 1,
+        }
+        assert viewer.timeline.value == viewer.observation.value == 1
+        viewer.observation.value = 0
+        assert model.observation_index == viewer.timeline.value == 0
+        assert model.reads == 1
+    finally:
+        viewer.close()
+
+
+def test_observation_controls_follow_failed_frame_and_empty_inventory() -> None:
+    """A failed read preserves selected navigation and empty axes stay hidden."""
+    model = Model()
+
+    def fail_read(index):
+        model.observation_index = index
+        model.reads += 1
+        raise ValueError("failed read")
+
+    model.set_observation_index = fail_read
+    viewer = DatasetExplorer(model)
+    try:
+        viewer.observation.value = 1
+        assert viewer.timeline.value == viewer.observation.value == 1
+        assert model.reads == 1
+        assert "failed read" in viewer.status.object
+        model.observation_labels = []
+        model.observation_index = None
+        viewer._sync_controls()
+        assert not viewer.observation.visible and not viewer.timeline.visible
+        assert viewer.observation.value is None
+        assert viewer.timeline.value == 0
+        assert model.reads == 1
+    finally:
+        viewer.close()
 
 def test_notebook_display_initializes_panel_extension(monkeypatch, caplog):
     """Displaying the explorer loads Panel resources before its MIME bundle."""
@@ -550,7 +625,7 @@ def test_public_complex_pair_controls_reuse_selected_buffer():
         initial_reads = len(reads)
         second.colormap.value = "matplotlib.viridis"
         second.reverse.value = True
-        viewer.component.value = "iq"
+        viewer.variable.value = ("custom", "iq")
         np.testing.assert_allclose(viewer.model.frames[0].values, values[0].real)
         np.testing.assert_allclose(viewer.model.frames[1].values, values[0].imag)
         assert (first.mapper.low, first.mapper.high) == (
@@ -564,7 +639,7 @@ def test_public_complex_pair_controls_reuse_selected_buffer():
             == (second.mapper.low, second.mapper.high)
             == (-4, 4)
         )
-        viewer.component.value = "amplitude_phase"
+        viewer.variable.value = ("custom", "amplitude_phase")
         assert second.colormap.value == "matplotlib.viridis"
         assert second.reverse.value
         assert len(reads) == initial_reads
@@ -702,7 +777,7 @@ def test_zoom_survives_display_changes_and_resets_for_new_extent():
         viewer.figure.x_range.start, viewer.figure.x_range.end = 1, 3
         viewer.figure.y_range.start, viewer.figure.y_range.end = 1, 4
         for component in ("iq", "real", "amplitude_phase"):
-            viewer.component.value = component
+            viewer.variable.value = ("slc", component)
             viewer.colormap.value = "matplotlib.plasma"
             assert (viewer.figure.x_range.start, viewer.figure.x_range.end) == (1, 3)
             assert (viewer.figure.y_range.start, viewer.figure.y_range.end) == (1, 4)
@@ -714,5 +789,111 @@ def test_zoom_survives_display_changes_and_resets_for_new_extent():
         )
         viewer._refresh()
         assert (viewer.figure.x_range.start, viewer.figure.x_range.end) == (10, 16)
+    finally:
+        viewer.close()
+
+
+def test_variable_select_offers_complex_projections_and_independent_rasters():
+    """Each independent source remains accessible with unambiguous choices."""
+    from faninsar.interferograms.readers._indexed import SceneDataset
+    from faninsar.plotting.viewer.model import FrameModel
+
+    values = np.ones((2, 2), dtype=complex) * (3 + 4j)
+    dataset = SceneDataset({
+        "slc": (("y", "x"), values),
+        "other": (("y", "x"), values * 2),
+        "phase": (("y", "x"), np.ones((2, 2))),
+        "wrapped_phase": (("y", "x"), np.full((2, 2), 2.0)),
+    })
+    viewer = DatasetExplorer(FrameModel(dataset, variable="slc", component="iq"))
+    try:
+        assert viewer.variable.value == ("slc", "iq")
+        assert viewer.variable.visible
+        assert viewer.variable.options["Phase (slc)"] == ("slc", "phase")
+        assert viewer.variable.options["Phase (other)"] == ("other", "phase")
+        assert viewer.variable.options["phase"] == ("phase", None)
+        assert viewer.variable.options["wrapped_phase"] == ("wrapped_phase", None)
+        viewer.variable.value = ("wrapped_phase", None)
+        np.testing.assert_allclose(viewer.model.current.values, 2)
+        viewer.variable.value = ("other", "amplitude")
+        np.testing.assert_allclose(viewer.model.current.values, 10)
+    finally:
+        viewer.close()
+
+
+def test_complex_default_shows_pair_without_redundant_auto():
+    """The automatic complex display is represented by the pair option."""
+    from faninsar.interferograms.readers._indexed import SceneDataset
+    from faninsar.plotting.viewer.model import FrameModel
+
+    dataset = SceneDataset({"slc": (("y", "x"), np.ones((2, 2), dtype=complex))})
+    viewer = DatasetExplorer(FrameModel(dataset))
+    try:
+        assert viewer.model.component is None
+        assert viewer.variable.value == ("slc", "amplitude_phase")
+        assert set(viewer.variable.options) == {
+            "Amplitude / phase", "I / Q", "Amplitude", "Phase", "Real", "Imaginary"
+        }
+        assert len(viewer.model.frames) == 2
+    finally:
+        viewer.close()
+
+
+def test_independent_phase_with_component_remains_selected():
+    """An irrelevant component does not redirect a real raster to an SLC."""
+    from faninsar.interferograms.readers._indexed import SceneDataset
+    from faninsar.plotting.viewer.model import FrameModel
+
+    dataset = SceneDataset({
+        "slc": (("y", "x"), np.ones((2, 2), dtype=complex)),
+        "phase": (("y", "x"), np.full((2, 2), 4.0)),
+    })
+    viewer = DatasetExplorer(FrameModel(dataset, variable="phase", component="iq"))
+    try:
+        assert viewer.variable.value == ("phase", None)
+        np.testing.assert_allclose(viewer.model.current.values, 4)
+    finally:
+        viewer.close()
+
+
+def test_variable_select_for_single_real_raster_has_no_projections():
+    """The sole real variable is visible and has no complex options."""
+    from faninsar.interferograms.readers._indexed import SceneDataset
+    from faninsar.plotting.viewer.model import FrameModel
+
+    dataset = SceneDataset({"phase": (("y", "x"), np.ones((2, 2)))})
+    viewer = DatasetExplorer(FrameModel(dataset))
+    try:
+        assert viewer.variable.visible
+        assert viewer.variable.options == {"phase": ("phase", None)}
+    finally:
+        viewer.close()
+
+
+def test_source_backed_scene_aliases_keep_one_choice_after_burst_merge(tmp_path):
+    """Source-derived scene aliases share one stable projection choice."""
+    from tests.interferograms.test_indexed_burst_regressions import _scene_stack
+
+    scene = _scene_stack(tmp_path).scenes.default
+    viewer = scene.explore(variable="phase", ref_points=None)
+    try:
+        assert viewer.model.variable == "phase"
+        assert viewer.variable.value == ("phase", None)
+        choices = dict(viewer.variable.options)
+        assert choices["Phase"] == ("phase", None)
+        assert choices["Amplitude"] == ("slc", "amplitude")
+        assert "phase" not in choices
+        assert "amplitude" not in choices
+        viewer.colormap.value = "matplotlib.plasma"
+        viewer.minimum.value, viewer.maximum.value = -1, 1
+        viewer.apply_limits.clicks += 1
+        viewer.variable.value = ("slc", "iq")
+        assert viewer.model.variable == "slc"
+        assert viewer.variable.options == choices
+        viewer.variable.value = ("phase", None)
+        assert viewer.model.variable == "phase"
+        assert viewer.colormap.value == "matplotlib.plasma"
+        assert (viewer.model.current.vmin, viewer.model.current.vmax) == (-1, 1)
+        assert viewer.variable.options == choices
     finally:
         viewer.close()

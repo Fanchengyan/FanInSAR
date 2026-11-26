@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from io import BytesIO
 from numbers import Real
 from pathlib import Path
@@ -195,6 +196,63 @@ def _display_grid(
     return np.flipud(result), (bounds[0], bounds[2], bounds[1], bounds[3])
 
 
+_PROJECTIONS = {
+    "Amplitude / phase": "amplitude_phase",
+    "I / Q": "iq",
+    "Amplitude": "amplitude",
+    "Phase": "phase",
+    "Real": "real",
+    "Imaginary": "imag",
+}
+
+
+def _variable_options(model: Any) -> dict[str, tuple[str, str | None]]:
+    """Describe gridded variables and complex projections without reading pixels."""
+    from faninsar.interferograms.readers._indexed import SceneDataset
+
+    dataset = getattr(model, "dataset", None)
+    names = list(model.variables)
+    complex_names = [
+        name
+        for name in names
+        if dataset is not None
+        and np.issubdtype(dataset[name].dtype, np.complexfloating)
+    ]
+    scene_aliases: set[str] = set()
+    if (
+        dataset is not None
+        and isinstance(dataset, SceneDataset)
+        and getattr(dataset, "_faninsar_source", None) is not None
+        and "slc" in complex_names
+    ):
+        scene_aliases = {
+            name
+            for name, description in (("amplitude", "|slc|"), ("phase", "arg(slc)"))
+            if name in names and dataset[name].attrs.get("description") == description
+        }
+    real_names = [n for n in names if n not in complex_names and n not in scene_aliases]
+    options: dict[str, tuple[str, str | None]] = {}
+    real_names_casefolded = {name.casefold() for name in real_names}
+    for name in complex_names:
+        for label, projection in _PROJECTIONS.items():
+            display = label
+            if len(complex_names) > 1 or label.casefold() in real_names_casefolded:
+                display = f"{label} ({name})"
+            options[display] = (
+                (projection, None)
+                if name == "slc"
+                and projection in scene_aliases
+                and model.variable == projection
+                else (name, projection)
+            )
+    for name in real_names:
+        label = name
+        while label in options:
+            label += " (variable)"
+        options[label] = (name, None)
+    return options
+
+
 class DatasetExplorer:
     """Interactive, Python-backed Panel view of a selected Dataset.
 
@@ -231,15 +289,14 @@ class DatasetExplorer:
         self._categories = None
         self._tile = None
         self._view_geometry = None
-        self.variable = pn.widgets.AutocompleteInput(
+        self._variable_choices = _variable_options(model)
+        selected = self._selected_variable()
+        self.variable = pn.widgets.Select(
             name="Variable",
-            options=list(model.variables),
-            value=model.variable or "",
-            restrict=True,
+            options=self._variable_choices,
+            value=selected if selected in self._variable_choices.values() else None,
         )
-        self.observation = pn.widgets.AutocompleteInput(
-            name="Observation", options=[], restrict=True
-        )
+        self.observation = pn.widgets.Select(name="Observation", options={})
         self.timeline = pn.widgets.IntSlider(name="Timeline", start=0, end=1, value=0)
         self.burst = pn.widgets.AutocompleteInput(
             name="Burst", options=[], restrict=True
@@ -248,19 +305,6 @@ class DatasetExplorer:
             name="Reference policy",
             options=["common", "per_image"],
             value=model.reference_policy,
-        )
-        self.component = pn.widgets.Select(
-            name="Complex projection",
-            options={
-                "Auto": None,
-                "Amplitude / phase": "amplitude_phase",
-                "I / Q": "iq",
-                "Amplitude": "amplitude",
-                "Phase": "phase",
-                "Real": "real",
-                "Imaginary": "imag",
-            },
-            value=getattr(model, "component", None),
         )
         self.opacity = pn.widgets.FloatSlider(
             name="Opacity", start=0, end=1, value=1, step=0.05
@@ -417,7 +461,6 @@ class DatasetExplorer:
             (
                 "Display",
                 pn.Column(
-                    self.component,
                     *(v.display for v in self._views),
                     self.opacity,
                     self.basemap,
@@ -459,7 +502,6 @@ class DatasetExplorer:
             (self.timeline, self._timeline),
             (self.burst, self._burst),
             (self.reference, self._reference),
-            (self.component, self._component),
             (self.opacity, self._opacity),
             (self.basemap, self._basemap),
             (self.width, self._resize),
@@ -652,21 +694,43 @@ class DatasetExplorer:
         finally:
             self._busy = was_busy
 
+    def _selected_variable(self) -> tuple[str, str | None] | None:
+        """Map the current scientific selection to its stable menu value."""
+        name = self.model.variable
+        candidates = (
+            (name, getattr(self.model, "component", None)),
+            (name, None),
+            (name, "amplitude_phase"),
+            ("slc", name),
+        )
+        return next(
+            (value for value in candidates if value in self._variable_choices.values()),
+            None,
+        )
+
     def _sync_controls(self) -> None:
         self._busy = True
         try:
             labels = [str(x) for x in self.model.observation_labels]
-            self.observation.options = labels
+            # Select values are positions, so duplicate labels remain selectable.
+            options: dict[str, int] = {}
+            label_counts = Counter(labels)
+            for position, label in enumerate(labels):
+                display = (
+                    label if label_counts[label] == 1 else f"{label} [{position + 1}]"
+                )
+                while display in options:
+                    display = f"{display} [{position + 1}]"
+                options[display] = position
+            self.observation.options = options
             index = self.model.observation_index
-            self.observation.value = (
-                labels[index] if labels and index is not None else ""
-            )
+            self.observation.value = index if labels and index is not None else None
             self.timeline.end = max(1, len(labels) - 1)
             self.timeline.value = index if labels and index is not None else 0
             self.timeline.disabled = len(labels) < 2
             self.observation.visible = bool(labels)
             self.timeline.visible = bool(labels)
-            self.variable.visible = len(self.model.variables) > 1
+            self.variable.visible = bool(self._variable_choices)
             bursts = [str(x) for x in self.model.burst_labels]
             self.burst.options = bursts
             self.burst.value = (
@@ -681,7 +745,9 @@ class DatasetExplorer:
                 if hasattr(self.model, "scale_mode_for")
                 else self.model.scale_mode
             )
-            self.component.value = getattr(self.model, "component", None)
+            selected = self._selected_variable()
+            if selected is not None:
+                self.variable.value = selected
             if self._frame is not None:
                 self.minimum.value, self.maximum.value = (
                     self._frame.vmin,
@@ -920,21 +986,27 @@ class DatasetExplorer:
         except Exception as exc:
             self._failed = True
             self._frame = None
+            self._sync_controls()
             self._refresh()
             self.status.object = f"**Unable to display frame:** {exc}"
 
     def _variable(self, event: Any) -> None:
-        self._change(self.model.set_variable, event.new)
+        if event.new is None:
+            return
+        name, component = event.new
+        self._change(self.model.set_display_selection, name, component)
 
     def _observation(self, event: Any) -> None:
-        if not self._busy and event.new in self.observation.options:
-            self._change(
-                self.model.set_observation_index,
-                self.observation.options.index(event.new),
-            )
+        if (
+            not self._busy
+            and event.new is not None
+            and event.new != self.model.observation_index
+        ):
+            self._change(self.model.set_observation_index, event.new)
 
     def _timeline(self, event: Any) -> None:
-        self._change(self.model.set_observation_index, event.new)
+        if event.new != self.model.observation_index:
+            self._change(self.model.set_observation_index, event.new)
 
     def _burst(self, event: Any) -> None:
         if not self._busy and event.new in self.burst.options:
@@ -945,9 +1017,6 @@ class DatasetExplorer:
 
     def _reference(self, event: Any) -> None:
         self._change(self.model.set_reference_policy, event.new)
-
-    def _component(self, event: Any) -> None:
-        self._change(self.model.set_component, event.new)
 
     def _scale(self, event: Any) -> None:
         self._change(
