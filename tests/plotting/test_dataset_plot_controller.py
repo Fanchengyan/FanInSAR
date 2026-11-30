@@ -278,7 +278,7 @@ def test_desktop_hidden_controls_ignore_real_mouse_events(tmp_path):
         assert canvas.mouse_grabber is None
 
     try:
-        click(controls["Figure settings"])
+        click(controls["Figure"])
         controls["Width (in) "].set_val("8")
         controls["Height (in) "].set_val("6")
         controls["DPI "].set_val("120")
