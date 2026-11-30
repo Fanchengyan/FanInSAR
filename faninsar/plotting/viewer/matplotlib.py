@@ -1070,53 +1070,16 @@ class DatasetPlot:
         self._desktop_slider = slider
         self._desktop_observation_choice = observation_choice
         self._desktop_count = count
-        variable = TextBox(
-            self.figure.add_axes([0.38, 0.12, 0.42, 0.045]),
-            "Variable ",
-            initial=self.model.variable or "",
-        )
-        observation = TextBox(
-            self.figure.add_axes([0.76, 0.31, 0.20, 0.045]),
-            "Frame ID ",
-            initial=str(self.model.observation or ""),
-        )
+        variable = Button(self.figure.add_axes([0.12, 0.12, 0.68, 0.045]), "Variable")
+        self._desktop_variable = variable
         burst = TextBox(
-            self.figure.add_axes([0.12, 0.23, 0.18, 0.045]),
+            self.figure.add_axes([0.32, 0.30, 0.12, 0.04]),
             "Burst ",
             initial=str(self.model.burst or ""),
         )
         reference = Button(
-            self.figure.add_axes([0.34, 0.23, 0.22, 0.045]),
+            self.figure.add_axes([0.47, 0.30, 0.19, 0.04]),
             "Reference: " + self.model.reference_policy,
-        )
-        scale = Button(
-            self.figure.add_axes([0.59, 0.23, 0.18, 0.045]),
-            "Scale: " + self.model.scale_mode,
-        )
-        component = TextBox(
-            self.figure.add_axes([0.88, 0.01, 0.10, 0.04]),
-            "View ",
-            initial=getattr(self.model, "component", None) or "",
-        )
-        reverse = Button(self.figure.add_axes([0.80, 0.23, 0.16, 0.045]), "Reverse")
-        panel = TextBox(self.figure.add_axes([0.70, 0.01, 0.08, 0.04]), "Panel ")
-        self._desktop_panel = panel
-        frame = self.model.current
-        low = TextBox(
-            self.figure.add_axes([0.12, 0.07, 0.14, 0.045]),
-            "Min ",
-            initial=f"{frame.vmin:.5g}" if frame else "0",
-        )
-        high = TextBox(
-            self.figure.add_axes([0.35, 0.07, 0.14, 0.045]),
-            "Max ",
-            initial=f"{frame.vmax:.5g}" if frame else "1",
-        )
-        apply_limits = Button(
-            self.figure.add_axes([0.52, 0.07, 0.16, 0.045]), "Apply limits"
-        )
-        reset_limits = Button(
-            self.figure.add_axes([0.70, 0.07, 0.16, 0.045]), "Reset limits"
         )
 
         def move(step: int) -> None:
@@ -1157,19 +1120,12 @@ class DatasetPlot:
                         )
                     ),
                 ),
-                (
-                    variable,
-                    variable.on_submit(
-                        lambda value: self._apply("set_variable", value)
-                    ),
-                ),
             ]
         )
 
-        def choose_observation(_event: Any) -> None:
+        def open_choices(labels: tuple[str, ...], choose: Any) -> None:
             import matplotlib.pyplot as plt
 
-            labels = tuple(self.model.observation_labels)
             if not labels:
                 return
             if getattr(self, "_observation_browser", None) is not None:
@@ -1190,14 +1146,15 @@ class DatasetPlot:
                     index = page["index"] * len(buttons) + i
                     _set_control_visible(button, index < len(labels))
                     if index < len(labels):
-                        button.label.set_text(f"{index + 1}: {labels[index]}")
+                        button.label.set_text(labels[index])
                 browser.canvas.draw_idle()
 
             def select(i: int) -> None:
                 index = page["index"] * len(buttons) + i
                 if index < len(labels):
-                    self._apply("set_observation_index", index)
+                    choose(index)
                     plt.close(browser)
+                    self._observation_browser = None
 
             def turn(step: int) -> None:
                 page["index"] = max(
@@ -1210,42 +1167,46 @@ class DatasetPlot:
             back.on_clicked(lambda _: turn(-1))
             forward.on_clicked(lambda _: turn(1))
             refresh()
-            browser.show()
+            if str(mpl.get_backend()).lower() not in {
+                "agg",
+                "pdf",
+                "ps",
+                "svg",
+                "cairo",
+                "template",
+            }:
+                browser.show()
 
-        self._callback_ids.append(
-            (observation_choice, observation_choice.on_clicked(choose_observation))
-        )
+        def choose_observation(_event: Any) -> None:
+            labels = tuple(
+                f"{i + 1}: {label}"
+                for i, label in enumerate(self.model.observation_labels)
+            )
+            open_choices(
+                labels, lambda index: self._apply("set_observation_index", index)
+            )
 
-        def select_label(value: str, labels: tuple[Any, ...], method: str) -> None:
-            matches = [label for label in labels if str(label) == value]
-            if len(matches) == 1:
-                self._apply(method, matches[0])
-            else:
-                self._desktop_status.set_text(
-                    "Label missing or ambiguous; use Previous/Next for observations"
-                )
-                self.figure.canvas.draw_idle()
+        def choose_variable(_event: Any) -> None:
+            from faninsar.plotting.viewer.explorer import _variable_options
 
-        self._callback_ids.extend(
-            [
-                (
-                    observation,
-                    observation.on_submit(
-                        lambda value: select_label(
-                            value, self.model.observation_labels, "set_observation"
-                        )
-                    ),
+            options = _variable_options(self.model)
+            labels = tuple(options)
+            open_choices(
+                labels,
+                lambda index: self._apply(
+                    "set_display_selection", *options[labels[index]]
                 ),
-                (
-                    burst,
-                    burst.on_submit(
-                        lambda value: select_label(
-                            value, self.model.burst_labels, "set_burst"
-                        )
-                    ),
-                ),
+            )
+
+        def select_burst(value: str) -> None:
+            matches = [
+                label for label in self.model.burst_labels if str(label) == value
             ]
-        )
+            if len(matches) == 1:
+                self._apply("set_burst", matches[0])
+            else:
+                self._desktop_status.set_text("Burst label missing or ambiguous")
+                self.figure.canvas.draw_idle()
 
         def change_reference(_event: Any) -> None:
             if self.model.reference_enabled:
@@ -1255,86 +1216,12 @@ class DatasetPlot:
                 self._apply("set_reference_policy", policy)
                 reference.label.set_text("Reference: " + self.model.reference_policy)
 
-        def change_scale(_event: Any) -> None:
-            current = self.model.scale_mode_for(panel.text or None)
-            mode = "per_frame" if current == "locked" else "locked"
-            self._apply("set_scale_mode", mode, component=panel.text or None)
-            scale.label.set_text("Scale: " + mode)
-
-        def select_panel(value: str) -> None:
-            frames = tuple(getattr(self.model, "frames", ()))
-            selected = next(
-                (frame for frame in frames if frame.component == (value or None)),
-                frames[0] if not value and frames else None,
-            )
-            if selected is None:
-                self._desktop_status.set_text("Panel is not displayed")
-                return
-            low.set_val(f"{selected.vmin:.5g}")
-            high.set_val(f"{selected.vmax:.5g}")
-            scale.label.set_text("Scale: " + self.model.scale_mode_for(value or None))
-
         self._callback_ids.extend(
             [
+                (observation_choice, observation_choice.on_clicked(choose_observation)),
+                (variable, variable.on_clicked(choose_variable)),
+                (burst, burst.on_submit(select_burst)),
                 (reference, reference.on_clicked(change_reference)),
-                (scale, scale.on_clicked(change_scale)),
-                (panel, panel.on_submit(select_panel)),
-                (
-                    component,
-                    component.on_submit(
-                        lambda value: self._apply("set_component", value or None)
-                    ),
-                ),
-            ]
-        )
-
-        def reverse_palette(_event: Any) -> None:
-            frames = tuple(getattr(self.model, "frames", ()))
-            selected = next(
-                (f for f in frames if f.component == (panel.text or None)),
-                frames[0] if frames else None,
-            )
-            choice = (
-                self._palette_choices.get(self._panel_key(selected))
-                if selected
-                else None
-            )
-            if choice:
-                family, name, is_reversed = choice[1:]
-            else:
-                entry = favorites(
-                    selected.role if selected else None,
-                    component=getattr(selected, "component", None),
-                )[0]
-                family, name, is_reversed = entry.family, entry.name, False
-            self.set_palette(
-                family, name, reverse=not is_reversed, component=panel.text or None
-            )
-
-        def set_limits(_event: Any) -> None:
-            try:
-                self._apply(
-                    "set_limits",
-                    float(low.text),
-                    float(high.text),
-                    component=panel.text or None,
-                )
-            except ValueError:
-                self._desktop_status.set_text("Limits must be numbers")
-                self.figure.canvas.draw_idle()
-
-        self._callback_ids.extend(
-            [
-                (reverse, reverse.on_clicked(reverse_palette)),
-                (apply_limits, apply_limits.on_clicked(set_limits)),
-                (
-                    reset_limits,
-                    reset_limits.on_clicked(
-                        lambda _: self._apply(
-                            "reset_limits", component=panel.text or None
-                        )
-                    ),
-                ),
             ]
         )
         self._controls = [
@@ -1345,17 +1232,8 @@ class DatasetPlot:
             previous,
             following,
             variable,
-            observation,
             burst,
             reference,
-            scale,
-            component,
-            reverse,
-            panel,
-            low,
-            high,
-            apply_limits,
-            reset_limits,
         ]
         display_button = Button(
             self.figure.add_axes([0.04, 0.38, 0.18, 0.04]), "Display"
@@ -1392,17 +1270,95 @@ class DatasetPlot:
             initial="faninsar-plot.png",
         )
         save = Button(self.figure.add_axes([0.38, 0.10, 0.20, 0.045]), "Save figure")
-        browse = Button(
-            self.figure.add_axes([0.20, 0.15, 0.30, 0.045]), "Browse colors"
-        )
         observation_button = Button(
             self.figure.add_axes([0.04, 0.36, 0.21, 0.04]), "Observation"
         )
         display_button.ax.set_position([0.27, 0.36, 0.21, 0.04])
         figure_button.ax.set_position([0.50, 0.36, 0.21, 0.04])
         export_button.ax.set_position([0.73, 0.36, 0.21, 0.04])
-        amplitude_phase.ax.set_position([0.66, 0.16, 0.17, 0.04])
-        iq.ax.set_position([0.85, 0.16, 0.11, 0.04])
+        burst.ax.set_position([0.32, 0.30, 0.12, 0.04])
+        reference.ax.set_position([0.47, 0.30, 0.19, 0.04])
+        amplitude_phase.ax.set_position([0.69, 0.30, 0.16, 0.04])
+        iq.ax.set_position([0.87, 0.30, 0.09, 0.04])
+
+        self._desktop_components = []
+        for index in range(2):
+            # Positions are synchronized with the current raster axes below.
+            palette = Button(self.figure.add_axes([0, 0, 0.1, 0.04]), "Palette")
+            flip = Button(self.figure.add_axes([0, 0, 0.1, 0.04]), "Reverse")
+            mode = Button(self.figure.add_axes([0, 0, 0.1, 0.04]), "Scale")
+            minimum = TextBox(self.figure.add_axes([0, 0, 0.1, 0.04]), "Min ")
+            maximum = TextBox(self.figure.add_axes([0, 0, 0.1, 0.04]), "Max ")
+            apply = Button(self.figure.add_axes([0, 0, 0.1, 0.04]), "Apply")
+            reset = Button(self.figure.add_axes([0, 0, 0.1, 0.04]), "Reset")
+            title = self.figure.text(0, 0.255, "", fontsize=8)
+            controls = [palette, flip, mode, minimum, maximum, apply, reset]
+            self._desktop_components.append((controls, title))
+            self._controls.extend(controls)
+
+            def selected(i: int = index) -> Any:
+                frames = tuple(getattr(self.model, "frames", ()))
+                return frames[i] if i < len(frames) else None
+
+            def palette_click(_event: Any, i: int = index) -> None:
+                frame = selected(i)
+                if frame is not None:
+                    self._open_palette_browser(component=frame.component)
+
+            def reverse_click(_event: Any, i: int = index) -> None:
+                frame = selected(i)
+                if frame is None:
+                    return
+                choice = self._palette_choices.get(self._panel_key(frame))
+                if choice:
+                    family, name, reversed_ = choice[1:]
+                else:
+                    entry = favorites(frame.role, component=frame.component)[0]
+                    family, name, reversed_ = entry.family, entry.name, False
+                self.set_palette(
+                    family, name, reverse=not reversed_, component=frame.component
+                )
+
+            def mode_click(_event: Any, i: int = index) -> None:
+                frame = selected(i)
+                if frame is not None:
+                    current = self.model.scale_mode_for(frame.component)
+                    self._apply(
+                        "set_scale_mode",
+                        "per_frame" if current == "locked" else "locked",
+                        component=frame.component,
+                    )
+
+            def apply_click(_event: Any, i: int = index) -> None:
+                frame = selected(i)
+                if frame is None:
+                    return
+                fields = self._desktop_components[i][0]
+                try:
+                    self._apply(
+                        "set_limits",
+                        float(fields[3].text),
+                        float(fields[4].text),
+                        component=frame.component,
+                    )
+                except ValueError:
+                    self._desktop_status.set_text("Limits must be numbers")
+                    self.figure.canvas.draw_idle()
+
+            def reset_click(_event: Any, i: int = index) -> None:
+                frame = selected(i)
+                if frame is not None:
+                    self._apply("reset_limits", component=frame.component)
+
+            for control, callback in (
+                (palette, palette_click),
+                (flip, reverse_click),
+                (mode, mode_click),
+                (apply, apply_click),
+                (reset, reset_click),
+            ):
+                self._callback_ids.append((control, control.on_clicked(callback)))
+
         menus = {
             "observation": [
                 first,
@@ -1418,15 +1374,11 @@ class DatasetPlot:
                 iq,
                 burst,
                 reference,
-                scale,
-                component,
-                reverse,
-                browse,
-                panel,
-                low,
-                high,
-                apply_limits,
-                reset_limits,
+                *[
+                    control
+                    for controls, _ in self._desktop_components
+                    for control in controls
+                ],
             ],
             "figure": [width, height, dpi, apply_size],
             "export": [path, save],
@@ -1447,33 +1399,47 @@ class DatasetPlot:
                 self.figure.set_size_inches(float(width.text), float(height.text))
                 self._export_dpi = float(dpi.text)
                 self.figure.set_dpi(self._export_dpi)
+                self._sync_desktop_controls()
                 self.figure.canvas.draw_idle()
             except ValueError as error:
                 self._desktop_status.set_text(str(error))
 
-        def export_figure(_event: Any) -> None:
+        self._desktop_savefig = self.figure.savefig
+
+        def save_plot(*args: Any, **kwargs: Any) -> Any:
             visible = [
                 (control, control.ax.get_visible()) for control in self._controls
             ]
+            extra = [
+                self._desktop_status,
+                self._desktop_count,
+                *[title for _, title in self._desktop_components],
+            ]
+            extra_visible = [artist.get_visible() for artist in extra]
             for control, _ in visible:
                 _set_control_visible(control, False)
-            self._desktop_status.set_visible(False)
-            self._desktop_count.set_visible(False)
+            for artist in extra:
+                artist.set_visible(False)
             bottom = self.figure.subplotpars.bottom
             try:
                 self.figure.subplots_adjust(bottom=0.11)
-                self.figure.savefig(path.text, dpi=self._export_dpi)
+                return self._desktop_savefig(*args, **kwargs)
             finally:
                 self.figure.subplots_adjust(bottom=bottom)
                 for control, state in visible:
                     _set_control_visible(control, state)
-                self._desktop_status.set_visible(True)
-                self._desktop_count.set_visible(self._desktop_menu == "observation")
+                for artist, state in zip(extra, extra_visible, strict=True):
+                    artist.set_visible(state)
+                self._sync_desktop_controls()
                 self.figure.canvas.draw_idle()
+
+        self.figure.savefig = save_plot
+
+        def export_figure(_event: Any) -> None:
+            self.figure.savefig(path.text, dpi=self._export_dpi)
 
         self._controls.extend(
             [
-                browse,
                 observation_button,
                 display_button,
                 figure_button,
@@ -1490,7 +1456,6 @@ class DatasetPlot:
         )
         self._callback_ids.extend(
             [
-                (browse, browse.on_clicked(lambda _: self._open_palette_browser())),
                 (
                     observation_button,
                     observation_button.on_clicked(lambda _: show_menu("observation")),
@@ -1521,18 +1486,24 @@ class DatasetPlot:
         for name, controls in menus.items():
             for control in controls:
                 _set_control_visible(control, name == self._desktop_menu)
-        _set_control_visible(observation, False)
-        self._desktop_selectors = (
-            previous,
-            following,
-            variable,
-            observation,
-            burst,
-            reference,
-        )
+        self._desktop_selectors = (variable, burst, reference)
         self._sync_desktop_controls()
+        self._desktop_resize_id = self.figure.canvas.mpl_connect(
+            "resize_event", lambda _: self._sync_desktop_controls()
+        )
 
-    def _open_palette_browser(self) -> None:
+        def close_browser(_event: Any) -> None:
+            if getattr(self, "_observation_browser", None) is not None:
+                import matplotlib.pyplot as plt
+
+                plt.close(self._observation_browser)
+                self._observation_browser = None
+
+        self._desktop_close_id = self.figure.canvas.mpl_connect(
+            "close_event", close_browser
+        )
+
+    def _open_palette_browser(self, *, component: str | None = None) -> None:
         """Open a backend-neutral, directly selectable palette catalog."""
         import matplotlib.pyplot as plt
         from matplotlib.widgets import Button, TextBox
@@ -1553,7 +1524,12 @@ class DatasetPlot:
         components = tuple(getattr(frame, "component", None) for frame in frames) or (
             None,
         )
-        selection = {"family": 0, "category": 0, "component": 0, "page": 0}
+        selection = {
+            "family": 0,
+            "category": 0,
+            "component": components.index(component) if component in components else 0,
+            "page": 0,
+        }
         search = TextBox(figure.add_axes([0.18, 0.91, 0.75, 0.05]), "Search ")
         family = Button(figure.add_axes([0.05, 0.83, 0.27, 0.05]), "Source: All")
         category = Button(figure.add_axes([0.35, 0.83, 0.27, 0.05]), "Category: All")
@@ -1619,10 +1595,6 @@ class DatasetPlot:
                     entry.name,
                     component=components[selection["component"]],
                 )
-                if hasattr(self, "_desktop_panel"):
-                    self._desktop_panel.set_val(
-                        components[selection["component"]] or ""
-                    )
 
         search.on_submit(lambda _: (selection.update(page=0), refresh()))
         family.on_clicked(lambda _: cycle("family", families))
@@ -1647,13 +1619,29 @@ class DatasetPlot:
         """Synchronize positional navigation and menu visibility."""
         if not hasattr(self, "_desktop_selectors"):
             return
-        _, _, variable, observation, burst, reference = self._desktop_selectors
+        variable, burst, reference = self._desktop_selectors
         active = self._desktop_menu == "observation"
         labels = self.model.observation_labels
         for control in self._desktop_menus["observation"]:
             _set_control_visible(control, active and bool(labels))
-        _set_control_visible(variable, active and len(self.model.variables) > 1)
-        _set_control_visible(observation, False)
+        _set_control_visible(variable, active)
+        from faninsar.plotting.viewer.explorer import _variable_options
+
+        options = _variable_options(self.model)
+        selected = (self.model.variable, getattr(self.model, "component", None))
+        label = next(
+            (name for name, value in options.items() if value == selected), None
+        )
+        if label is None and selected[1] is None:
+            label = next(
+                (
+                    name
+                    for name, value in options.items()
+                    if value == (selected[0], "amplitude_phase")
+                ),
+                selected[0],
+            )
+        variable.label.set_text(str(label or "Variable"))
         _set_control_visible(
             burst, self._desktop_menu == "display" and bool(self.model.burst_labels)
         )
@@ -1677,15 +1665,52 @@ class DatasetPlot:
         finally:
             self._syncing = False
         frames = tuple(getattr(self.model, "frames", ()))
-        components = {getattr(frame, "component", None) for frame in frames}
-        if self._desktop_panel.text and self._desktop_panel.text not in components:
-            self._desktop_panel.set_val("")
+        display = self._desktop_menu == "display"
+        for i, (controls, title) in enumerate(self._desktop_components):
+            visible = display and i < len(frames)
+            title.set_visible(visible)
+            for control in controls:
+                _set_control_visible(control, visible)
+            if i >= len(frames):
+                continue
+            frame = frames[i]
+            bounds = self.axes[i].get_position()
+            left, width = bounds.x0, bounds.width
+            title.set_position((left, 0.255))
+            title.set_text(frame.component or frame.variable)
+            boxes = (
+                (0, 0.20, 0.33),
+                (0.35, 0.20, 0.22),
+                (0.59, 0.20, 0.41),
+                (0.10, 0.12, 0.19),
+                (0.41, 0.12, 0.19),
+                (0.63, 0.12, 0.17),
+                (0.82, 0.12, 0.17),
+            )
+            for control, (x, y, w) in zip(controls, boxes, strict=True):
+                control.ax.set_position([left + x * width, y, w * width, 0.04])
+            controls[2].label.set_text(
+                "Scale: " + self.model.scale_mode_for(frame.component)
+            )
+            if not controls[3].capturekeystrokes:
+                controls[3].set_val(f"{frame.vmin:.5g}")
+            if not controls[4].capturekeystrokes:
+                controls[4].set_val(f"{frame.vmax:.5g}")
 
     def close(self) -> None:
         """Disconnect controls and release the owned figure."""
         if self._closed:
             return
         self._closed = True
+        if hasattr(self, "_desktop_savefig"):
+            self.figure.savefig = self._desktop_savefig
+            self.figure.canvas.mpl_disconnect(self._desktop_resize_id)
+            self.figure.canvas.mpl_disconnect(self._desktop_close_id)
+        if getattr(self, "_observation_browser", None) is not None:
+            import matplotlib.pyplot as plt
+
+            plt.close(self._observation_browser)
+            self._observation_browser = None
         for widget, callback in self._widget_observers:
             widget.unobserve(callback, names="value")
         for widget, cid in self._callback_ids:
