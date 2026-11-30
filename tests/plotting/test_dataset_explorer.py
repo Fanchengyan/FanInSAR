@@ -173,17 +173,15 @@ def test_histogram_and_horizontal_colorbar_share_display_range() -> None:
     """Both histogram positions and color strip represent the mapped range."""
     viewer = DatasetExplorer(Model())
     try:
-        assert viewer.colorbar.orientation == "horizontal"
-        assert viewer.colorbar in viewer.histogram.below
-        assert (viewer.histogram.x_range.start, viewer.histogram.x_range.end) == (
-            viewer.mapper.low,
-            viewer.mapper.high,
-        )
-        assert min(viewer.hist_source.data["left"]) == viewer.mapper.low
-        assert max(viewer.hist_source.data["right"]) == viewer.mapper.high
+        assert viewer.legend.mapper is viewer.mapper
+        assert (viewer.histogram.x_range.start, viewer.histogram.x_range.end) == (0, 1)
+        assert min(viewer.hist_source.data["left"]) == 0
+        assert max(viewer.hist_source.data["right"]) == 1
         assert sum(viewer.hist_source.data["top"]) == 3
+        colors = viewer.hist_source.data["color"]
+        np.testing.assert_allclose([colors[0], colors[-1]], [0.03, 2.97])
         viewer.width.value = 500
-        assert viewer.colorbar.width == 410
+        assert viewer.histogram.width == 500
     finally:
         viewer.close()
 
@@ -370,7 +368,7 @@ def test_cross_backend_literal_label_colors_and_overflow():
                     == viewer.mapper.palette[slot]
                 )
         assert "above maximum" in viewer.status.object
-        assert viewer.colorbar.major_label_overrides[3] == str(2**55 + 3)
+        assert str(2**55 + 3) in viewer.hist_source.data["label"]
         assert str(2**55 + 3) in [
             tick.get_text() for tick in mpl_view.hist_colorbar.cbar.ax.get_xticklabels()
         ]
@@ -545,17 +543,15 @@ def test_category_histogram_keeps_colliding_ids_separate() -> None:
         np.testing.assert_array_equal(bars["top"], [2, 1, 1])
         assert len(set(bars["left"])) == 3
         assert all(
-            2.5 <= left < right <= 3.5
+            0 <= left < right <= 1
             for left, right in zip(bars["left"], bars["right"])
         )
-        assert "3 / 259" in viewer.colorbar.major_label_overrides[3]
+        assert set(bars["label"]) == {"3", "259", "515"}
     finally:
         viewer.close()
 
 
 def test_histogram_failure_does_not_clear_scientific_image(monkeypatch):
-    import faninsar.plotting.viewer.explorer as module
-
     model = Model()
     model.current.values = np.array(
         [[1e300, np.nextafter(1e300, np.inf)], [1e300, 1e300]]
@@ -569,7 +565,7 @@ def test_histogram_failure_does_not_clear_scientific_image(monkeypatch):
         def fail(*args, **kwargs):
             raise ValueError("synthetic histogram error")
 
-        monkeypatch.setattr(module, "_histogram_data", fail)
+        monkeypatch.setattr(viewer.legend, "update", fail)
         viewer._refresh()
         assert len(viewer.source.data["image"]) == 1
         assert "Histogram unavailable" in viewer.status.object
@@ -602,7 +598,7 @@ def test_colorbar_endpoint_overflow_indicators_change_without_renderer_growth():
             labels = " ".join(
                 t.get_text() for t in mpl_view.hist_colorbar.cbar.ax.get_xticklabels()
             )
-            bokeh_labels = " ".join(viewer.colorbar.major_label_overrides.values())
+            bokeh_labels = " ".join(viewer.histogram.xaxis.major_label_overrides.values())
             assert "▼" not in labels and "▲" not in labels
             assert len(mpl_view.hist_colorbar.cbar._extend_patches) == int(low) + int(
                 high

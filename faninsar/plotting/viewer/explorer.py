@@ -26,57 +26,6 @@ _TILES = {
 }
 
 
-def _histogram_data(
-    values: np.ndarray, *, categorical: bool, low: float, high: float, binary: bool
-) -> tuple[dict[str, Any], dict[float, str], str]:
-    """Count supported values in the same coordinates as the color strip."""
-    values = np.asarray(values)
-    if not values.size:
-        return {"left": [], "right": [], "top": []}, {}, "Displayed supported pixels"
-    if categorical:
-        from faninsar.plotting.colormaps.picker import (
-            category_indices,
-            category_tick_labels,
-        )
-
-        ids, counts = np.unique(values, return_counts=True)
-        slots = category_indices(ids, binary=binary).astype(float)
-        left = np.empty(len(ids), dtype=float)
-        right = np.empty(len(ids), dtype=float)
-        for slot in np.unique(slots):
-            members = np.flatnonzero(slots == slot)
-            edges = np.linspace(slot - 0.45, slot + 0.45, len(members) + 1)
-            left[members], right[members] = edges[:-1], edges[1:]
-        labels = category_tick_labels(
-            values, np.ones(values.shape, dtype=bool), binary=binary
-        )
-        return (
-            {"left": left, "right": right, "top": counts},
-            labels,
-            "Category ID counts (shared color slots shown side by side)",
-        )
-    finite = values[np.isfinite(values)].astype(float)
-    if not finite.size:
-        return {"left": [], "right": [], "top": []}, {}, "Displayed supported pixels"
-    # Normalization avoids overflow for very large values and keeps clipped values
-    # in the endpoint bins, reflecting the colors actually displayed.
-    scale = max(abs(low), abs(high), 1.0)
-    edges = np.linspace(low / scale, high / scale, 51)
-    if not np.all(np.diff(edges) > 0):
-        edges = np.linspace(-1, 1, 51)
-        normalized = np.zeros_like(finite)
-        actual_edges = np.linspace(low, high, 51)
-    else:
-        normalized = np.clip(finite / scale, edges[0], edges[-1])
-        actual_edges = edges * scale
-    counts, _ = np.histogram(normalized, bins=edges)
-    return (
-        {"left": actual_edges[:-1], "right": actual_edges[1:], "top": counts},
-        {},
-        "Displayed supported pixels",
-    )
-
-
 def _display_grid(
     frame: Any, *, web_mercator: bool, display_values: np.ndarray | None = None
 ) -> tuple[np.ndarray, tuple[float, float, float, float]]:
@@ -256,8 +205,10 @@ class DatasetExplorer:
     ) -> None:
         """Initialize the explorer around a shared frame model."""
         import panel as pn
-        from bokeh.models import ColorBar, ColumnDataSource, LinearColorMapper, Range1d
+        from bokeh.models import ColumnDataSource, LinearColorMapper
         from bokeh.plotting import figure
+
+        from faninsar.plotting.bokeh_colorbar import BokehHistColorbar
 
         self.model = model
         self._initial_variable = model.variable
@@ -328,7 +279,6 @@ class DatasetExplorer:
                 data={"image": [], "x": [], "y": [], "dw": [], "dh": []}
             )
             markers = ColumnDataSource(data={"x": [], "y": [], "color": []})
-            hist_source = ColumnDataSource(data={"left": [], "right": [], "top": []})
             mapper = LinearColorMapper(
                 palette=["#000000", "#ffffff"], low=0, high=1, nan_color="#00000000"
             )
@@ -356,26 +306,8 @@ class DatasetExplorer:
             plot.scatter(
                 x="x", y="y", color="color", size=8, marker="cross", source=markers
             )
-            histogram = figure(
-                width=width,
-                height=150,
-                tools="",
-                toolbar_location=None,
-                title="Displayed supported pixels",
-                x_range=Range1d(0, 1),
-                min_border_left=60,
-                min_border_right=20,
-            )
-            colorbar = ColorBar(
-                color_mapper=mapper,
-                orientation="horizontal",
-                width=width - 90,
-                location=(-11, 0),
-            )
-            histogram.add_layout(colorbar, "below")
-            histogram.quad(
-                left="left", right="right", bottom=0, top="top", source=hist_source
-            )
+            legend = BokehHistColorbar(mapper=mapper, width=width)
+            histogram = legend.figure
             scale = pn.widgets.Select(
                 name="Scale",
                 options={"Locked": "locked", "Per frame": "per_frame"},
@@ -393,11 +325,11 @@ class DatasetExplorer:
             view = SimpleNamespace(
                 source=source,
                 markers=markers,
-                hist_source=hist_source,
+                hist_source=legend.source,
+                legend=legend,
                 mapper=mapper,
                 figure=plot,
                 histogram=histogram,
-                colorbar=colorbar,
                 scale=scale,
                 minimum=minimum,
                 maximum=maximum,
@@ -556,7 +488,7 @@ class DatasetExplorer:
         "mapper",
         "figure",
         "histogram",
-        "colorbar",
+        "legend",
         "scale",
         "minimum",
         "maximum",
@@ -626,7 +558,6 @@ class DatasetExplorer:
         for view in self._views:
             view.figure.width, view.figure.height = self.width.value, self.height.value
             view.histogram.width = self.width.value
-            view.colorbar.width = self.width.value - 90
             view.display.width = self.width.value
             for widget in (
                 view.scale,
@@ -686,7 +617,6 @@ class DatasetExplorer:
         from bokeh.core.serialization import Deserializer, Serializer
         from bokeh.io.export import get_screenshot_as_png
         from bokeh.layouts import column, row
-        from bokeh.models import ColorBar
 
         # Serialize the plots as one graph so shared ranges remain linked, without
         # reparenting models owned by a live Panel/Bokeh document.
@@ -698,9 +628,6 @@ class DatasetExplorer:
         )
         for plots in copies:
             plots[0].toolbar_location = None
-            # The detached layout has no toolbar column, so its histogram frame
-            # gains the ten pixels reserved for that column in the live view.
-            plots[1].select_one({"type": ColorBar}).width += 10
         layout = row(*(column(*plots) for plots in copies))
         result = get_screenshot_as_png(layout, scale_factor=scale_factor)
         buffer = BytesIO()
@@ -908,7 +835,13 @@ class DatasetExplorer:
             else:
                 view.source.data = {"image": [], "x": [], "y": [], "dw": [], "dh": []}
                 view.markers.data = {"x": [], "y": [], "color": []}
-                view.hist_source.data = {"left": [], "right": [], "top": []}
+                view.hist_source.data = {
+                    "left": [],
+                    "right": [],
+                    "top": [],
+                    "color": [],
+                    "label": [],
+                }
         if self._valid_dimensions():
             self._content.width = self.width.value * max(count, 1)
         self._activate(0)
@@ -918,7 +851,13 @@ class DatasetExplorer:
         if frame is None:
             self.source.data = {"image": [], "x": [], "y": [], "dw": [], "dh": []}
             self.markers.data = {"x": [], "y": [], "color": []}
-            self.hist_source.data = {"left": [], "right": [], "top": []}
+            self.hist_source.data = {
+                "left": [],
+                "right": [],
+                "top": [],
+                "color": [],
+                "label": [],
+            }
             self.status.object = (
                 getattr(self.model, "error", None) or "No data available."
             )
@@ -961,57 +900,32 @@ class DatasetExplorer:
                 self.figure.x_range.start, self.figure.x_range.end = left, right
                 self.figure.y_range.start, self.figure.y_range.end = bottom, top
                 self._view_geometry = geometry
-            from bokeh.models import BasicTicker, FixedTicker
-
             if self._categories is None:
                 self.mapper.low, self.mapper.high = frame.vmin, frame.vmax
-                clipped_low = getattr(frame, "clipped_low", False)
-                clipped_high = getattr(frame, "clipped_high", False)
-                if clipped_low or clipped_high:
-                    self.colorbar.ticker = FixedTicker(ticks=[frame.vmin, frame.vmax])
-                    self.colorbar.major_label_overrides = {
-                        frame.vmin: f"{'≤ ' if clipped_low else ''}{frame.vmin:g}",
-                        frame.vmax: f"{'≥ ' if clipped_high else ''}{frame.vmax:g}",
-                    }
-                else:
-                    self.colorbar.ticker = BasicTicker()
-                    self.colorbar.major_label_overrides = {}
             else:
                 self.mapper.low, self.mapper.high = -0.5, 255.5
-                from faninsar.plotting.colormaps.picker import category_tick_labels
-
-                ticks = category_tick_labels(
-                    frame.values, frame.valid_mask, binary=role in {"mask", "footprint"}
-                )
-                self.colorbar.ticker = FixedTicker(ticks=list(ticks))
-                self.colorbar.major_label_overrides = ticks
-            self.colorbar.title = (
-                "Color slot (ID modulo 256)"
-                if self._categories is not None
-                else frame.units or ""
-            )
-            self.histogram.x_range.start = self.mapper.low
-            self.histogram.x_range.end = self.mapper.high
             histogram_error = None
             try:
-                data = np.asarray(frame.values)[
-                    np.asarray(frame.valid_mask, dtype=bool)
-                ]
-                data = data[np.isfinite(data)]
-                bars, hist_labels, hist_title = _histogram_data(
-                    data,
+                self.legend.update(
+                    frame.values,
+                    valid_mask=frame.valid_mask,
+                    low=frame.vmin,
+                    high=frame.vmax,
                     categorical=self._categories is not None,
-                    low=self.mapper.low,
-                    high=self.mapper.high,
                     binary=role in {"mask", "footprint"},
+                    label=frame.units or "",
+                    clipped_low=getattr(frame, "clipped_low", False),
+                    clipped_high=getattr(frame, "clipped_high", False),
                 )
-                self.hist_source.data = bars
-                self.histogram.title.text = hist_title
-                self.histogram.xaxis.ticker = FixedTicker(ticks=list(hist_labels))
-                self.histogram.xaxis.major_label_overrides = hist_labels
             except Exception as error:
                 logger.warning("Cannot display histogram: %s", error)
-                self.hist_source.data = {"left": [], "right": [], "top": []}
+                self.hist_source.data = {
+                    "left": [],
+                    "right": [],
+                    "top": [],
+                    "color": [],
+                    "label": [],
+                }
                 histogram_error = f"Histogram unavailable: {error}"
             self._refresh_markers(frame)
             status = (
@@ -1032,7 +946,13 @@ class DatasetExplorer:
         except Exception as exc:
             self.source.data = {"image": [], "x": [], "y": [], "dw": [], "dh": []}
             self.markers.data = {"x": [], "y": [], "color": []}
-            self.hist_source.data = {"left": [], "right": [], "top": []}
+            self.hist_source.data = {
+                "left": [],
+                "right": [],
+                "top": [],
+                "color": [],
+                "label": [],
+            }
             self.status.object = f"**Unable to display frame:** {exc}"
 
     def _refresh_markers(self, frame: Any) -> None:
@@ -1202,7 +1122,13 @@ class DatasetExplorer:
         for view in self._views:
             view.source.data = {"image": [], "x": [], "y": [], "dw": [], "dh": []}
             view.markers.data = {"x": [], "y": [], "color": []}
-            view.hist_source.data = {"left": [], "right": [], "top": []}
+            view.hist_source.data = {
+                "left": [],
+                "right": [],
+                "top": [],
+                "color": [],
+                "label": [],
+            }
         self._frame = None
         close_model = getattr(self.model, "close", None)
         if close_model is not None:
