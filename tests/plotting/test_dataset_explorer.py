@@ -136,6 +136,9 @@ def test_bottom_tabs_and_boundary_navigation() -> None:
     viewer = DatasetExplorer(model)
     try:
         assert viewer._active_tab == 0
+        assert viewer.panel.scroll == "x-auto"
+        assert viewer.panel.sizing_mode == "stretch_width"
+        assert viewer._content.width == viewer.width.value
         assert viewer.first.disabled and viewer.previous.disabled
         assert viewer.position.object == "1 / 3"
         viewer._tab_buttons[1].clicks += 1
@@ -369,7 +372,7 @@ def test_cross_backend_literal_label_colors_and_overflow():
         assert "above maximum" in viewer.status.object
         assert viewer.colorbar.major_label_overrides[3] == str(2**55 + 3)
         assert str(2**55 + 3) in [
-            tick.get_text() for tick in mpl_view.hist_colorbar.cbar.ax.get_yticklabels()
+            tick.get_text() for tick in mpl_view.hist_colorbar.cbar.ax.get_xticklabels()
         ]
         model.current.values = np.arange(400).reshape(20, 20)
         model.current.valid_mask = np.ones((20, 20), dtype=bool)
@@ -597,7 +600,7 @@ def test_colorbar_endpoint_overflow_indicators_change_without_renderer_growth():
             mpl_view._draw_frame(model.current)
             viewer._refresh()
             labels = " ".join(
-                t.get_text() for t in mpl_view.hist_colorbar.cbar.ax.get_yticklabels()
+                t.get_text() for t in mpl_view.hist_colorbar.cbar.ax.get_xticklabels()
             )
             bokeh_labels = " ".join(viewer.colorbar.major_label_overrides.values())
             assert "▼" not in labels and "▲" not in labels
@@ -689,6 +692,7 @@ def test_public_complex_pair_controls_reuse_selected_buffer():
     try:
         first, second = viewer._views
         assert len(viewer.model.frames) == 2
+        assert viewer._content.width == 960
         np.testing.assert_allclose(viewer.model.frames[0].values, np.abs(values[0]))
         np.testing.assert_allclose(viewer.model.frames[1].values, np.angle(values[0]))
         assert first.mapper.palette == second.mapper.palette
@@ -720,6 +724,7 @@ def test_public_complex_pair_controls_reuse_selected_buffer():
         assert len(reads) == initial_reads
         viewer.width.value = 500
         assert first.figure.width == second.figure.width == 500
+        assert viewer._content.width == 1000
         assert not hasattr(viewer, "resolution")
         assert viewer._active_tab == 0
         assert [content.visible for content in viewer._tab_contents] == [
@@ -819,6 +824,8 @@ def test_palette_filters_and_export_options(monkeypatch, tmp_path):
         assert not viewer.export_download.disabled
         viewer.width.value = None
         assert viewer.export_download.disabled
+        viewer.timeline.value = 0
+        assert viewer.model.observation_index == 0
         with pytest.raises(ValueError, match="Figure dimensions"):
             viewer.export_png(destination)
         viewer.width.value = 650

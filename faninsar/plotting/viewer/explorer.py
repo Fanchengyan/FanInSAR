@@ -515,11 +515,21 @@ class DatasetExplorer:
                     ),
                 )
             )
-        self.panel = pn.Column(
+        self._content = pn.Column(
             pn.Row(*(v.canvas for v in self._views)),
             self.status,
             pn.Row(*self._tab_buttons),
             *self._tab_contents,
+            width=width,
+            margin=0,
+        )
+        self.panel = pn.Column(
+            self._content,
+            sizing_mode="stretch_width",
+            scroll="x-auto",
+            margin=0,
+            min_width=0,
+            styles={"min-width": "0", "max-width": "100%"},
         )
         for widget, callback in [
             (self.variable, self._variable),
@@ -610,6 +620,9 @@ class DatasetExplorer:
         self._validate_export_controls(_event)
         if not self._valid_dimensions():
             return
+        self._content.width = self.width.value * sum(
+            view.canvas.visible for view in self._views
+        )
         for view in self._views:
             view.figure.width, view.figure.height = self.width.value, self.height.value
             view.histogram.width = self.width.value
@@ -896,6 +909,8 @@ class DatasetExplorer:
                 view.source.data = {"image": [], "x": [], "y": [], "dw": [], "dh": []}
                 view.markers.data = {"x": [], "y": [], "color": []}
                 view.hist_source.data = {"left": [], "right": [], "top": []}
+        if self._valid_dimensions():
+            self._content.width = self.width.value * max(count, 1)
         self._activate(0)
 
     def _refresh_one(self) -> None:

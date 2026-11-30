@@ -269,7 +269,8 @@ at a time; clicking it again collapses it. Observation controls include first,
 previous, next and last buttons, a frame slider, and a date or pair selector.
 Each displayed component has its own histogram above a horizontal color strip;
 paired components share spatial navigation and have separate display settings.
-Explorer ``width`` and ``height`` are CSS pixels per panel; its PNG export
+When the container is narrower than the panels, scroll horizontally to reach
+all imagery and controls together. Explorer ``width`` and ``height`` are CSS pixels per panel; its PNG export
 scale multiplies output pixels and requires a Bokeh-compatible browser and
 Selenium. The exported PNG contains the imagery and its legends without the
 controls. The Export tab downloads a PNG through the browser; Python callers
