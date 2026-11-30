@@ -730,15 +730,19 @@ class DatasetPlot:
 
         watch(
             self._variable_widget,
-            lambda c: None
-            if self._syncing or c["new"] is None
-            else self._apply("set_variable", c["new"]),
+            lambda c: (
+                None
+                if self._syncing or c["new"] is None
+                else self._apply("set_variable", c["new"])
+            ),
         )
         watch(
             self._observation_widget,
-            lambda c: None
-            if self._syncing
-            else self._apply("set_observation_index", c["new"]),
+            lambda c: (
+                None
+                if self._syncing
+                else self._apply("set_observation_index", c["new"])
+            ),
         )
 
         def label_changed(change: Any) -> None:
@@ -759,22 +763,26 @@ class DatasetPlot:
         watch(self._label_widget, label_changed)
         watch(
             self._burst_widget,
-            lambda c: None
-            if self._syncing or c["new"] is None
-            else self._apply("set_burst", self.model.burst_labels[c["new"]]),
+            lambda c: (
+                None
+                if self._syncing or c["new"] is None
+                else self._apply("set_burst", self.model.burst_labels[c["new"]])
+            ),
         )
         watch(
             self._reference_widget,
-            lambda c: None
-            if self._syncing
-            else self._apply("set_reference_policy", c["new"]),
+            lambda c: (
+                None if self._syncing else self._apply("set_reference_policy", c["new"])
+            ),
         )
         watch(
             self._scale_widget,
-            lambda c: None
-            if self._syncing
-            else self._apply(
-                "set_scale_mode", c["new"], component=self._panel_widget.value
+            lambda c: (
+                None
+                if self._syncing
+                else self._apply(
+                    "set_scale_mode", c["new"], component=self._panel_widget.value
+                )
             ),
         )
         watch(
@@ -1036,16 +1044,34 @@ class DatasetPlot:
         return buf.getvalue()
 
     def _make_desktop_controls(self) -> None:
-        from matplotlib.widgets import Button, TextBox
+        from matplotlib.widgets import Button, Slider, TextBox
 
         self.figure.subplots_adjust(bottom=0.41)
         self._desktop_status = self.figure.text(
             0.03, 0.005, "Variables: " + ", ".join(self.model.variables), fontsize=7
         )
-        previous = Button(self.figure.add_axes([0.04, 0.31, 0.10, 0.045]), "Previous")
-        following = Button(self.figure.add_axes([0.15, 0.31, 0.10, 0.045]), "Next")
+        first = Button(self.figure.add_axes([0.04, 0.29, 0.07, 0.045]), "|<")
+        previous = Button(self.figure.add_axes([0.12, 0.29, 0.07, 0.045]), "<")
+        slider = Slider(
+            self.figure.add_axes([0.22, 0.30, 0.38, 0.025]),
+            "",
+            0,
+            max(1, len(self.model.observation_labels) - 1),
+            valinit=0,
+            valstep=1,
+            valfmt="%d",
+        )
+        following = Button(self.figure.add_axes([0.65, 0.29, 0.07, 0.045]), ">")
+        last = Button(self.figure.add_axes([0.73, 0.29, 0.07, 0.045]), ">|")
+        observation_choice = Button(
+            self.figure.add_axes([0.12, 0.20, 0.68, 0.045]), "Observation"
+        )
+        count = self.figure.text(0.83, 0.21, "", fontsize=8)
+        self._desktop_slider = slider
+        self._desktop_observation_choice = observation_choice
+        self._desktop_count = count
         variable = TextBox(
-            self.figure.add_axes([0.40, 0.31, 0.22, 0.045]),
+            self.figure.add_axes([0.38, 0.12, 0.42, 0.045]),
             "Variable ",
             initial=self.model.variable or "",
         )
@@ -1106,8 +1132,31 @@ class DatasetPlot:
 
         self._callback_ids.extend(
             [
+                (
+                    first,
+                    first.on_clicked(lambda _: self._apply("set_observation_index", 0)),
+                ),
                 (previous, previous.on_clicked(lambda _: move(-1))),
                 (following, following.on_clicked(lambda _: move(1))),
+                (
+                    last,
+                    last.on_clicked(
+                        lambda _: self._apply(
+                            "set_observation_index",
+                            len(self.model.observation_labels) - 1,
+                        )
+                    ),
+                ),
+                (
+                    slider,
+                    slider.on_changed(
+                        lambda value: (
+                            None
+                            if self._syncing
+                            else self._apply("set_observation_index", int(value))
+                        )
+                    ),
+                ),
                 (
                     variable,
                     variable.on_submit(
@@ -1115,6 +1164,56 @@ class DatasetPlot:
                     ),
                 ),
             ]
+        )
+
+        def choose_observation(_event: Any) -> None:
+            import matplotlib.pyplot as plt
+
+            labels = tuple(self.model.observation_labels)
+            if not labels:
+                return
+            if getattr(self, "_observation_browser", None) is not None:
+                plt.close(self._observation_browser)
+            browser = plt.figure(figsize=(6, 6))
+            self._observation_browser = browser
+            page = {"index": 0}
+            buttons = [
+                Button(browser.add_axes([0.08, 0.86 - i * 0.07, 0.84, 0.055]), "")
+                for i in range(10)
+            ]
+            back = Button(browser.add_axes([0.20, 0.06, 0.25, 0.05]), "Previous")
+            forward = Button(browser.add_axes([0.55, 0.06, 0.25, 0.05]), "Next")
+            self._observation_browser_controls = [*buttons, back, forward]
+
+            def refresh() -> None:
+                for i, button in enumerate(buttons):
+                    index = page["index"] * len(buttons) + i
+                    _set_control_visible(button, index < len(labels))
+                    if index < len(labels):
+                        button.label.set_text(f"{index + 1}: {labels[index]}")
+                browser.canvas.draw_idle()
+
+            def select(i: int) -> None:
+                index = page["index"] * len(buttons) + i
+                if index < len(labels):
+                    self._apply("set_observation_index", index)
+                    plt.close(browser)
+
+            def turn(step: int) -> None:
+                page["index"] = max(
+                    0, min((len(labels) - 1) // len(buttons), page["index"] + step)
+                )
+                refresh()
+
+            for i, button in enumerate(buttons):
+                button.on_clicked(lambda _, i=i: select(i))
+            back.on_clicked(lambda _: turn(-1))
+            forward.on_clicked(lambda _: turn(1))
+            refresh()
+            browser.show()
+
+        self._callback_ids.append(
+            (observation_choice, observation_choice.on_clicked(choose_observation))
         )
 
         def select_label(value: str, labels: tuple[Any, ...], method: str) -> None:
@@ -1239,6 +1338,10 @@ class DatasetPlot:
             ]
         )
         self._controls = [
+            first,
+            slider,
+            last,
+            observation_choice,
             previous,
             following,
             variable,
@@ -1292,8 +1395,27 @@ class DatasetPlot:
         browse = Button(
             self.figure.add_axes([0.20, 0.15, 0.30, 0.045]), "Browse colors"
         )
+        observation_button = Button(
+            self.figure.add_axes([0.04, 0.36, 0.21, 0.04]), "Observation"
+        )
+        display_button.ax.set_position([0.27, 0.36, 0.21, 0.04])
+        figure_button.ax.set_position([0.50, 0.36, 0.21, 0.04])
+        export_button.ax.set_position([0.73, 0.36, 0.21, 0.04])
+        amplitude_phase.ax.set_position([0.66, 0.16, 0.17, 0.04])
+        iq.ax.set_position([0.85, 0.16, 0.11, 0.04])
         menus = {
+            "observation": [
+                first,
+                previous,
+                slider,
+                following,
+                last,
+                observation_choice,
+                variable,
+            ],
             "display": [
+                amplitude_phase,
+                iq,
                 burst,
                 reference,
                 scale,
@@ -1309,7 +1431,8 @@ class DatasetPlot:
             "figure": [width, height, dpi, apply_size],
             "export": [path, save],
         }
-        self._desktop_menu = None
+        self._desktop_menu = "observation"
+        self._desktop_menus = menus
 
         def show_menu(name: str) -> None:
             self._desktop_menu = None if self._desktop_menu == name else name
@@ -1335,6 +1458,7 @@ class DatasetPlot:
             for control, _ in visible:
                 _set_control_visible(control, False)
             self._desktop_status.set_visible(False)
+            self._desktop_count.set_visible(False)
             bottom = self.figure.subplotpars.bottom
             try:
                 self.figure.subplots_adjust(bottom=0.11)
@@ -1344,11 +1468,13 @@ class DatasetPlot:
                 for control, state in visible:
                     _set_control_visible(control, state)
                 self._desktop_status.set_visible(True)
+                self._desktop_count.set_visible(self._desktop_menu == "observation")
                 self.figure.canvas.draw_idle()
 
         self._controls.extend(
             [
                 browse,
+                observation_button,
                 display_button,
                 figure_button,
                 export_button,
@@ -1365,6 +1491,10 @@ class DatasetPlot:
         self._callback_ids.extend(
             [
                 (browse, browse.on_clicked(lambda _: self._open_palette_browser())),
+                (
+                    observation_button,
+                    observation_button.on_clicked(lambda _: show_menu("observation")),
+                ),
                 (
                     display_button,
                     display_button.on_clicked(lambda _: show_menu("display")),
@@ -1388,9 +1518,10 @@ class DatasetPlot:
                 (save, save.on_clicked(export_figure)),
             ]
         )
-        for controls in menus.values():
+        for name, controls in menus.items():
             for control in controls:
-                _set_control_visible(control, False)
+                _set_control_visible(control, name == self._desktop_menu)
+        _set_control_visible(observation, False)
         self._desktop_selectors = (
             previous,
             following,
@@ -1513,21 +1644,38 @@ class DatasetPlot:
             figure.show()
 
     def _sync_desktop_controls(self) -> None:
-        """Show only selectors applicable to the current selection."""
+        """Synchronize positional navigation and menu visibility."""
         if not hasattr(self, "_desktop_selectors"):
             return
-        previous, following, variable, observation, burst, reference = (
-            self._desktop_selectors
-        )
-        for control in (previous, following, observation):
-            _set_control_visible(control, bool(self.model.observation_labels))
-        _set_control_visible(variable, len(self.model.variables) > 1)
+        _, _, variable, observation, burst, reference = self._desktop_selectors
+        active = self._desktop_menu == "observation"
+        labels = self.model.observation_labels
+        for control in self._desktop_menus["observation"]:
+            _set_control_visible(control, active and bool(labels))
+        _set_control_visible(variable, active and len(self.model.variables) > 1)
+        _set_control_visible(observation, False)
         _set_control_visible(
             burst, self._desktop_menu == "display" and bool(self.model.burst_labels)
         )
         _set_control_visible(
             reference, self._desktop_menu == "display" and self.model.reference_enabled
         )
+        self._desktop_count.set_visible(active and bool(labels))
+        index = self.model.observation_index or 0
+        self._desktop_count.set_text(
+            f"{index + 1} / {len(labels)}" if labels else "0 / 0"
+        )
+        self._desktop_observation_choice.label.set_text(
+            str(labels[index]) if labels else "No observations"
+        )
+        slider = self._desktop_slider
+        slider.valmax = max(1, len(labels) - 1)
+        slider.ax.set_xlim(slider.valmin, slider.valmax)
+        self._syncing = True
+        try:
+            slider.set_val(index)
+        finally:
+            self._syncing = False
         frames = tuple(getattr(self.model, "frames", ()))
         components = {getattr(frame, "component", None) for frame in frames}
         if self._desktop_panel.text and self._desktop_panel.text not in components:
