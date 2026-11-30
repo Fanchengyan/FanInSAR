@@ -678,8 +678,17 @@ class DatasetPlot:
                 )
 
         first, previous, following, last = [
-            widgets.Button(description=label, layout=widgets.Layout(width="65px"))
-            for label in ("First", "Previous", "Next", "Last")
+            widgets.Button(
+                description=symbol,
+                tooltip=label,
+                layout=widgets.Layout(width="42px", min_width="42px"),
+            )
+            for symbol, label in (
+                ("⏮", "First"),
+                ("◀", "Previous"),
+                ("▶", "Next"),
+                ("⏭", "Last"),
+            )
         ]
         first.on_click(lambda _: move(0))
         previous.on_click(lambda _: move((self.model.observation_index or 0) - 1))
@@ -818,6 +827,9 @@ class DatasetPlot:
             )
             self._export_dpi = float(self._dpi_widget.value)
             self.figure.set_dpi(self._export_dpi)
+            self._plot_content.layout.width = (
+                f"{self.figure.get_figwidth() * self._export_dpi:g}px"
+            )
             self.figure.canvas.draw_idle()
             self._refresh_image_widget()
 
@@ -834,21 +846,22 @@ class DatasetPlot:
             )
 
         save.on_click(prepare_download)
+        self._navigation_row = widgets.HBox(
+            [
+                first,
+                previous,
+                self._observation_widget,
+                following,
+                last,
+                self._count_widget,
+            ],
+            layout=widgets.Layout(flex_flow="row wrap", width="100%"),
+        )
         observation = widgets.VBox(
             [
                 self._variable_widget,
                 self._label_widget,
-                widgets.HBox(
-                    [
-                        first,
-                        previous,
-                        self._observation_widget,
-                        following,
-                        last,
-                        self._count_widget,
-                    ],
-                    layout=widgets.Layout(flex_flow="row wrap", width="100%"),
-                ),
+                self._navigation_row,
                 self._burst_widget,
                 self._reference_widget,
             ]
@@ -862,6 +875,7 @@ class DatasetPlot:
         )
         export_controls = widgets.VBox([save, self._download_widget])
         contents = (observation, display_controls, figure_controls, export_controls)
+        self._section_contents = contents
         self._active_section = 0
         self._section_content = widgets.VBox([contents[0]])
         self._section_buttons = tuple(
@@ -911,7 +925,17 @@ class DatasetPlot:
                 self._sections,
             ]
         )
-        self.widget = widgets.VBox([canvas, self._sections, self._message])
+        self._plot_content = widgets.VBox(
+            [canvas, self._sections, self._message],
+            layout=widgets.Layout(
+                width=f"{self.figure.get_figwidth() * self._export_dpi:g}px",
+                flex="0 0 auto",
+            ),
+        )
+        self.widget = widgets.HBox(
+            [self._plot_content],
+            layout=widgets.Layout(width="100%", overflow="auto hidden"),
+        )
         self._sync_notebook_controls()
         display(self.widget)
 
@@ -960,8 +984,12 @@ class DatasetPlot:
             self._count_widget.value = (
                 f"{index + 1 if index is not None else 0} / {len(labels)}"
             )
-            for button in self._navigation_buttons:
-                button.disabled = len(labels) < 2
+            self._navigation_row.layout.display = "" if labels else "none"
+            first, previous, following, last = self._navigation_buttons
+            first.disabled = previous.disabled = index is None or index <= 0
+            following.disabled = last.disabled = (
+                index is None or index >= len(labels) - 1
+            )
             self._burst_widget.options = [
                 (str(v), i) for i, v in enumerate(self.model.burst_labels)
             ]
@@ -1698,10 +1726,28 @@ class DatasetPlot:
         for control in self._controls:
             if hasattr(control, "disconnect_events"):
                 control.disconnect_events()
-            if hasattr(control, "close"):
-                control.close()
         if self.widget is not None:
-            self.widget.close()
+            # Sections detached by tab switching still own live widget comms.
+            seen: set[int] = set()
+
+            def close_widget(widget: Any) -> None:
+                if id(widget) in seen:
+                    return
+                seen.add(id(widget))
+                for child in getattr(widget, "children", ()):
+                    close_widget(child)
+                for attribute in ("layout", "style"):
+                    child = getattr(widget, attribute, None)
+                    if child is not None:
+                        close_widget(child)
+                if (widget is not self.figure.canvas or self._owns_figure) and hasattr(
+                    widget, "close"
+                ):
+                    widget.close()
+
+            for section in self._section_contents:
+                close_widget(section)
+            close_widget(self.widget)
         if getattr(self, "_palette_browser", None) is not None:
             import matplotlib.pyplot as plt
 

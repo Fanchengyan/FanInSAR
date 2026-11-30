@@ -36,7 +36,7 @@ def test_managed_array_uses_caller_axes_and_cleans_only_owned_artists() -> None:
     assert second.hist_colorbar is not None
     assert first.model.observation_axis is None
     assert first.image.axes is axes[0]
-    assert first.hist_colorbar.ax_cbar.get_ylabel() == "rad"
+    assert first.hist_colorbar.ax_cbar.get_xlabel() == "rad"
     assert first.model.current.role == "cumulative_phase"
     fig.canvas.draw()
     assert first.hist_colorbar.ax.get_position().x1 <= axes[1].get_position().x0

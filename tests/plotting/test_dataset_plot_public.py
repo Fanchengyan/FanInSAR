@@ -129,7 +129,7 @@ def test_notebook_controls_are_independent_and_filter_palettes(monkeypatch):
     )
     plot = ds.plot(interactive=True)
     try:
-        assert plot.widget.children[0] is plot._image_widget
+        assert plot._plot_content.children[0] is plot._image_widget
         assert plot._active_section == 0
         assert tuple(b.description for b in plot._section_buttons) == (
             "Observation",
