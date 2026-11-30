@@ -394,9 +394,6 @@ class DatasetExplorer:
                     )
                 )
         self._activate(0)
-        for widget in (self.variable, self.observation, self.burst, self.reference):
-            widget.width = max(80, (width - 40) // 4)
-        self.timeline.width = max(100, width - 300)
         navigation = pn.Row(
             self.first,
             self.previous,
@@ -582,6 +579,7 @@ class DatasetExplorer:
         self._content.width = self.width.value * sum(
             view.canvas.visible for view in self._views
         )
+        self._size_observation_controls()
         for view in self._views:
             view.figure.width, view.figure.height = self.width.value, self.height.value
             view.histogram.width = self.width.value
@@ -595,6 +593,20 @@ class DatasetExplorer:
             ):
                 widget.width = self.width.value - 20
             view.minimum.width = view.maximum.width = (self.width.value - 30) // 2
+
+    def _size_observation_controls(self) -> None:
+        """Share the visible raster width among visible navigation controls."""
+        if not self._valid_dimensions():
+            return
+        available = self.width.value * max(
+            1, sum(view.canvas.visible for view in self._views)
+        )
+        selectors = (self.variable, self.observation, self.burst, self.reference)
+        visible = sum(widget.visible for widget in selectors)
+        selector_width = min(450, max(80, available // max(visible, 1) - 20))
+        for widget in selectors:
+            widget.width = selector_width
+        self.timeline.width = min(600, max(100, available - 350))
 
     def _valid_dimensions(self) -> bool:
         return all(
@@ -787,6 +799,7 @@ class DatasetExplorer:
             self.reference.disabled = not self.model.reference_enabled
             self.reference.visible = self.model.reference_enabled
             self.reference.value = self.model.reference_policy
+            self._size_observation_controls()
             self.scale.value = (
                 self.model.scale_mode_for(getattr(self._frame, "component", None))
                 if hasattr(self.model, "scale_mode_for")
@@ -871,6 +884,7 @@ class DatasetExplorer:
                 }
         if self._valid_dimensions():
             self._content.width = self.width.value * max(count, 1)
+            self._size_observation_controls()
         self._activate(0)
 
     def _refresh_one(self) -> None:

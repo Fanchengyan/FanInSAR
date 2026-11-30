@@ -173,6 +173,27 @@ def test_bottom_tabs_and_boundary_navigation() -> None:
         viewer.close()
 
 
+def test_observation_control_widths_follow_visible_panels_and_selectors() -> None:
+    """Visible selectors share raster space and grow for two-panel displays."""
+    model = Model()
+    model.reference_enabled = False
+    viewer = DatasetExplorer(model, width=650)
+    try:
+        assert not viewer.burst.visible and not viewer.reference.visible
+        assert viewer.variable.width == viewer.observation.width == 305
+        assert viewer.timeline.width == 300
+        viewer._views[1].canvas.visible = True
+        viewer._size_observation_controls()
+        assert viewer.variable.width == viewer.observation.width == 450
+        assert viewer.timeline.width == 600
+        viewer.burst.visible = True
+        viewer._views[1].canvas.visible = False
+        viewer._size_observation_controls()
+        assert viewer.variable.width == viewer.observation.width == 196
+    finally:
+        viewer.close()
+
+
 def test_histogram_and_horizontal_colorbar_share_display_range() -> None:
     """Both histogram positions and color strip represent the mapped range."""
     viewer = DatasetExplorer(Model())
