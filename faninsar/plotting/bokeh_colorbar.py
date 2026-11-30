@@ -269,8 +269,8 @@ class BokehHistColorbar:
             low / scale + (edges[:-1] + edges[1:]) / 2 * (high / scale - low / scale)
         ) * scale
         self.strip_source.data = {
-            "left": edges[:-1],
-            "right": edges[1:],
+            "left": np.maximum(edges[:-1] - 0.001, 0),
+            "right": np.minimum(edges[1:] + 0.001, 1),
             "color": strip_colors,
         }
         maximum = max(int(np.max(counts)) if len(counts) else 0, 1)
