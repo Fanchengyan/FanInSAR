@@ -81,6 +81,7 @@ class BokehHistColorbar:
             msg = "bins must be a positive integer"
             logger.error("%s", msg)
             raise ValueError(msg)
+        supplied_mapper = mapper is not None
         if mapper is None:
             from faninsar.plotting.colormaps.picker import sample_palette
 
@@ -129,7 +130,12 @@ class BokehHistColorbar:
             )
         )
         self.figure.yaxis.axis_label = "Count"
-        self.update([] if values is None else values)
+        if supplied_mapper and mapper.low is not None and mapper.high is not None:
+            self.update(
+                [] if values is None else values, low=mapper.low, high=mapper.high
+            )
+        else:
+            self.update([] if values is None else values)
 
     def update(
         self,
@@ -157,7 +163,8 @@ class BokehHistColorbar:
         categorical : bool, default False
             Count literal IDs separately, even when they share a color slot.
         binary : bool, default False
-            Map false and true to opposite palette endpoints.
+            Map false and true to opposite palette endpoints; implies
+            ``categorical=True``.
         label : str, default ""
             Label for the value axis, typically the physical unit.
         clipped_low, clipped_high : bool, default False
@@ -191,6 +198,8 @@ class BokehHistColorbar:
                 raise ValueError(msg)
             mask &= valid
         data = data[mask & np.isfinite(data)]
+        if binary:
+            categorical = True
         if categorical:
             if np.any(data != np.floor(data)) or (
                 binary and np.any((data != 0) & (data != 1))
@@ -212,6 +221,12 @@ class BokehHistColorbar:
             labels = category_tick_labels(
                 data, np.ones(data.shape, dtype=bool), binary=binary
             )
+            if len(labels) > max(2, self.figure.width // 100):
+                keys = list(labels)
+                selected = np.linspace(
+                    0, len(keys) - 1, max(2, self.figure.width // 100), dtype=int
+                )
+                labels = {keys[index]: labels[keys[index]] for index in selected}
             ticks = {(float(slot) + 0.5) / 256: text for slot, text in labels.items()}
             colors = slots
             bar_labels = [str(value) for value in ids]
@@ -250,10 +265,17 @@ class BokehHistColorbar:
             left, right = edges[:-1], edges[1:]
             colors = (lo + ((left + right) / 2) * (hi - lo)) * scale
             bar_labels = [f"{value:g}" for value in colors]
+            positions = np.linspace(0, 1, 5 if self.figure.width >= 450 else 3)
             ticks = {
-                0.0: f"{'≤ ' if clipped_low else ''}{low:g}",
-                1.0: f"{'≥ ' if clipped_high else ''}{high:g}",
+                float(position): f"{(lo + position * span) * scale:g}"
+                for position in positions
             }
+            ticks.update(
+                {
+                    0.0: f"{'≤ ' if clipped_low else ''}{low:g}",
+                    1.0: f"{'≥ ' if clipped_high else ''}{high:g}",
+                }
+            )
             title = "Displayed supported pixels"
         self.mapper.low, self.mapper.high = low, high
         self.source.data = {

@@ -26,7 +26,9 @@ def test_standalone_numeric_mask_overflow_and_palette_update():
     )
     assert legend.mapper is mapper
     assert list(legend.source.data["top"]) == [2, 3]
-    assert legend.figure.xaxis.major_label_overrides == {0.0: "≤ 0", 1.0: "≥ 1"}
+    assert legend.figure.xaxis.major_label_overrides[0.0] == "≤ 0"
+    assert legend.figure.xaxis.major_label_overrides[1.0] == "≥ 1"
+    assert legend.figure.xaxis.major_label_overrides[0.5] == "0.5"
     mapper.palette = ["#ff0000", "#0000ff"]
     assert legend.figure.renderers[0].glyph.fill_color.transform is mapper
     assert legend.figure.renderers[1].glyph.fill_color.transform is mapper
@@ -55,3 +57,18 @@ def test_empty_constant_and_invalid_input():
         legend.update([1, 2], valid_mask=[True])
     with pytest.raises(ValueError, match="integer IDs"):
         legend.update([1.5], categorical=True)
+
+
+def test_shared_mapper_limits_and_phase_ticks():
+    mapper = LinearColorMapper(palette=["#000000", "#ffffff"], low=-np.pi, high=np.pi)
+    legend = BokehHistColorbar(mapper=mapper, width=300)
+    assert (mapper.low, mapper.high) == (-np.pi, np.pi)
+    assert legend.figure.xaxis.major_label_overrides[0.5] == "0"
+    assert len(legend.figure.xaxis.major_label_overrides) == 3
+    legend.update([0, 1], binary=True)
+    assert list(legend.source.data["color"]) == [0, 255]
+
+
+def test_qualified_faninsar_palette():
+    legend = BokehHistColorbar([1, 2], cmap="SCM:batlow")
+    assert len(legend.mapper.palette) == 256
