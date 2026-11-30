@@ -9,6 +9,7 @@ from __future__ import annotations
 from matplotlib.figure import Figure, SubFigure
 
 from . import colormaps, render
+from .bokeh_colorbar import BokehHistColorbar
 from .colorbar import HistColorbar, _hist_colorbar
 from .colormaps import Cmaps, ColormapLoader, EnhancedLinearSegmentedColormap, cmaps
 from .formatters import PiFormatter, PiLocator, setup_phase_axis
@@ -21,6 +22,7 @@ SubFigure.hist_colorbar = _hist_colorbar
 __all__ = [
     "DEFAULT_UCM_MOSAIC",
     "UCM",
+    "BokehHistColorbar",
     "Cmaps",
     "ColormapLoader",
     "EnhancedLinearSegmentedColormap",
