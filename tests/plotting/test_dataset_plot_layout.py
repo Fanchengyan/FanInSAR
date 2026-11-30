@@ -35,9 +35,26 @@ def test_notebook_position_navigation_and_panel_layout(monkeypatch):
         plot._label_widget.value = 1
         assert plot.model.observation_index == plot._observation_widget.value == 1
         assert plot._count_widget.value == "2 / 2"
+        assert [button.disabled for button in plot._navigation_buttons] == [
+            False,
+            False,
+            True,
+            True,
+        ]
+        assert plot.widget.layout.overflow == "auto hidden"
+        assert (
+            plot._plot_content.layout.width
+            == f"{plot.figure.get_figwidth() * plot._export_dpi:g}px"
+        )
         np.testing.assert_allclose(plot.images[0].get_array(), 5)
         plot._navigation_buttons[0].click()
         assert plot._label_widget.value == plot._observation_widget.value == 0
+        assert [button.disabled for button in plot._navigation_buttons] == [
+            True,
+            True,
+            False,
+            False,
+        ]
         plot._navigation_buttons[3].click()
         assert plot._label_widget.value == plot._observation_widget.value == 1
         assert all(c["box"].layout.width == "50%" for c in plot._panel_controls)
@@ -70,3 +87,31 @@ def test_horizontal_histogram_tracks_each_image():
             assert strip.y1 <= histogram.y1 < raster.y0
     finally:
         plot.close()
+
+
+def test_notebook_hides_empty_navigation_and_closes_detached_sections(monkeypatch):
+    """No date axis hides navigation; close releases controls from every tab."""
+    import IPython.display
+    import xarray as xr
+
+    from faninsar.interferograms.readers._indexed import SceneDataset
+    from faninsar.plotting.viewer import matplotlib as viewer
+
+    monkeypatch.setattr(viewer, "_notebook", lambda: True)
+    monkeypatch.setattr(IPython.display, "display", lambda *args: None)
+    ds = SceneDataset.from_dataset(
+        xr.Dataset({"slc": (("y", "x"), np.ones((2, 2), complex))})
+    )
+    plot = ds.plot(interactive=True)
+    display_section = plot._section_contents[1]
+    palette = plot._panel_controls[0]["palette"]
+    assert plot._navigation_row.layout.display == "none"
+    assert [button.tooltip for button in plot._navigation_buttons] == [
+        "First",
+        "Previous",
+        "Next",
+        "Last",
+    ]
+    plot.close()
+    assert display_section.comm is None
+    assert palette.comm is None
