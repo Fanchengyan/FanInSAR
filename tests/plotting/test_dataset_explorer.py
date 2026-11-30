@@ -129,6 +129,62 @@ def test_observation_dropdown_and_timeline_stay_in_sync() -> None:
         viewer.close()
 
 
+def test_bottom_tabs_and_boundary_navigation() -> None:
+    """Tabs are exclusive and positional controls preserve duplicate observations."""
+    model = Model()
+    model.observation_labels = ["same", "other", "same"]
+    viewer = DatasetExplorer(model)
+    try:
+        assert viewer._active_tab == 0
+        assert viewer.first.disabled and viewer.previous.disabled
+        assert viewer.position.object == "1 / 3"
+        viewer._tab_buttons[1].clicks += 1
+        assert [content.visible for content in viewer._tab_contents] == [
+            False,
+            True,
+            False,
+            False,
+        ]
+        viewer._tab_buttons[1].clicks += 1
+        assert not any(content.visible for content in viewer._tab_contents)
+        viewer._tab_buttons[0].clicks += 1
+        viewer.next.clicks += 1
+        assert (
+            viewer.observation.value
+            == viewer.timeline.value
+            == model.observation_index
+            == 1
+        )
+        viewer.last.clicks += 1
+        assert viewer.observation.value == 2 and viewer.position.object == "3 / 3"
+        assert viewer.next.disabled and viewer.last.disabled
+        viewer.previous.clicks += 1
+        viewer.first.clicks += 1
+        assert viewer.observation.value == 0 and model.reads == 4
+        assert viewer.first.disabled and viewer.previous.disabled
+    finally:
+        viewer.close()
+
+
+def test_histogram_and_horizontal_colorbar_share_display_range() -> None:
+    """Both histogram positions and color strip represent the mapped range."""
+    viewer = DatasetExplorer(Model())
+    try:
+        assert viewer.colorbar.orientation == "horizontal"
+        assert viewer.colorbar in viewer.histogram.below
+        assert (viewer.histogram.x_range.start, viewer.histogram.x_range.end) == (
+            viewer.mapper.low,
+            viewer.mapper.high,
+        )
+        assert min(viewer.hist_source.data["left"]) == viewer.mapper.low
+        assert max(viewer.hist_source.data["right"]) == viewer.mapper.high
+        assert sum(viewer.hist_source.data["top"]) == 3
+        viewer.width.value = 500
+        assert viewer.colorbar.width == 410
+    finally:
+        viewer.close()
+
+
 def test_observation_dropdown_preserves_filtered_pair_order() -> None:
     """Pair labels retain the positions of the selected observations."""
     model = Model()
@@ -173,6 +229,7 @@ def test_observation_controls_follow_failed_frame_and_empty_inventory() -> None:
         assert model.reads == 1
     finally:
         viewer.close()
+
 
 def test_notebook_display_initializes_panel_extension(monkeypatch, caplog):
     """Displaying the explorer loads Panel resources before its MIME bundle."""
@@ -310,7 +367,7 @@ def test_cross_backend_literal_label_colors_and_overflow():
                     == viewer.mapper.palette[slot]
                 )
         assert "above maximum" in viewer.status.object
-        assert viewer.figure.right[0].major_label_overrides[3] == str(2**55 + 3)
+        assert viewer.colorbar.major_label_overrides[3] == str(2**55 + 3)
         assert str(2**55 + 3) in [
             tick.get_text() for tick in mpl_view.hist_colorbar.cbar.ax.get_yticklabels()
         ]
@@ -473,6 +530,26 @@ def test_large_integer_categories_have_exact_counts_and_literal_tick_labels():
         viewer.close()
 
 
+def test_category_histogram_keeps_colliding_ids_separate() -> None:
+    """Literal IDs sharing a palette slot retain their separate counts."""
+    model = Model()
+    model.current.role = "labels"
+    model.current.values = np.array([[3, 3], [259, 515]])
+    model.current.valid_mask = np.ones((2, 2), dtype=bool)
+    viewer = DatasetExplorer(model)
+    try:
+        bars = viewer.hist_source.data
+        np.testing.assert_array_equal(bars["top"], [2, 1, 1])
+        assert len(set(bars["left"])) == 3
+        assert all(
+            2.5 <= left < right <= 3.5
+            for left, right in zip(bars["left"], bars["right"])
+        )
+        assert "3 / 259" in viewer.colorbar.major_label_overrides[3]
+    finally:
+        viewer.close()
+
+
 def test_histogram_failure_does_not_clear_scientific_image(monkeypatch):
     import faninsar.plotting.viewer.explorer as module
 
@@ -522,9 +599,7 @@ def test_colorbar_endpoint_overflow_indicators_change_without_renderer_growth():
             labels = " ".join(
                 t.get_text() for t in mpl_view.hist_colorbar.cbar.ax.get_yticklabels()
             )
-            bokeh_labels = " ".join(
-                viewer.figure.right[0].major_label_overrides.values()
-            )
+            bokeh_labels = " ".join(viewer.colorbar.major_label_overrides.values())
             assert "▼" not in labels and "▲" not in labels
             assert len(mpl_view.hist_colorbar.cbar._extend_patches) == int(low) + int(
                 high
@@ -646,12 +721,13 @@ def test_public_complex_pair_controls_reuse_selected_buffer():
         viewer.width.value = 500
         assert first.figure.width == second.figure.width == 500
         assert not hasattr(viewer, "resolution")
-        assert (
-            viewer.display_menu.active
-            == viewer.figure_menu.active
-            == viewer.export_menu.active
-            == []
-        )
+        assert viewer._active_tab == 0
+        assert [content.visible for content in viewer._tab_contents] == [
+            True,
+            False,
+            False,
+            False,
+        ]
     finally:
         viewer.close()
     assert not viewer._watchers
@@ -723,6 +799,8 @@ def test_palette_filters_and_export_options(monkeypatch, tmp_path):
         assert Image.open(payload).size == (4, 3)
         layout, options = calls[-1]
         assert layout.children[0].children[0] is not original
+        assert layout.children[0].children[0].toolbar_location is None
+        assert original.toolbar_location is not None
         assert original.document is document
         viewer.timeline.value = 1
         assert viewer.model.observation_index == 1
@@ -799,12 +877,14 @@ def test_variable_select_offers_complex_projections_and_independent_rasters():
     from faninsar.plotting.viewer.model import FrameModel
 
     values = np.ones((2, 2), dtype=complex) * (3 + 4j)
-    dataset = SceneDataset({
-        "slc": (("y", "x"), values),
-        "other": (("y", "x"), values * 2),
-        "phase": (("y", "x"), np.ones((2, 2))),
-        "wrapped_phase": (("y", "x"), np.full((2, 2), 2.0)),
-    })
+    dataset = SceneDataset(
+        {
+            "slc": (("y", "x"), values),
+            "other": (("y", "x"), values * 2),
+            "phase": (("y", "x"), np.ones((2, 2))),
+            "wrapped_phase": (("y", "x"), np.full((2, 2), 2.0)),
+        }
+    )
     viewer = DatasetExplorer(FrameModel(dataset, variable="slc", component="iq"))
     try:
         assert viewer.variable.value == ("slc", "iq")
@@ -832,7 +912,12 @@ def test_complex_default_shows_pair_without_redundant_auto():
         assert viewer.model.component is None
         assert viewer.variable.value == ("slc", "amplitude_phase")
         assert set(viewer.variable.options) == {
-            "Amplitude / phase", "I / Q", "Amplitude", "Phase", "Real", "Imaginary"
+            "Amplitude / phase",
+            "I / Q",
+            "Amplitude",
+            "Phase",
+            "Real",
+            "Imaginary",
         }
         assert len(viewer.model.frames) == 2
     finally:
@@ -844,10 +929,12 @@ def test_independent_phase_with_component_remains_selected():
     from faninsar.interferograms.readers._indexed import SceneDataset
     from faninsar.plotting.viewer.model import FrameModel
 
-    dataset = SceneDataset({
-        "slc": (("y", "x"), np.ones((2, 2), dtype=complex)),
-        "phase": (("y", "x"), np.full((2, 2), 4.0)),
-    })
+    dataset = SceneDataset(
+        {
+            "slc": (("y", "x"), np.ones((2, 2), dtype=complex)),
+            "phase": (("y", "x"), np.full((2, 2), 4.0)),
+        }
+    )
     viewer = DatasetExplorer(FrameModel(dataset, variable="phase", component="iq"))
     try:
         assert viewer.variable.value == ("phase", None)

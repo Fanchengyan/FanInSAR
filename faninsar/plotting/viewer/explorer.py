@@ -27,68 +27,53 @@ _TILES = {
 
 
 def _histogram_data(
-    values: np.ndarray, *, categorical: bool
+    values: np.ndarray, *, categorical: bool, low: float, high: float, binary: bool
 ) -> tuple[dict[str, Any], dict[float, str], str]:
-    """Build finite-position bars with literal labels and truthful counts."""
+    """Count supported values in the same coordinates as the color strip."""
     values = np.asarray(values)
     if not values.size:
         return {"left": [], "right": [], "top": []}, {}, "Displayed supported pixels"
     if categorical:
-        ids, counts = np.unique(values, return_counts=True)
-        if len(ids) <= 128:
-            positions = np.arange(len(ids))
-            descriptions = [str(value) for value in ids]
-            title = "Category ID counts"
-        else:
-            slots = np.remainder(ids, 128).astype(int)
-            positions = np.unique(slots)
-            descriptions = []
-            grouped = []
-            for slot in positions:
-                members = ids[slots == slot]
-                count = counts[slots == slot].sum()
-                label = " / ".join(str(value) for value in members[:2])
-                if len(members) > 2:
-                    label += f" (+{len(members) - 2})"
-                descriptions.append(label)
-                grouped.append(count)
-            counts = np.asarray(grouped)
-            title = "Category ID counts (colliding IDs grouped modulo 128)"
-        tick_indices = np.unique(
-            np.linspace(0, len(positions) - 1, min(10, len(positions)), dtype=int)
+        from faninsar.plotting.colormaps.picker import (
+            category_indices,
+            category_tick_labels,
         )
-        labels = {float(positions[i]): descriptions[i] for i in tick_indices}
+
+        ids, counts = np.unique(values, return_counts=True)
+        slots = category_indices(ids, binary=binary).astype(float)
+        left = np.empty(len(ids), dtype=float)
+        right = np.empty(len(ids), dtype=float)
+        for slot in np.unique(slots):
+            members = np.flatnonzero(slots == slot)
+            edges = np.linspace(slot - 0.45, slot + 0.45, len(members) + 1)
+            left[members], right[members] = edges[:-1], edges[1:]
+        labels = category_tick_labels(
+            values, np.ones(values.shape, dtype=bool), binary=binary
+        )
         return (
-            {"left": positions - 0.4, "right": positions + 0.4, "top": counts},
+            {"left": left, "right": right, "top": counts},
             labels,
-            title,
+            "Category ID counts (shared color slots shown side by side)",
         )
     finite = values[np.isfinite(values)].astype(float)
     if not finite.size:
         return {"left": [], "right": [], "top": []}, {}, "Displayed supported pixels"
-    minimum, maximum = float(finite.min()), float(finite.max())
-    scale = max(abs(minimum), abs(maximum), 1.0)
-    normalized = finite / scale
-    if normalized.min() == normalized.max():
-        return (
-            {"left": [-0.4], "right": [0.4], "top": [len(finite)]},
-            {0.0: f"{minimum:.8g}"},
-            "Displayed supported pixels",
-        )
-    try:
-        counts, edges = np.histogram(normalized, bins=50)
-    except ValueError:
-        bars, labels, _title = _histogram_data(finite, categorical=True)
-        return bars, labels, "Exact value counts (or grouped for many values)"
-    positions = np.arange(len(counts))
-    indices = np.unique(np.linspace(0, len(counts) - 1, 5, dtype=int))
-    labels = {
-        float(i): f"{((edges[i] + edges[i + 1]) / 2) * scale:.4g}" for i in indices
-    }
+    # Normalization avoids overflow for very large values and keeps clipped values
+    # in the endpoint bins, reflecting the colors actually displayed.
+    scale = max(abs(low), abs(high), 1.0)
+    edges = np.linspace(low / scale, high / scale, 51)
+    if not np.all(np.diff(edges) > 0):
+        edges = np.linspace(-1, 1, 51)
+        normalized = np.zeros_like(finite)
+        actual_edges = np.linspace(low, high, 51)
+    else:
+        normalized = np.clip(finite / scale, edges[0], edges[-1])
+        actual_edges = edges * scale
+    counts, _ = np.histogram(normalized, bins=edges)
     return (
-        {"left": positions - 0.5, "right": positions + 0.5, "top": counts},
-        labels,
-        "Displayed supported pixels (bin centers)",
+        {"left": actual_edges[:-1], "right": actual_edges[1:], "top": counts},
+        {},
+        "Displayed supported pixels",
     )
 
 
@@ -271,7 +256,7 @@ class DatasetExplorer:
     ) -> None:
         """Initialize the explorer around a shared frame model."""
         import panel as pn
-        from bokeh.models import ColorBar, ColumnDataSource, LinearColorMapper
+        from bokeh.models import ColorBar, ColumnDataSource, LinearColorMapper, Range1d
         from bokeh.plotting import figure
 
         self.model = model
@@ -298,6 +283,11 @@ class DatasetExplorer:
         )
         self.observation = pn.widgets.Select(name="Observation", options={})
         self.timeline = pn.widgets.IntSlider(name="Timeline", start=0, end=1, value=0)
+        self.first = pn.widgets.Button(name="|◀", width=48)
+        self.previous = pn.widgets.Button(name="◀", width=48)
+        self.next = pn.widgets.Button(name="▶", width=48)
+        self.last = pn.widgets.Button(name="▶|", width=48)
+        self.position = pn.pane.Markdown("")
         self.burst = pn.widgets.AutocompleteInput(
             name="Burst", options=[], restrict=True
         )
@@ -366,14 +356,23 @@ class DatasetExplorer:
             plot.scatter(
                 x="x", y="y", color="color", size=8, marker="cross", source=markers
             )
-            plot.add_layout(ColorBar(color_mapper=mapper), "right")
             histogram = figure(
                 width=width,
                 height=150,
                 tools="",
                 toolbar_location=None,
                 title="Displayed supported pixels",
+                x_range=Range1d(0, 1),
+                min_border_left=60,
+                min_border_right=20,
             )
+            colorbar = ColorBar(
+                color_mapper=mapper,
+                orientation="horizontal",
+                width=width - 90,
+                location=(-11, 0),
+            )
+            histogram.add_layout(colorbar, "below")
             histogram.quad(
                 left="left", right="right", bottom=0, top="top", source=hist_source
             )
@@ -398,6 +397,7 @@ class DatasetExplorer:
                 mapper=mapper,
                 figure=plot,
                 histogram=histogram,
+                colorbar=colorbar,
                 scale=scale,
                 minimum=minimum,
                 maximum=maximum,
@@ -420,7 +420,12 @@ class DatasetExplorer:
                 search,
                 colormap,
                 reverse,
+                width=width,
+                margin=0,
             )
+            for widget in (scale, family, category, search, colormap):
+                widget.width = width - 20
+            minimum.width = maximum.width = (width - 30) // 2
             view.canvas = pn.Column(plot, histogram)
             self._views.append(view)
             for widget, callback in [
@@ -457,45 +462,65 @@ class DatasetExplorer:
                     )
                 )
         self._activate(0)
-        self.display_menu = pn.Accordion(
-            (
-                "Display",
-                pn.Column(
-                    *(v.display for v in self._views),
-                    self.opacity,
-                    self.basemap,
-                    self.tile_notice,
-                ),
-            ),
-            active=[],
-        )
-        self.figure_menu = pn.Accordion(
-            ("Figure settings", pn.Column(self.width, self.height)), active=[]
-        )
-        self.export_menu = pn.Accordion(
-            (
-                "Export",
-                pn.Column(
-                    self.export_scale,
-                    self.export_download,
-                    self.export_status,
-                ),
-            ),
-            active=[],
-        )
-        controls = pn.Column(
-            self.variable,
-            self.observation,
+        navigation = pn.Row(
+            self.first,
+            self.previous,
             self.timeline,
-            self.burst,
-            self.reference,
-            self.display_menu,
-            self.figure_menu,
-            self.export_menu,
-            self.status,
-            width=320,
+            self.next,
+            self.last,
+            self.position,
         )
-        self.panel = pn.Row(controls, pn.Row(*(v.canvas for v in self._views)))
+        observation_controls = pn.Column(
+            pn.Row(self.variable, self.observation, self.burst, self.reference),
+            navigation,
+        )
+        display_controls = pn.Column(pn.Row(*(v.display for v in self._views)))
+        figure_controls = pn.Column(
+            pn.Row(self.width, self.height),
+            pn.Row(self.opacity, self.basemap),
+            self.tile_notice,
+        )
+        export_controls = pn.Column(
+            self.export_scale, self.export_download, self.export_status
+        )
+        self._tab_contents = [
+            observation_controls,
+            display_controls,
+            figure_controls,
+            export_controls,
+        ]
+        self._tab_buttons = [
+            pn.widgets.Button(name=name)
+            for name in ("Observation", "Display", "Figure", "Export")
+        ]
+        self._active_tab = 0
+        self._tab_buttons[0].button_type = "primary"
+        for index, button in enumerate(self._tab_buttons):
+            self._watchers.append(
+                (button, button.on_click(lambda _event, i=index: self._toggle_tab(i)))
+            )
+        for index, content in enumerate(self._tab_contents):
+            content.visible = index == 0
+        for button, offset in (
+            (self.first, "first"),
+            (self.previous, "previous"),
+            (self.next, "next"),
+            (self.last, "last"),
+        ):
+            self._watchers.append(
+                (
+                    button,
+                    button.on_click(
+                        lambda _event, target=offset: self._navigate(target)
+                    ),
+                )
+            )
+        self.panel = pn.Column(
+            pn.Row(*(v.canvas for v in self._views)),
+            self.status,
+            pn.Row(*self._tab_buttons),
+            *self._tab_contents,
+        )
         for widget, callback in [
             (self.variable, self._variable),
             (self.observation, self._observation),
@@ -521,6 +546,7 @@ class DatasetExplorer:
         "mapper",
         "figure",
         "histogram",
+        "colorbar",
         "scale",
         "minimum",
         "maximum",
@@ -557,6 +583,29 @@ class DatasetExplorer:
         finally:
             self._activate(0)
 
+    def _toggle_tab(self, index: int) -> None:
+        self._active_tab = None if self._active_tab == index else index
+        for position, content in enumerate(self._tab_contents):
+            content.visible = position == self._active_tab
+        for position, button in enumerate(self._tab_buttons):
+            button.button_type = (
+                "primary" if position == self._active_tab else "default"
+            )
+
+    def _navigate(self, target: str) -> None:
+        count = len(self.model.observation_labels)
+        index = self.model.observation_index
+        if not count or index is None:
+            return
+        destination = {
+            "first": 0,
+            "previous": max(0, index - 1),
+            "next": min(count - 1, index + 1),
+            "last": count - 1,
+        }[target]
+        if destination != index:
+            self._change(self.model.set_observation_index, destination)
+
     def _resize(self, _event: Any) -> None:
         self._validate_export_controls(_event)
         if not self._valid_dimensions():
@@ -564,6 +613,17 @@ class DatasetExplorer:
         for view in self._views:
             view.figure.width, view.figure.height = self.width.value, self.height.value
             view.histogram.width = self.width.value
+            view.colorbar.width = self.width.value - 90
+            view.display.width = self.width.value
+            for widget in (
+                view.scale,
+                view.family,
+                view.category,
+                view.search,
+                view.colormap,
+            ):
+                widget.width = self.width.value - 20
+            view.minimum.width = view.maximum.width = (self.width.value - 30) // 2
 
     def _valid_dimensions(self) -> bool:
         return all(
@@ -613,6 +673,7 @@ class DatasetExplorer:
         from bokeh.core.serialization import Deserializer, Serializer
         from bokeh.io.export import get_screenshot_as_png
         from bokeh.layouts import column, row
+        from bokeh.models import ColorBar
 
         # Serialize the plots as one graph so shared ranges remain linked, without
         # reparenting models owned by a live Panel/Bokeh document.
@@ -622,6 +683,11 @@ class DatasetExplorer:
         copies = Deserializer().deserialize(
             Serializer(deferred=False).serialize(graphs)
         )
+        for plots in copies:
+            plots[0].toolbar_location = None
+            # The detached layout has no toolbar column, so its histogram frame
+            # gains the ten pixels reserved for that column in the live view.
+            plots[1].select_one({"type": ColorBar}).width += 10
         layout = row(*(column(*plots) for plots in copies))
         result = get_screenshot_as_png(layout, scale_factor=scale_factor)
         buffer = BytesIO()
@@ -728,6 +794,20 @@ class DatasetExplorer:
             self.timeline.end = max(1, len(labels) - 1)
             self.timeline.value = index if labels and index is not None else 0
             self.timeline.disabled = len(labels) < 2
+            self.position.visible = bool(labels)
+            self.position.object = (
+                f"{index + 1} / {len(labels)}"
+                if labels and index is not None
+                else "0 / 0"
+            )
+            for button in (self.first, self.previous):
+                button.disabled = index is None or index <= 0 or len(labels) < 2
+                button.visible = bool(labels)
+            for button in (self.next, self.last):
+                button.disabled = (
+                    index is None or index >= len(labels) - 1 or len(labels) < 2
+                )
+                button.visible = bool(labels)
             self.observation.visible = bool(labels)
             self.timeline.visible = bool(labels)
             self.variable.visible = bool(self._variable_choices)
@@ -873,16 +953,14 @@ class DatasetExplorer:
                 clipped_low = getattr(frame, "clipped_low", False)
                 clipped_high = getattr(frame, "clipped_high", False)
                 if clipped_low or clipped_high:
-                    self.figure.right[0].ticker = FixedTicker(
-                        ticks=[frame.vmin, frame.vmax]
-                    )
-                    self.figure.right[0].major_label_overrides = {
+                    self.colorbar.ticker = FixedTicker(ticks=[frame.vmin, frame.vmax])
+                    self.colorbar.major_label_overrides = {
                         frame.vmin: f"{'≤ ' if clipped_low else ''}{frame.vmin:g}",
                         frame.vmax: f"{'≥ ' if clipped_high else ''}{frame.vmax:g}",
                     }
                 else:
-                    self.figure.right[0].ticker = BasicTicker()
-                    self.figure.right[0].major_label_overrides = {}
+                    self.colorbar.ticker = BasicTicker()
+                    self.colorbar.major_label_overrides = {}
             else:
                 self.mapper.low, self.mapper.high = -0.5, 255.5
                 from faninsar.plotting.colormaps.picker import category_tick_labels
@@ -890,13 +968,15 @@ class DatasetExplorer:
                 ticks = category_tick_labels(
                     frame.values, frame.valid_mask, binary=role in {"mask", "footprint"}
                 )
-                self.figure.right[0].ticker = FixedTicker(ticks=list(ticks))
-                self.figure.right[0].major_label_overrides = ticks
-            self.figure.right[0].title = (
+                self.colorbar.ticker = FixedTicker(ticks=list(ticks))
+                self.colorbar.major_label_overrides = ticks
+            self.colorbar.title = (
                 "Color slot (ID modulo 256)"
                 if self._categories is not None
                 else frame.units or ""
             )
+            self.histogram.x_range.start = self.mapper.low
+            self.histogram.x_range.end = self.mapper.high
             histogram_error = None
             try:
                 data = np.asarray(frame.values)[
@@ -904,7 +984,11 @@ class DatasetExplorer:
                 ]
                 data = data[np.isfinite(data)]
                 bars, hist_labels, hist_title = _histogram_data(
-                    data, categorical=self._categories is not None
+                    data,
+                    categorical=self._categories is not None,
+                    low=self.mapper.low,
+                    high=self.mapper.high,
+                    binary=role in {"mask", "footprint"},
                 )
                 self.hist_source.data = bars
                 self.histogram.title.text = hist_title

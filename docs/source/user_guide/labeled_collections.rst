@@ -263,10 +263,16 @@ The default preview bounds the displayed pixel count and reports whether it is
 sampled. Sampling can still read every intersecting source block when no
 overview is available. Use ``leaf.plot(full_resolution=True)`` or
 ``leaf.explore(full_resolution=True)`` to request all
-pixels; this can require substantially more I/O and memory. The Display, Figure settings and Export menus are independent of navigation.
+pixels; this can require substantially more I/O and memory. The explorer places
+Observation, Display, Figure and Export tabs below the imagery. One tab is open
+at a time; clicking it again collapses it. Observation controls include first,
+previous, next and last buttons, a frame slider, and a date or pair selector.
+Each displayed component has its own histogram above a horizontal color strip;
+paired components share spatial navigation and have separate display settings.
 Explorer ``width`` and ``height`` are CSS pixels per panel; its PNG export
 scale multiplies output pixels and requires a Bokeh-compatible browser and
-Selenium. The Export menu downloads a PNG through the browser; Python callers
+Selenium. The exported PNG contains the imagery and its legends without the
+controls. The Export tab downloads a PNG through the browser; Python callers
 can also use ``explorer.export_png(path, scale_factor=2)`` to write locally. Matplotlib figure size is measured in inches and export density in
 DPI. These settings do not change source sampling. Changing colors
 uses the displayed frame and does not reread the source. Wrapped phase and
