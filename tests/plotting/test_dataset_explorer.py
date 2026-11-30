@@ -138,6 +138,10 @@ def test_bottom_tabs_and_boundary_navigation() -> None:
         assert viewer._active_tab == 0
         assert viewer.panel.scroll == "x-auto"
         assert viewer.panel.sizing_mode == "stretch_width"
+        assert viewer.panel[1] is viewer._tab_bar
+        assert viewer._tab_bar.sizing_mode == "stretch_width"
+        assert viewer._tab_bar.styles["position"] == "sticky"
+        assert all(button.margin == 0 for button in viewer._tab_buttons)
         assert viewer._content.width == viewer.width.value
         assert viewer.first.disabled and viewer.previous.disabled
         assert viewer.position.object == "1 / 3"

@@ -394,6 +394,9 @@ class DatasetExplorer:
                     )
                 )
         self._activate(0)
+        for widget in (self.variable, self.observation, self.burst, self.reference):
+            widget.width = max(80, (width - 40) // 4)
+        self.timeline.width = max(100, width - 300)
         navigation = pn.Row(
             self.first,
             self.previous,
@@ -422,7 +425,20 @@ class DatasetExplorer:
             export_controls,
         ]
         self._tab_buttons = [
-            pn.widgets.Button(name=name)
+            pn.widgets.Button(
+                name=name,
+                sizing_mode="stretch_width",
+                min_width=0,
+                margin=0,
+                stylesheets=[
+                    ".bk-btn { border-radius: 4px 4px 0 0 !important; "
+                    "border: 1px solid #b8bec7 !important; "
+                    "padding: 6px 2px !important; font-size: 12px !important; "
+                    "white-space: nowrap; }"
+                    ".bk-btn-primary { border-bottom: 3px solid #175aab !important; "
+                    "background: white !important; color: #175aab !important; }"
+                ],
+            )
             for name in ("Observation", "Display", "Figure", "Export")
         ]
         self._active_tab = 0
@@ -447,21 +463,32 @@ class DatasetExplorer:
                     ),
                 )
             )
+        self._tab_bar = pn.Row(
+            *self._tab_buttons,
+            sizing_mode="stretch_width",
+            margin=0,
+            min_width=0,
+            styles={"position": "sticky", "left": "0", "width": "100cqw"},
+        )
         self._content = pn.Column(
             pn.Row(*(v.canvas for v in self._views)),
             self.status,
-            pn.Row(*self._tab_buttons),
-            *self._tab_contents,
             width=width,
             margin=0,
         )
         self.panel = pn.Column(
             self._content,
+            self._tab_bar,
+            *self._tab_contents,
             sizing_mode="stretch_width",
             scroll="x-auto",
             margin=0,
             min_width=0,
-            styles={"min-width": "0", "max-width": "100%"},
+            styles={
+                "min-width": "0",
+                "max-width": "100%",
+                "container-type": "inline-size",
+            },
         )
         for widget, callback in [
             (self.variable, self._variable),
