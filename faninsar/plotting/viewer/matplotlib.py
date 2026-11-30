@@ -730,10 +730,13 @@ class DatasetPlot:
                     widgets.HBox([low, high]),
                     widgets.HBox([apply, reset]),
                 ],
-                layout=widgets.Layout(width="50%", flex="1 1 240px", min_width="240px"),
+                layout=widgets.Layout(flex="0 0 auto", min_width="0"),
             )
             for widget in (family, category, search, palette, scale):
                 widget.layout.width = "100%"
+            for widget in (low, high):
+                widget.layout.width = "50%"
+                widget.layout.min_width = "0"
             controls = {
                 "box": box,
                 "title": title,
@@ -831,6 +834,7 @@ class DatasetPlot:
                 f"{self.figure.get_figwidth() * self._export_dpi:g}px"
             )
             self.figure.canvas.draw_idle()
+            self._layout_notebook_panels()
             self._refresh_image_widget()
 
         apply_size = widgets.Button(description="Apply figure settings")
@@ -868,7 +872,7 @@ class DatasetPlot:
         )
         display_controls = widgets.HBox(
             [controls["box"] for controls in self._panel_controls],
-            layout=widgets.Layout(width="100%", flex_flow="row wrap"),
+            layout=widgets.Layout(width="100%", flex_flow="row nowrap"),
         )
         figure_controls = widgets.VBox(
             [self._width_widget, self._height_widget, self._dpi_widget, apply_size]
@@ -1015,7 +1019,6 @@ class DatasetPlot:
             for index, controls in enumerate(self._panel_controls):
                 visible = index < len(frames)
                 controls["box"].layout.display = "" if visible else "none"
-                controls["box"].layout.width = "50%" if len(frames) > 1 else "100%"
                 if not visible:
                     continue
                 frame = frames[index]
@@ -1042,6 +1045,33 @@ class DatasetPlot:
                     controls["scale"].value = self.model.scale_mode_for(component)
         finally:
             self._syncing = False
+        self._layout_notebook_panels()
+
+    def _layout_notebook_panels(self) -> None:
+        """Align compact control columns to the current image axes in CSS pixels."""
+        if not hasattr(self, "_panel_controls"):
+            return
+        width = self.figure.get_figwidth() * self._export_dpi
+        centers = [
+            width * (ax.get_position().x0 + ax.get_position().x1) / 2
+            for ax in self.axes
+        ]
+        previous_right = 0.0
+        for index, center in enumerate(centers):
+            left = 0.0 if index == 0 else (centers[index - 1] + center) / 2
+            right = (
+                width
+                if index == len(centers) - 1
+                else (center + centers[index + 1]) / 2
+            )
+            column_width = max(
+                0.0, min(360.0, 2 * (center - left), 2 * (right - center))
+            )
+            start = center - column_width / 2
+            layout = self._panel_controls[index]["box"].layout
+            layout.width = f"{column_width:.3f}px"
+            layout.margin = f"0 0 0 {max(0.0, start - previous_right):.3f}px"
+            previous_right = start + column_width
 
     def _png(self) -> bytes:
         buf = io.BytesIO()

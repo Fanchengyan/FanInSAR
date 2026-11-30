@@ -57,9 +57,18 @@ def test_notebook_position_navigation_and_panel_layout(monkeypatch):
         ]
         plot._navigation_buttons[3].click()
         assert plot._label_widget.value == plot._observation_widget.value == 1
-        assert all(c["box"].layout.width == "50%" for c in plot._panel_controls)
+        _assert_columns_centered(plot)
+        assert all(c["box"].layout.width == "360.000px" for c in plot._panel_controls)
+        plot._width_widget.value = 8
+        next(
+            control
+            for control in plot._controls
+            if getattr(control, "description", "") == "Apply figure settings"
+        ).click()
+        _assert_columns_centered(plot)
+        assert plot._plot_content.layout.width == f"{8 * plot._export_dpi:g}px"
         plot._variable_widget.value = ("slc", "phase")
-        assert plot._panel_controls[0]["box"].layout.width == "100%"
+        _assert_columns_centered(plot)
         assert plot._panel_controls[1]["box"].layout.display == "none"
     finally:
         plot.close()
@@ -115,3 +124,18 @@ def test_notebook_hides_empty_navigation_and_closes_detached_sections(monkeypatc
     plot.close()
     assert display_section.comm is None
     assert palette.comm is None
+
+
+def _assert_columns_centered(plot):
+    """Measure the browser layout in figure pixels without a widget frontend."""
+    figure_width = plot.figure.get_figwidth() * plot._export_dpi
+    previous_right = 0.0
+    for ax, controls in zip(plot.axes, plot._panel_controls, strict=False):
+        layout = controls["box"].layout
+        margin = float(layout.margin.split()[-1].removesuffix("px"))
+        width = float(layout.width.removesuffix("px"))
+        left = previous_right + margin
+        expected = figure_width * (ax.get_position().x0 + ax.get_position().x1) / 2
+        assert np.isclose(left + width / 2, expected, atol=0.01)
+        assert width <= 360
+        previous_right = left + width
