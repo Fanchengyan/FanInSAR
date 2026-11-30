@@ -849,6 +849,7 @@ class DatasetExplorer:
     def _refresh_one(self) -> None:
         frame = self._frame
         if frame is None:
+            self.histogram.visible = False
             self.source.data = {"image": [], "x": [], "y": [], "dw": [], "dh": []}
             self.markers.data = {"x": [], "y": [], "color": []}
             self.hist_source.data = {
@@ -917,7 +918,9 @@ class DatasetExplorer:
                     clipped_low=getattr(frame, "clipped_low", False),
                     clipped_high=getattr(frame, "clipped_high", False),
                 )
+                self.histogram.visible = True
             except Exception as error:
+                self.histogram.visible = False
                 logger.warning("Cannot display histogram: %s", error)
                 self.hist_source.data = {
                     "left": [],
@@ -944,6 +947,7 @@ class DatasetExplorer:
             self.status.object = " ".join(status)
             self._set_colors()
         except Exception as exc:
+            self.histogram.visible = False
             self.source.data = {"image": [], "x": [], "y": [], "dw": [], "dh": []}
             self.markers.data = {"x": [], "y": [], "color": []}
             self.hist_source.data = {

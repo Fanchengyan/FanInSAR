@@ -543,8 +543,7 @@ def test_category_histogram_keeps_colliding_ids_separate() -> None:
         np.testing.assert_array_equal(bars["top"], [2, 1, 1])
         assert len(set(bars["left"])) == 3
         assert all(
-            0 <= left < right <= 1
-            for left, right in zip(bars["left"], bars["right"])
+            0 <= left < right <= 1 for left, right in zip(bars["left"], bars["right"])
         )
         assert set(bars["label"]) == {"3", "259", "515"}
     finally:
@@ -565,10 +564,24 @@ def test_histogram_failure_does_not_clear_scientific_image(monkeypatch):
         def fail(*args, **kwargs):
             raise ValueError("synthetic histogram error")
 
+        original_update = viewer.legend.update
         monkeypatch.setattr(viewer.legend, "update", fail)
         viewer._refresh()
         assert len(viewer.source.data["image"]) == 1
+        assert not viewer.histogram.visible
         assert "Histogram unavailable" in viewer.status.object
+        monkeypatch.setattr(viewer.legend, "update", original_update)
+        model.current.valid_mask[:] = False
+        viewer._refresh()
+        assert viewer.histogram.visible
+        assert sum(viewer.hist_source.data["top"]) == 0
+        assert len(viewer.source.data["image"]) == 1
+        viewer._frame = None
+        viewer._refresh_one()
+        assert not viewer.histogram.visible
+        viewer._frame = model.current
+        viewer._refresh_one()
+        assert viewer.histogram.visible
     finally:
         viewer.close()
 
@@ -598,7 +611,9 @@ def test_colorbar_endpoint_overflow_indicators_change_without_renderer_growth():
             labels = " ".join(
                 t.get_text() for t in mpl_view.hist_colorbar.cbar.ax.get_xticklabels()
             )
-            bokeh_labels = " ".join(viewer.histogram.xaxis.major_label_overrides.values())
+            bokeh_labels = " ".join(
+                viewer.histogram.xaxis.major_label_overrides.values()
+            )
             assert "▼" not in labels and "▲" not in labels
             assert len(mpl_view.hist_colorbar.cbar._extend_patches) == int(low) + int(
                 high
