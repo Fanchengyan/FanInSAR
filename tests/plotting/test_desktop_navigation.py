@@ -38,6 +38,8 @@ def test_desktop_positional_navigation_tabs_and_component_columns():
     try:
         assert plot._desktop_menu == "observation"
         assert plot.model.observation_index == 0
+        assert not buttons["|<"].active and not buttons["<"].active
+        assert buttons[">"].active and buttons[">|"].active
         _click(buttons[">"])
         assert plot.model.observation_index == 1
         assert plot._desktop_count.get_text() == "2 / 3"
@@ -50,6 +52,8 @@ def test_desktop_positional_navigation_tabs_and_component_columns():
         assert plot.model.observation_index == 1
         _click(buttons[">|"])
         assert plot.model.observation_index == 2
+        assert not buttons[">"].active and not buttons[">|"].active
+        assert buttons["|<"].active and buttons["<"].active
         _click(buttons["|<"])
         assert plot.model.observation_index == 0
         _click(plot._desktop_variable)
@@ -69,7 +73,6 @@ def test_desktop_positional_navigation_tabs_and_component_columns():
             assert all(control.active for control in controls)
             axis = plot.axes[i].get_position()
             assert abs(controls[0].ax.get_position().x0 - axis.x0) < 1e-6
-        _click(buttons["I / Q"])
         left, right = plot._desktop_components
         assert left[1].get_text() == "real"
         assert right[1].get_text() == "imag"
@@ -85,8 +88,11 @@ def test_desktop_positional_navigation_tabs_and_component_columns():
         assert left[1].get_visible()
         assert not right[1].get_visible()
         assert not any(control.active for control in right[0])
+        before = plot.figure.subplotpars.bottom
         _click(buttons["Display"])
         assert plot._desktop_menu is None
+        assert plot.figure.subplotpars.bottom < before
+        assert buttons["Display"].ax.get_position().y0 < 0.05
         assert not any(
             control.active
             for controls, _ in plot._desktop_components
@@ -134,3 +140,30 @@ def test_desktop_programmatic_save_and_popup_cleanup(tmp_path):
     finally:
         plot.close()
     assert not plt.fignum_exists(second_window)
+
+
+def test_desktop_singleton_navigation_and_colorbar_clearance():
+    """Singleton navigation is disabled and labels stay above the tab row."""
+    ds = SceneDataset.from_dataset(
+        xr.Dataset(
+            {"slc": (("dates", "y", "x"), np.ones((1, 10, 10), dtype=complex))},
+            coords={"dates": [1]},
+        )
+    )
+    plot = DatasetPlot(
+        FrameModel(ds, variable="slc"), interactive=False, figsize=(10, 7)
+    )
+    plot._make_desktop_controls()
+    try:
+        assert not plot._desktop_slider.active
+        assert not any(button.active for button in plot._desktop_navigation)
+        plot.figure.canvas.draw()
+        renderer = plot.figure.canvas.get_renderer()
+        tab_top = plot._desktop_tabs["observation"].ax.get_window_extent(renderer).y1
+        for colorbar in plot.hist_colorbars:
+            assert colorbar.cbar.ax.get_tightbbox(renderer).y0 > tab_top
+        for control in (plot._desktop_selectors[1], plot._desktop_selectors[2]):
+            assert control in plot._desktop_menus["observation"]
+            assert control not in plot._desktop_menus["display"]
+    finally:
+        plot.close()

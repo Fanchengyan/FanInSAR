@@ -647,27 +647,33 @@ class DatasetPlot:
         watch(self._variable_widget, select_variable)
         watch(
             self._observation_widget,
-            lambda c: None
-            if self._syncing
-            else self._apply("set_observation_index", c["new"]),
+            lambda c: (
+                None
+                if self._syncing
+                else self._apply("set_observation_index", c["new"])
+            ),
         )
         watch(
             self._label_widget,
-            lambda c: None
-            if self._syncing or c["new"] is None
-            else self._apply("set_observation_index", c["new"]),
+            lambda c: (
+                None
+                if self._syncing or c["new"] is None
+                else self._apply("set_observation_index", c["new"])
+            ),
         )
         watch(
             self._burst_widget,
-            lambda c: None
-            if self._syncing or c["new"] is None
-            else self._apply("set_burst", self.model.burst_labels[c["new"]]),
+            lambda c: (
+                None
+                if self._syncing or c["new"] is None
+                else self._apply("set_burst", self.model.burst_labels[c["new"]])
+            ),
         )
         watch(
             self._reference_widget,
-            lambda c: None
-            if self._syncing
-            else self._apply("set_reference_policy", c["new"]),
+            lambda c: (
+                None if self._syncing else self._apply("set_reference_policy", c["new"])
+            ),
         )
 
         def move(index: int) -> None:
@@ -789,10 +795,12 @@ class DatasetPlot:
                 watch(widget, palette_changed)
             watch(
                 scale,
-                lambda c, controls=controls: None
-                if self._syncing
-                else self._apply(
-                    "set_scale_mode", c["new"], component=controls["component"]
+                lambda c, controls=controls: (
+                    None
+                    if self._syncing
+                    else self._apply(
+                        "set_scale_mode", c["new"], component=controls["component"]
+                    )
                 ),
             )
             apply.on_click(
@@ -1081,14 +1089,12 @@ class DatasetPlot:
     def _make_desktop_controls(self) -> None:
         from matplotlib.widgets import Button, Slider, TextBox
 
-        self.figure.subplots_adjust(bottom=0.41)
-        self._desktop_status = self.figure.text(
-            0.03, 0.005, "Variables: " + ", ".join(self.model.variables), fontsize=7
-        )
-        first = Button(self.figure.add_axes([0.04, 0.29, 0.07, 0.045]), "|<")
-        previous = Button(self.figure.add_axes([0.12, 0.29, 0.07, 0.045]), "<")
+        self.figure.subplots_adjust(bottom=0.50)
+        self._desktop_status = self.figure.text(0.03, 0.005, "", fontsize=7)
+        first = Button(self.figure.add_axes([0.04, 0.265, 0.07, 0.045]), "|<")
+        previous = Button(self.figure.add_axes([0.12, 0.265, 0.07, 0.045]), "<")
         slider = Slider(
-            self.figure.add_axes([0.22, 0.30, 0.38, 0.025]),
+            self.figure.add_axes([0.22, 0.275, 0.38, 0.025]),
             "",
             0,
             max(1, len(self.model.observation_labels) - 1),
@@ -1096,16 +1102,17 @@ class DatasetPlot:
             valstep=1,
             valfmt="%d",
         )
-        following = Button(self.figure.add_axes([0.65, 0.29, 0.07, 0.045]), ">")
-        last = Button(self.figure.add_axes([0.73, 0.29, 0.07, 0.045]), ">|")
+        following = Button(self.figure.add_axes([0.65, 0.265, 0.07, 0.045]), ">")
+        last = Button(self.figure.add_axes([0.73, 0.265, 0.07, 0.045]), ">|")
         observation_choice = Button(
-            self.figure.add_axes([0.12, 0.20, 0.68, 0.045]), "Observation"
+            self.figure.add_axes([0.12, 0.19, 0.68, 0.045]), "Observation"
         )
-        count = self.figure.text(0.83, 0.21, "", fontsize=8)
+        count = self.figure.text(0.83, 0.20, "", fontsize=8)
+        self._desktop_navigation = (first, previous, following, last)
         self._desktop_slider = slider
         self._desktop_observation_choice = observation_choice
         self._desktop_count = count
-        variable = Button(self.figure.add_axes([0.12, 0.12, 0.68, 0.045]), "Variable")
+        variable = Button(self.figure.add_axes([0.12, 0.115, 0.68, 0.045]), "Variable")
         self._desktop_variable = variable
         burst = TextBox(
             self.figure.add_axes([0.32, 0.30, 0.12, 0.04]),
@@ -1273,14 +1280,8 @@ class DatasetPlot:
         display_button = Button(
             self.figure.add_axes([0.04, 0.38, 0.18, 0.04]), "Display"
         )
-        figure_button = Button(
-            self.figure.add_axes([0.24, 0.38, 0.22, 0.04]), "Figure settings"
-        )
+        figure_button = Button(self.figure.add_axes([0.24, 0.38, 0.22, 0.04]), "Figure")
         export_button = Button(self.figure.add_axes([0.48, 0.38, 0.16, 0.04]), "Export")
-        amplitude_phase = Button(
-            self.figure.add_axes([0.66, 0.38, 0.17, 0.04]), "Amp / phase"
-        )
-        iq = Button(self.figure.add_axes([0.85, 0.38, 0.11, 0.04]), "I / Q")
         width = TextBox(
             self.figure.add_axes([0.15, 0.20, 0.14, 0.045]),
             "Width (in) ",
@@ -1311,16 +1312,20 @@ class DatasetPlot:
         display_button.ax.set_position([0.27, 0.36, 0.21, 0.04])
         figure_button.ax.set_position([0.50, 0.36, 0.21, 0.04])
         export_button.ax.set_position([0.73, 0.36, 0.21, 0.04])
-        burst.ax.set_position([0.32, 0.30, 0.12, 0.04])
-        reference.ax.set_position([0.47, 0.30, 0.19, 0.04])
-        amplitude_phase.ax.set_position([0.69, 0.30, 0.16, 0.04])
-        iq.ax.set_position([0.87, 0.30, 0.09, 0.04])
+        burst.ax.set_position([0.18, 0.045, 0.26, 0.04])
+        reference.ax.set_position([0.53, 0.045, 0.27, 0.04])
+        self._desktop_tabs = {
+            "observation": observation_button,
+            "display": display_button,
+            "figure": figure_button,
+            "export": export_button,
+        }
 
         self._desktop_components = []
         for index in range(2):
             # Positions are synchronized with the current raster axes below.
             palette = Button(self.figure.add_axes([0, 0, 0.1, 0.04]), "Palette")
-            flip = Button(self.figure.add_axes([0, 0, 0.1, 0.04]), "Reverse")
+            flip = Button(self.figure.add_axes([0, 0, 0.1, 0.04]), "Flip")
             mode = Button(self.figure.add_axes([0, 0, 0.1, 0.04]), "Scale")
             minimum = TextBox(self.figure.add_axes([0, 0, 0.1, 0.04]), "Min ")
             maximum = TextBox(self.figure.add_axes([0, 0, 0.1, 0.04]), "Max ")
@@ -1403,12 +1408,10 @@ class DatasetPlot:
                 last,
                 observation_choice,
                 variable,
-            ],
-            "display": [
-                amplitude_phase,
-                iq,
                 burst,
                 reference,
+            ],
+            "display": [
                 *[
                     control
                     for controls, _ in self._desktop_components
@@ -1423,6 +1426,9 @@ class DatasetPlot:
 
         def show_menu(name: str) -> None:
             self._desktop_menu = None if self._desktop_menu == name else name
+            self.figure.subplots_adjust(
+                bottom=0.16 if self._desktop_menu is None else 0.50
+            )
             for menu_name, controls in menus.items():
                 for control in controls:
                     _set_control_visible(control, menu_name == self._desktop_menu)
@@ -1479,8 +1485,6 @@ class DatasetPlot:
                 display_button,
                 figure_button,
                 export_button,
-                amplitude_phase,
-                iq,
                 width,
                 height,
                 dpi,
@@ -1507,13 +1511,6 @@ class DatasetPlot:
                     export_button,
                     export_button.on_clicked(lambda _: show_menu("export")),
                 ),
-                (
-                    amplitude_phase,
-                    amplitude_phase.on_clicked(
-                        lambda _: self._apply("set_component", "amplitude_phase")
-                    ),
-                ),
-                (iq, iq.on_clicked(lambda _: self._apply("set_component", "iq"))),
                 (apply_size, apply_size.on_clicked(apply_figure)),
                 (save, save.on_clicked(export_figure)),
             ]
@@ -1677,12 +1674,8 @@ class DatasetPlot:
                 selected[0],
             )
         variable.label.set_text(str(label or "Variable"))
-        _set_control_visible(
-            burst, self._desktop_menu == "display" and bool(self.model.burst_labels)
-        )
-        _set_control_visible(
-            reference, self._desktop_menu == "display" and self.model.reference_enabled
-        )
+        _set_control_visible(burst, active and bool(self.model.burst_labels))
+        _set_control_visible(reference, active and self.model.reference_enabled)
         self._desktop_count.set_visible(active and bool(labels))
         index = self.model.observation_index or 0
         self._desktop_count.set_text(
@@ -1691,7 +1684,26 @@ class DatasetPlot:
         self._desktop_observation_choice.label.set_text(
             str(labels[index]) if labels else "No observations"
         )
+        first, previous, following, last = self._desktop_navigation
+        for control, enabled in zip(
+            (first, previous, following, last),
+            (index > 0, index > 0, index < len(labels) - 1, index < len(labels) - 1),
+            strict=True,
+        ):
+            control.set_active(active and enabled)
+            control.ax.set_facecolor("0.85" if enabled else "0.93")
+            control.label.set_color("black" if enabled else "0.6")
         slider = self._desktop_slider
+        slider.set_active(active and len(labels) > 1)
+        slider.ax.set_alpha(1.0 if len(labels) > 1 else 0.35)
+        tab_y = 0.34 if self._desktop_menu is not None else 0.025
+        for i, (name, button) in enumerate(self._desktop_tabs.items()):
+            button.ax.set_position([0.04 + i * 0.23, tab_y, 0.21, 0.04])
+            chosen = name == self._desktop_menu
+            button.color = "#bfd8ee" if chosen else "0.85"
+            button.hovercolor = "#a9c9e6" if chosen else "0.95"
+            button.ax.set_facecolor(button.color)
+            button.label.set_fontweight("bold" if chosen else "normal")
         slider.valmax = max(1, len(labels) - 1)
         slider.ax.set_xlim(slider.valmin, slider.valmax)
         self._syncing = True
@@ -1711,21 +1723,23 @@ class DatasetPlot:
             frame = frames[i]
             bounds = self.axes[i].get_position()
             left, width = bounds.x0, bounds.width
-            title.set_position((left, 0.255))
+            title.set_position((left, 0.285))
             title.set_text(frame.component or frame.variable)
             boxes = (
-                (0, 0.20, 0.33),
-                (0.35, 0.20, 0.22),
-                (0.59, 0.20, 0.41),
-                (0.10, 0.12, 0.19),
-                (0.41, 0.12, 0.19),
-                (0.63, 0.12, 0.17),
-                (0.82, 0.12, 0.17),
+                (0, 0.23, 0.33),
+                (0.35, 0.23, 0.22),
+                (0.59, 0.23, 0.41),
+                (0.16, 0.155, 0.30),
+                (0.66, 0.155, 0.30),
+                (0.08, 0.085, 0.38),
+                (0.54, 0.085, 0.38),
             )
             for control, (x, y, w) in zip(controls, boxes, strict=True):
                 control.ax.set_position([left + x * width, y, w * width, 0.04])
             controls[2].label.set_text(
-                "Scale: " + self.model.scale_mode_for(frame.component)
+                "Locked"
+                if self.model.scale_mode_for(frame.component) == "locked"
+                else "Per frame"
             )
             if not controls[3].capturekeystrokes:
                 controls[3].set_val(f"{frame.vmin:.5g}")
