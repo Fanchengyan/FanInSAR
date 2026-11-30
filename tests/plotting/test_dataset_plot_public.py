@@ -16,8 +16,8 @@ def test_clipped_histogram_counts_remain_visible() -> None:
     try:
         plot._apply("set_limits", 0.1, 2.0)
         plot.figure.canvas.draw()
-        counts = [p.get_width() for p in plot.hist_colorbar.hist._histogram_patches]
-        lower, upper = sorted(plot.hist_colorbar.ax_hist.get_xlim())
+        counts = [p.get_height() for p in plot.hist_colorbar.hist._histogram_patches]
+        lower, upper = sorted(plot.hist_colorbar.ax_hist.get_ylim())
         assert sum(counts) == 2
         assert lower <= min(count for count in counts if count > 0)
         assert max(counts) <= upper
@@ -44,8 +44,10 @@ def test_colorbar_overflow_survives_palette_and_draw():
             plot._apply("set_limits", lower, upper)
             plot.set_palette("matplotlib", "viridis")
             plot.figure.canvas.draw()
-            counts = [p.get_width() for p in plot.hist_colorbar.hist._histogram_patches]
-            limits = sorted(plot.hist_colorbar.ax_hist.get_xlim())
+            counts = [
+                p.get_height() for p in plot.hist_colorbar.hist._histogram_patches
+            ]
+            limits = sorted(plot.hist_colorbar.ax_hist.get_ylim())
             assert max(counts) <= limits[1]
             colorbar_artists = len(plot.hist_colorbar.cbar.ax.get_children())
             histogram_artists = len(plot.hist_colorbar.ax_hist.patches)
@@ -53,7 +55,7 @@ def test_colorbar_overflow_survives_palette_and_draw():
                 plot.set_palette("matplotlib", "viridis", reverse=bool(index % 2))
                 plot.figure.canvas.draw()
                 labels = " ".join(
-                    t.get_text() for t in plot.hist_colorbar.cbar.ax.get_yticklabels()
+                    t.get_text() for t in plot.hist_colorbar.cbar.ax.get_xticklabels()
                 )
                 assert "▼" not in labels and "▲" not in labels
                 bar = plot.hist_colorbar.cbar
@@ -63,8 +65,8 @@ def test_colorbar_overflow_survives_palette_and_draw():
                         patch.get_path().vertices
                     )
                     bbox = bar.ax.get_window_extent()
-                    endpoint = bbox.y0 if vertices[:, 1].min() < bbox.y0 else bbox.y1
-                    assert np.count_nonzero(np.isclose(vertices[:, 1], endpoint)) == 2
+                    endpoint = bbox.x0 if vertices[:, 0].min() < bbox.x0 else bbox.x1
+                    assert np.count_nonzero(np.isclose(vertices[:, 0], endpoint)) == 2
                 assert len(plot.figure.axes) == axes
                 assert (
                     len(plot.image.callbacks.callbacks.get("changed", {})) == callbacks
@@ -127,42 +129,39 @@ def test_notebook_controls_are_independent_and_filter_palettes(monkeypatch):
     )
     plot = ds.plot(interactive=True)
     try:
-        assert isinstance(plot._palette_widget, widgets.Dropdown)
-        assert len(plot._palette_widget.options) > 100
+        assert plot.widget.children[0] is plot._image_widget
+        assert plot._active_section == 0
+        assert tuple(b.description for b in plot._section_buttons) == (
+            "Observation",
+            "Display",
+            "Figure",
+            "Export",
+        )
+        left, right = plot._panel_controls
+        assert isinstance(left["palette"], widgets.Dropdown)
+        assert len(left["palette"].options) > 100
         original = plot.images[0].get_cmap().name
-        plot._search_widget.value = "viridis"
+        left["search"].value = "viridis"
         assert plot.images[0].get_cmap().name == original
-        assert all("viridis" in value.lower() for value in plot._palette_widget.options)
-        plot._search_widget.value = "no_such_palette_xyz"
-        assert not plot._palette_widget.options
-        assert plot._palette_widget.value is None
-        plot._search_widget.value = ""
-        assert len(plot._palette_widget.options) > 100
-        plot._panel_widget.value = "phase"
-        plot._family_widget.value = "matplotlib"
-        plot._search_widget.value = "viridis"
-        assert "matplotlib:viridis" in plot._palette_widget.options
+        assert all("viridis" in value.lower() for value in left["palette"].options)
+        left["search"].value = "no_such_palette_xyz"
+        assert not left["palette"].options
+        left["search"].value = ""
+        right["family"].value = "matplotlib"
+        right["search"].value = "viridis"
         primary_colors = plot.images[0].to_rgba(plot.images[0].get_array()).copy()
         phase_colors = plot.images[1].to_rgba(plot.images[1].get_array()).copy()
-        plot._palette_widget.value = "matplotlib:viridis"
+        right["palette"].value = "matplotlib:viridis"
         assert not np.array_equal(
             plot.images[1].to_rgba(plot.images[1].get_array()), phase_colors
         )
         np.testing.assert_array_equal(
             plot.images[0].to_rgba(plot.images[0].get_array()), primary_colors
         )
-        phase_colors = plot.images[1].to_rgba(plot.images[1].get_array()).copy()
-        plot._reverse_widget.value = True
-        assert not np.array_equal(
-            plot.images[1].to_rgba(plot.images[1].get_array()), phase_colors
-        )
+        right["reverse"].value = True
         assert plot.images[1].get_cmap().name == "viridis_r"
         assert plot.images[0].get_cmap().name != "viridis_r"
-        plot._panel_widget.value = "amplitude"
-        assert not plot._reverse_widget.value
-        plot._panel_widget.value = "phase"
-        assert plot._reverse_widget.value
-        plot._component_widget.value = "iq"
+        plot._variable_widget.value = ("slc", "iq")
         assert len(plot.images) == 2
         assert plot.images[0].get_clim() == plot.images[1].get_clim()
     finally:
@@ -273,8 +272,7 @@ def test_notebook_export_uses_dpi_set_through_widgets(monkeypatch):
             for c in plot._controls
             if isinstance(c, widgets.Button) and c.description == "Prepare PNG"
         ).click()
-        menus = next(c for c in plot._controls if isinstance(c, widgets.VBox))
-        download = menus.children[2].children[0].children[1]
+        download = plot._download_widget
         encoded = download.value.split("base64,", 1)[1].split('"', 1)[0]
         with Image.open(io.BytesIO(base64.b64decode(encoded))) as image:
             assert image.size == (960, 720)

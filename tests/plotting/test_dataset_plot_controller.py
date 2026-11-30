@@ -219,12 +219,12 @@ def test_masked_large_integer_histogram_and_literal_ticks():
         assert np.ma.getmaskarray(plot.image.get_array())[0, 1]
         assert sorted(plot.hist_colorbar.data.tolist()) == [1, 3, 25]
         tick_labels = [
-            tick.get_text() for tick in plot.hist_colorbar.cbar.ax.get_yticklabels()
+            tick.get_text() for tick in plot.hist_colorbar.cbar.ax.get_xticklabels()
         ]
         assert str(2**55 + 3) in tick_labels
         assert "513" in tick_labels
         assert "257" not in " ".join(tick_labels)
-        assert plot.hist_colorbar.cbar.ax.get_ylabel() == "Color slot (ID modulo 256)"
+        assert plot.hist_colorbar.cbar.ax.get_xlabel() == "Color slot (ID modulo 256)"
     finally:
         plot.close()
 

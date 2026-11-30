@@ -5,6 +5,8 @@ from __future__ import annotations
 import base64
 import io
 import sys
+from collections import Counter
+from html import escape
 from typing import Any, Literal
 
 import matplotlib as mpl
@@ -237,7 +239,7 @@ class DatasetPlot:
                 1, count, sharex=True, sharey=True, squeeze=False
             )[0]
             if count > 1:
-                self.figure.subplots_adjust(wspace=0.85)
+                self.figure.subplots_adjust(wspace=0.30)
             self._panel_states = []
             for ax in axes:
                 self._panel_states.append(
@@ -375,6 +377,8 @@ class DatasetPlot:
                     ax=self.ax,
                     label=label,
                     use_gridspec=self._owns_figure,
+                    location="bottom",
+                    pad=0.12,
                 )
         else:
             self.image.set_data(values)
@@ -583,6 +587,7 @@ class DatasetPlot:
         self._load_panel(self._panel_states[0])
 
     def _make_notebook_controls(self) -> None:
+        """Build a plot-first notebook view with exclusive control sections."""
         try:
             import ipywidgets as widgets
             from IPython.display import display
@@ -591,83 +596,30 @@ class DatasetPlot:
                 "Install ipywidgets for notebook controls; showing a static figure"
             )
             return
+        from faninsar.plotting.viewer.explorer import _variable_options
+
         self._message = widgets.Label(
             value=str(getattr(self.model, "error", None) or "")
         )
+        self._variable_choices = _variable_options(self.model)
         self._variable_widget = widgets.Dropdown(
-            options=self.model.variables,
-            value=self.model.variable or None,
-            description="Variable",
+            options=self._variable_choices, description="Variable"
         )
         self._observation_widget = widgets.IntSlider(
             min=0,
             max=max(0, len(self.model.observation_labels) - 1),
-            value=self.model.observation_index or 0,
-            description="Frame",
             continuous_update=False,
-            disabled=not self.model.observation_labels,
+            description="Frame",
+            layout=widgets.Layout(flex="1 1 200px", min_width="200px"),
         )
-        self._label_widget = widgets.Combobox(
-            options=tuple(str(v) for v in self.model.observation_labels),
-            value=str(self.model.observation)
-            if self.model.observation is not None
-            else "",
-            description="Observation",
-            ensure_option=True,
+        self._label_widget = widgets.Dropdown(
+            description="Observation", layout=widgets.Layout(width="100%")
         )
-        self._burst_widget = widgets.Dropdown(
-            options=[(str(v), i) for i, v in enumerate(self.model.burst_labels)],
-            value=0 if self.model.burst_labels else None,
-            description="Burst",
-            disabled=not self.model.burst_labels,
-        )
+        self._count_widget = widgets.Label()
+        self._burst_widget = widgets.Dropdown(description="Burst")
         self._reference_widget = widgets.Dropdown(
-            options=["common", "per_image"],
-            value=self.model.reference_policy,
-            description="Reference",
-            disabled=not self.model.reference_enabled,
+            options=["common", "per_image"], description="Reference"
         )
-        self._scale_widget = widgets.Dropdown(
-            options=["locked", "per_frame"],
-            value=self.model.scale_mode,
-            description="Scale",
-        )
-        self._component_widget = widgets.Dropdown(
-            options=[
-                ("Auto", None),
-                ("Amplitude / phase", "amplitude_phase"),
-                ("I / Q", "iq"),
-                ("Amplitude", "amplitude"),
-                ("Phase", "phase"),
-                ("Real", "real"),
-                ("Imaginary", "imag"),
-            ],
-            value=getattr(self.model, "component", None),
-            description="Complex",
-        )
-        self._low_widget = widgets.FloatText(
-            value=float(self.model.current.vmin) if self.model.current else 0,
-            description="Min",
-        )
-        self._high_widget = widgets.FloatText(
-            value=float(self.model.current.vmax) if self.model.current else 1,
-            description="Max",
-        )
-        apply_limits = widgets.Button(description="Apply limits")
-        reset_limits = widgets.Button(description="Reset limits")
-        available = catalog()
-        self._panel_widget = widgets.Dropdown(
-            options=[("Primary", None)], description="Panel"
-        )
-        self._family_widget = widgets.Dropdown(
-            options=["All", *sorted({p.family for p in available})],
-            description="Source",
-        )
-        self._category_widget = widgets.Dropdown(
-            options=["All", *sorted({p.category for p in available})],
-            description="Category",
-        )
-        self._search_widget = widgets.Text(description="Search")
         self._width_widget = widgets.FloatText(
             value=float(self.figure.get_figwidth()), description="Width (in)"
         )
@@ -675,35 +627,6 @@ class DatasetPlot:
             value=float(self.figure.get_figheight()), description="Height (in)"
         )
         self._dpi_widget = widgets.FloatText(value=self._export_dpi, description="DPI")
-        selected = favorites(
-            self.model.current.role if self.model.current else None,
-            component=getattr(self.model.current, "component", None),
-        )[0]
-        choice = self._palette_choices.get(self.model.variable)
-        selected_name = (
-            f"{choice[1]}:{choice[2]}"
-            if choice
-            else f"{selected.family}:{selected.name}"
-        )
-        recommended = favorites(
-            self.model.current.role if self.model.current else None,
-            component=getattr(self.model.current, "component", None),
-        )
-        palette_names = tuple(
-            dict.fromkeys(
-                [
-                    selected_name,
-                    *(f"{p.family}:{p.name}" for p in (*recommended, *available)),
-                ]
-            )
-        )
-        self._palette_widget = widgets.Dropdown(
-            options=palette_names,
-            value=selected_name,
-            description="Colormap",
-            layout=widgets.Layout(width="400px"),
-        )
-        self._reverse_widget = widgets.Checkbox(value=False, description="Reverse")
         self._image_widget = None
         if self._widget_backend:
             canvas = self.figure.canvas
@@ -712,51 +635,28 @@ class DatasetPlot:
             self._image_widget = widgets.Image(format="png")
             canvas = self._image_widget
             self._refresh_image_widget()
-        save = widgets.Button(description="Prepare PNG")
-        download = widgets.HTML()
-
-        def prepare_download(_button: Any) -> None:
-            encoded = base64.b64encode(self._png()).decode("ascii")
-            download.value = (
-                '<a download="faninsar-plot.png" '
-                f'href="data:image/png;base64,{encoded}">Download PNG</a>'
-            )
-
-        save.on_click(prepare_download)
 
         def watch(widget: Any, callback: Any) -> None:
             widget.observe(callback, names="value")
             self._widget_observers.append((widget, callback))
 
-        watch(
-            self._variable_widget,
-            lambda c: None
-            if self._syncing or c["new"] is None
-            else self._apply("set_variable", c["new"]),
-        )
+        def select_variable(change: Any) -> None:
+            if not self._syncing and change["new"] is not None:
+                self._apply("set_display_selection", *change["new"])
+
+        watch(self._variable_widget, select_variable)
         watch(
             self._observation_widget,
             lambda c: None
             if self._syncing
             else self._apply("set_observation_index", c["new"]),
         )
-
-        def label_changed(change: Any) -> None:
-            if self._syncing:
-                return
-            matches = [
-                i
-                for i, value in enumerate(self.model.observation_labels)
-                if str(value) == change["new"]
-            ]
-            if len(matches) == 1:
-                self._apply("set_observation_index", matches[0])
-            else:
-                self._message.value = (
-                    "Observation is missing or ambiguous; use the frame control."
-                )
-
-        watch(self._label_widget, label_changed)
+        watch(
+            self._label_widget,
+            lambda c: None
+            if self._syncing or c["new"] is None
+            else self._apply("set_observation_index", c["new"]),
+        )
         watch(
             self._burst_widget,
             lambda c: None
@@ -769,87 +669,148 @@ class DatasetPlot:
             if self._syncing
             else self._apply("set_reference_policy", c["new"]),
         )
-        watch(
-            self._scale_widget,
-            lambda c: None
-            if self._syncing
-            else self._apply(
-                "set_scale_mode", c["new"], component=self._panel_widget.value
-            ),
-        )
-        watch(
-            self._component_widget,
-            lambda c: None if self._syncing else self._apply("set_component", c["new"]),
-        )
 
-        def palette_changed(_change: Any) -> None:
-            if not self._syncing and self._palette_widget.value is not None:
-                family, name = self._palette_widget.value.split(":", 1)
-                self.set_palette(
-                    family,
-                    name,
-                    reverse=self._reverse_widget.value,
-                    component=self._panel_widget.value,
+        def move(index: int) -> None:
+            if self.model.observation_labels:
+                self._apply(
+                    "set_observation_index",
+                    max(0, min(index, len(self.model.observation_labels) - 1)),
                 )
 
-        def filter_palettes(_change: Any) -> None:
-            entries = catalog(
-                family=None
-                if self._family_widget.value == "All"
-                else self._family_widget.value,
-                category=None
-                if self._category_widget.value == "All"
-                else self._category_widget.value,
-                query=self._search_widget.value,
-            )
-            current = self._palette_widget.value
-            options = tuple(f"{p.family}:{p.name}" for p in entries)
-            self._syncing = True
-            try:
-                self._palette_widget.options = options
-                self._palette_widget.value = current if current in options else None
-            finally:
-                self._syncing = False
-
-        for control in (
-            self._family_widget,
-            self._category_widget,
-            self._search_widget,
-        ):
-            watch(control, filter_palettes)
-        watch(
-            self._panel_widget,
-            lambda _: self._sync_notebook_controls() if not self._syncing else None,
-        )
-        watch(self._palette_widget, palette_changed)
-        watch(self._reverse_widget, palette_changed)
-        apply_limits.on_click(
-            lambda _: self._apply(
-                "set_limits",
-                self._low_widget.value,
-                self._high_widget.value,
-                component=self._panel_widget.value,
-            )
-        )
-        reset_limits.on_click(
-            lambda _: self._apply("reset_limits", component=self._panel_widget.value)
-        )
-        self._controls = [
-            self._variable_widget,
-            self._observation_widget,
-            self._label_widget,
-            self._burst_widget,
-            self._reference_widget,
-            self._scale_widget,
-            self._component_widget,
-            self._low_widget,
-            self._high_widget,
-            self._palette_widget,
-            self._reverse_widget,
-            apply_limits,
-            reset_limits,
-            save,
+        first, previous, following, last = [
+            widgets.Button(description=label, layout=widgets.Layout(width="65px"))
+            for label in ("First", "Previous", "Next", "Last")
         ]
+        first.on_click(lambda _: move(0))
+        previous.on_click(lambda _: move((self.model.observation_index or 0) - 1))
+        following.on_click(lambda _: move((self.model.observation_index or 0) + 1))
+        last.on_click(lambda _: move(len(self.model.observation_labels) - 1))
+        self._navigation_buttons = (first, previous, following, last)
+        self._panel_controls = []
+        available = catalog()
+        all_names = tuple(f"{p.family}:{p.name}" for p in available)
+        for _index in range(2):
+            family = widgets.Dropdown(
+                options=["All", *sorted({p.family for p in available})],
+                description="Source",
+            )
+            category = widgets.Dropdown(
+                options=["All", *sorted({p.category for p in available})],
+                description="Category",
+            )
+            search = widgets.Text(description="Search")
+            palette = widgets.Dropdown(options=all_names, description="Colormap")
+            reverse = widgets.Checkbox(description="Reverse")
+            scale = widgets.Dropdown(
+                options=["locked", "per_frame"], description="Scale"
+            )
+            low = widgets.FloatText(description="Min")
+            high = widgets.FloatText(description="Max")
+            apply = widgets.Button(description="Apply limits")
+            reset = widgets.Button(description="Reset limits")
+            title = widgets.HTML()
+            box = widgets.VBox(
+                [
+                    title,
+                    family,
+                    category,
+                    search,
+                    palette,
+                    reverse,
+                    scale,
+                    widgets.HBox([low, high]),
+                    widgets.HBox([apply, reset]),
+                ],
+                layout=widgets.Layout(width="50%", flex="1 1 240px", min_width="240px"),
+            )
+            for widget in (family, category, search, palette, scale):
+                widget.layout.width = "100%"
+            controls = {
+                "box": box,
+                "title": title,
+                "family": family,
+                "category": category,
+                "search": search,
+                "palette": palette,
+                "reverse": reverse,
+                "scale": scale,
+                "low": low,
+                "high": high,
+                "component": None,
+            }
+            self._panel_controls.append(controls)
+
+            def filter_palette(_change: Any, controls: Any = controls) -> None:
+                if self._syncing:
+                    return
+                entries = catalog(
+                    family=None
+                    if controls["family"].value == "All"
+                    else controls["family"].value,
+                    category=None
+                    if controls["category"].value == "All"
+                    else controls["category"].value,
+                    query=controls["search"].value,
+                )
+                options = tuple(f"{p.family}:{p.name}" for p in entries)
+                current = controls["palette"].value
+                self._syncing = True
+                try:
+                    controls["palette"].options = options
+                    controls["palette"].value = current if current in options else None
+                finally:
+                    self._syncing = False
+
+            def palette_changed(_change: Any, controls: Any = controls) -> None:
+                if not self._syncing and controls["palette"].value:
+                    family_name, name = controls["palette"].value.split(":", 1)
+                    self.set_palette(
+                        family_name,
+                        name,
+                        reverse=controls["reverse"].value,
+                        component=controls["component"],
+                    )
+
+            for widget in (family, category, search):
+                watch(widget, filter_palette)
+            for widget in (palette, reverse):
+                watch(widget, palette_changed)
+            watch(
+                scale,
+                lambda c, controls=controls: None
+                if self._syncing
+                else self._apply(
+                    "set_scale_mode", c["new"], component=controls["component"]
+                ),
+            )
+            apply.on_click(
+                lambda _, controls=controls: self._apply(
+                    "set_limits",
+                    controls["low"].value,
+                    controls["high"].value,
+                    component=controls["component"],
+                )
+            )
+            reset.on_click(
+                lambda _, controls=controls: self._apply(
+                    "reset_limits", component=controls["component"]
+                )
+            )
+            self._controls.extend(
+                [
+                    family,
+                    category,
+                    search,
+                    palette,
+                    reverse,
+                    scale,
+                    low,
+                    high,
+                    apply,
+                    reset,
+                    box,
+                ]
+            )
 
         def resize(_button: Any) -> None:
             self.figure.set_size_inches(
@@ -862,171 +823,195 @@ class DatasetPlot:
 
         apply_size = widgets.Button(description="Apply figure settings")
         apply_size.on_click(resize)
-        menu_contents = [
-            widgets.VBox(
-                [
-                    self._component_widget,
-                    self._panel_widget,
-                    self._reference_widget,
-                    self._scale_widget,
-                    widgets.HBox(
-                        [
-                            self._low_widget,
-                            self._high_widget,
-                            apply_limits,
-                            reset_limits,
-                        ]
-                    ),
-                    widgets.HBox(
-                        [
-                            self._family_widget,
-                            self._category_widget,
-                            self._search_widget,
-                        ]
-                    ),
-                    widgets.HBox([self._palette_widget, self._reverse_widget]),
-                ]
-            ),
-            widgets.VBox(
-                [
-                    self._width_widget,
-                    self._height_widget,
-                    self._dpi_widget,
-                    apply_size,
-                ]
-            ),
-            widgets.VBox([save, download]),
-        ]
-        menus = widgets.VBox(
+        save = widgets.Button(description="Prepare PNG")
+        self._download_widget = widgets.HTML()
+
+        def prepare_download(_button: Any) -> None:
+            encoded = base64.b64encode(self._png()).decode("ascii")
+            self._download_widget.value = (
+                '<a download="faninsar-plot.png" '
+                f'href="data:image/png;base64,{encoded}">Download PNG</a>'
+            )
+
+        save.on_click(prepare_download)
+        observation = widgets.VBox(
             [
-                widgets.Accordion(
-                    children=[content], titles=(title,), selected_index=None
-                )
-                for title, content in zip(
-                    ("Display", "Figure settings", "Export"), menu_contents, strict=True
-                )
+                self._variable_widget,
+                self._label_widget,
+                widgets.HBox(
+                    [
+                        first,
+                        previous,
+                        self._observation_widget,
+                        following,
+                        last,
+                        self._count_widget,
+                    ],
+                    layout=widgets.Layout(flex_flow="row wrap", width="100%"),
+                ),
+                self._burst_widget,
+                self._reference_widget,
+            ]
+        )
+        display_controls = widgets.HBox(
+            [controls["box"] for controls in self._panel_controls],
+            layout=widgets.Layout(width="100%", flex_flow="row wrap"),
+        )
+        figure_controls = widgets.VBox(
+            [self._width_widget, self._height_widget, self._dpi_widget, apply_size]
+        )
+        export_controls = widgets.VBox([save, self._download_widget])
+        contents = (observation, display_controls, figure_controls, export_controls)
+        self._active_section = 0
+        self._section_content = widgets.VBox([contents[0]])
+        self._section_buttons = tuple(
+            widgets.Button(description=title, layout=widgets.Layout(flex="1 1 auto"))
+            for title in ("Observation", "Display", "Figure", "Export")
+        )
+
+        def toggle_section(index: int) -> None:
+            self._active_section = None if self._active_section == index else index
+            self._section_content.children = (
+                ()
+                if self._active_section is None
+                else (contents[self._active_section],)
+            )
+            for position, button in enumerate(self._section_buttons):
+                button.button_style = "info" if position == self._active_section else ""
+
+        for index, button in enumerate(self._section_buttons):
+            button.on_click(lambda _, index=index: toggle_section(index))
+        self._section_buttons[0].button_style = "info"
+        self._sections = widgets.VBox(
+            [
+                widgets.HBox(
+                    list(self._section_buttons),
+                    layout=widgets.Layout(width="100%", flex_flow="row wrap"),
+                ),
+                self._section_content,
             ]
         )
         self._controls.extend(
             [
-                self._panel_widget,
-                self._family_widget,
-                self._category_widget,
-                self._search_widget,
+                self._variable_widget,
+                self._observation_widget,
+                self._label_widget,
+                self._burst_widget,
+                self._reference_widget,
+                first,
+                previous,
+                following,
+                last,
                 self._width_widget,
                 self._height_widget,
                 self._dpi_widget,
                 apply_size,
-                menus,
+                save,
+                *self._section_buttons,
+                self._sections,
             ]
         )
-        self.widget = widgets.VBox(
-            [
-                widgets.HBox([self._variable_widget, self._burst_widget]),
-                widgets.HBox([self._observation_widget, self._label_widget]),
-                menus,
-                self._message,
-                canvas,
-            ]
-        )
+        self.widget = widgets.VBox([canvas, self._sections, self._message])
         self._sync_notebook_controls()
         display(self.widget)
 
     def _sync_notebook_controls(self) -> None:
+        """Synchronize positions and each visible projection's controls."""
         if not hasattr(self, "_observation_widget"):
             return
+        from faninsar.plotting.viewer.explorer import _variable_options
+
         self._syncing = True
         try:
-            self._variable_widget.value = self.model.variable or None
-            frames = tuple(
-                getattr(self.model, "frames", ())
-                or ((self.model.current,) if self.model.current is not None else ())
+            self._variable_choices = _variable_options(self.model)
+            self._variable_widget.options = self._variable_choices
+            name, component = (
+                self.model.variable,
+                getattr(self.model, "component", None),
             )
-            selected_component = self._panel_widget.value
-            options = [
-                (
-                    str(getattr(frame, "component", None) or "Primary"),
-                    getattr(frame, "component", None),
-                )
-                for frame in frames
+            candidates = [
+                (name, component),
+                (name, None),
+                (name, "amplitude_phase"),
+                ("slc", name),
             ]
-            self._panel_widget.options = options or [("Primary", None)]
-            if selected_component in [value for _, value in options]:
-                self._panel_widget.value = selected_component
-            elif options:
-                self._panel_widget.value = options[0][1]
-            selected_frame = next(
+            selected = next(
                 (
-                    frame
-                    for frame in frames
-                    if getattr(frame, "component", None) == self._panel_widget.value
+                    value
+                    for value in candidates
+                    if value in self._variable_choices.values()
                 ),
-                frames[0] if frames else None,
+                None,
             )
-            choice = (
-                self._palette_choices.get(self._panel_key(selected_frame))
-                if selected_frame
-                else None
+            self._variable_widget.value = selected
+            labels = [str(v) for v in self.model.observation_labels]
+            counts = Counter(labels)
+            options = [
+                (label if counts[label] == 1 else f"{label} [{i + 1}]", i)
+                for i, label in enumerate(labels)
+            ]
+            self._label_widget.options = options
+            index = self.model.observation_index
+            self._label_widget.value = index if labels and index is not None else None
+            self._label_widget.layout.display = "" if labels else "none"
+            self._observation_widget.max = max(0, len(labels) - 1)
+            self._observation_widget.value = index or 0
+            self._observation_widget.disabled = len(labels) < 2
+            self._count_widget.value = (
+                f"{index + 1 if index is not None else 0} / {len(labels)}"
             )
-            if choice is not None and choice[1] is not None:
-                qualified = f"{choice[1]}:{choice[2]}"
-                if qualified not in self._palette_widget.options:
-                    self._palette_widget.options = (
-                        qualified,
-                        *self._palette_widget.options,
-                    )
-                self._palette_widget.value = qualified
-                self._reverse_widget.value = choice[3]
-            elif selected_frame is not None:
-                entry = favorites(
-                    selected_frame.role,
-                    component=getattr(selected_frame, "component", None),
-                )[0]
-                qualified = f"{entry.family}:{entry.name}"
-                if qualified not in self._palette_widget.options:
-                    self._palette_widget.options = (
-                        qualified,
-                        *self._palette_widget.options,
-                    )
-                self._palette_widget.value = qualified
-                self._reverse_widget.value = False
-            self._observation_widget.max = max(
-                0, len(self.model.observation_labels) - 1
-            )
-            self._observation_widget.disabled = not self.model.observation_labels
-            self._observation_widget.layout.display = (
-                "" if self.model.observation_labels else "none"
-            )
-            self._label_widget.layout.display = (
-                "" if self.model.observation_labels else "none"
-            )
-            self._variable_widget.layout.display = (
-                "" if len(self.model.variables) > 1 else "none"
+            for button in self._navigation_buttons:
+                button.disabled = len(labels) < 2
+            self._burst_widget.options = [
+                (str(v), i) for i, v in enumerate(self.model.burst_labels)
+            ]
+            self._burst_widget.value = next(
+                (
+                    i
+                    for i, v in enumerate(self.model.burst_labels)
+                    if v == self.model.burst
+                ),
+                None,
             )
             self._burst_widget.layout.display = (
                 "" if self.model.burst_labels else "none"
             )
+            self._reference_widget.value = self.model.reference_policy
             self._reference_widget.layout.display = (
                 "" if self.model.reference_enabled else "none"
             )
-            self._observation_widget.value = self.model.observation_index or 0
-            self._label_widget.options = tuple(
-                str(v) for v in self.model.observation_labels
+            frames = tuple(
+                getattr(self.model, "frames", ())
+                or ((self.model.current,) if self.model.current is not None else ())
             )
-            self._label_widget.value = (
-                str(self.model.observation)
-                if self.model.observation is not None
-                else ""
-            )
-            if selected_frame is not None:
-                self._low_widget.value, self._high_widget.value = (
-                    selected_frame.vmin,
-                    selected_frame.vmax,
-                )
-                if hasattr(self.model, "scale_mode_for"):
-                    self._scale_widget.value = self.model.scale_mode_for(
-                        self._panel_widget.value
+            for index, controls in enumerate(self._panel_controls):
+                visible = index < len(frames)
+                controls["box"].layout.display = "" if visible else "none"
+                controls["box"].layout.width = "50%" if len(frames) > 1 else "100%"
+                if not visible:
+                    continue
+                frame = frames[index]
+                component = getattr(frame, "component", None)
+                controls["component"] = component
+                controls[
+                    "title"
+                ].value = f"<b>{escape(str(component or frame.variable))}</b>"
+                choice = self._palette_choices.get(self._panel_key(frame))
+                if choice and choice[1] is not None:
+                    qualified, reverse = f"{choice[1]}:{choice[2]}", choice[3]
+                else:
+                    entry = favorites(frame.role, component=component)[0]
+                    qualified, reverse = f"{entry.family}:{entry.name}", False
+                if qualified not in controls["palette"].options:
+                    controls["palette"].options = (
+                        qualified,
+                        *controls["palette"].options,
                     )
+                controls["palette"].value = qualified
+                controls["reverse"].value = reverse
+                controls["low"].value, controls["high"].value = frame.vmin, frame.vmax
+                if hasattr(self.model, "scale_mode_for"):
+                    controls["scale"].value = self.model.scale_mode_for(component)
         finally:
             self._syncing = False
 
