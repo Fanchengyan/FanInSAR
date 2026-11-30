@@ -263,7 +263,11 @@ def test_desktop_hidden_controls_ignore_real_mouse_events(tmp_path):
         FrameModel(ds, variable="slc"), interactive=False, figsize=(10, 7), dpi=100
     )
     plot._make_desktop_controls()
-    controls = plot._controls
+    controls = {
+        control.label.get_text(): control
+        for control in plot._controls
+        if hasattr(control, "label")
+    }
 
     def click(widget):
         canvas = widget.ax.figure.canvas
@@ -274,25 +278,25 @@ def test_desktop_hidden_controls_ignore_real_mouse_events(tmp_path):
         assert canvas.mouse_grabber is None
 
     try:
-        click(controls[16])
-        controls[20].set_val("8")
-        controls[21].set_val("6")
-        controls[22].set_val("120")
-        click(controls[23])
+        click(controls["Figure settings"])
+        controls["Width (in) "].set_val("8")
+        controls["Height (in) "].set_val("6")
+        controls["DPI "].set_val("120")
+        click(controls["Apply size"])
         np.testing.assert_allclose(plot.figure.get_size_inches(), [8, 6])
         assert plot.figure.dpi == 120
-        click(controls[17])
+        click(controls["Export"])
         output = tmp_path / "export.png"
-        controls[24].set_val(str(output))
-        click(controls[25])
+        controls["Save as "].set_val(str(output))
+        click(controls["Save figure"])
         from PIL import Image
 
         with Image.open(output) as image:
             assert image.size == (960, 720)
-        assert controls[24].active and controls[25].active
-        assert not controls[23].active
-        click(controls[15])
-        assert not controls[24].active and not controls[25].active
+        assert controls["Save as "].active and controls["Save figure"].active
+        assert not controls["Apply size"].active
+        click(controls["Display"])
+        assert not controls["Save as "].active and not controls["Save figure"].active
     finally:
         plot.close()
 
