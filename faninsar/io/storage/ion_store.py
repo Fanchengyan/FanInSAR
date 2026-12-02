@@ -24,7 +24,7 @@ from faninsar.io.storage._validity import (
     STORAGE_PROFILE_KEY,
     prepare_raster,
 )
-from faninsar.io.storage._zarr_stac import read_zarr_array, write_zarr_array
+from faninsar.io.storage._zarr_stac import write_zarr_array
 from faninsar.io.storage.ifg_store import (
     _canonical_parameters,
     _is_sha256,
@@ -258,19 +258,22 @@ class IonosphereArtifactStore:
     def read(self) -> IonosphereArtifact:
         """Read ion layers and restore masked samples for computation."""
         product = open_product(self.root, kind=ION_KIND)
-        arrays = {
-            name: read_zarr_array(product.asset_path(name)) for name in _ION_LAYERS
-        }
+        if product.write_id != self.write_id:
+            reject_invalid_state(
+                "ion artifact was replaced after opening; reopen it before reading"
+            )
+        arrays = {name: product.read(name) for name in _ION_LAYERS}
         if any(
             array.shape != self.shape or array.dtype.kind != "f"
             for array in arrays.values()
         ):
             reject_invalid_state("ion artifact layer shapes or dtypes are incompatible")
-        valid_mask = read_zarr_array(product.asset_path(_ION_VALID_MASK))
+        valid_mask = product.read(_ION_VALID_MASK)
         if valid_mask.shape != self.shape or valid_mask.dtype.kind != "b":
             reject_invalid_state(
                 "ion artifact validity mask shape or dtype is incompatible"
             )
+        product._require_current_write_identity()
         restored = {
             name: np.where(valid_mask, values, np.nan).astype(values.dtype, copy=False)
             for name, values in arrays.items()

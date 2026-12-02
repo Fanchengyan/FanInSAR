@@ -64,6 +64,33 @@ def test_old_lazy_handle_rejects_replaced_product(tmp_path: Path) -> None:
         old.compute()
 
 
+def test_eager_read_rejects_replacement_during_array_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An eager read cannot combine an old payload and a replacement mask."""
+    from zarr.core.array import Array
+
+    path = write_timeseries_product(_result(), tmp_path / "timeseries")
+    original_getitem = Array.__getitem__
+    replaced = False
+
+    def replace_after_first_read(array: Array, key: object) -> object:
+        nonlocal replaced
+        values = original_getitem(array, key)
+        if not replaced:
+            replaced = True
+            replacement = replace(
+                _result(),
+                phase_cumulative_rad=np.full((3, 2, 3), 7.0, dtype=np.float32),
+            )
+            write_timeseries_product(replacement, path, overwrite=True)
+        return values
+
+    monkeypatch.setattr(Array, "__getitem__", replace_after_first_read)
+    with pytest.raises(Exception, match=r"write.id|replaced|changed"):
+        read_timeseries(path)
+
+
 def test_writer_chunks_and_lazy_one_frame_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

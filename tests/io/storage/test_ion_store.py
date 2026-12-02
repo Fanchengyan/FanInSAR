@@ -153,6 +153,16 @@ def test_ion_artifact_masks_zero_filled_payload_without_losing_valid_zero(
     assert read_zarr_array(product.asset_path("weight"))[0, 1] == 0.0
 
 
+def test_open_ion_store_rejects_replacement_before_read(tmp_path) -> None:
+    """An open store cannot combine assets from a replacement write."""
+    root = ion_dir(tmp_path, _PAIR, (1, 1))
+    stale = _write(root)
+    _write(root, replace_existing=True)
+
+    with pytest.raises(InvalidProcessingStateError, match="replaced after opening"):
+        stale.read()
+
+
 def test_degraded_metadata_contract(tmp_path) -> None:
     with pytest.raises(InvalidProcessingStateError, match="degradation reason"):
         _write(tmp_path / "a", degraded=True)

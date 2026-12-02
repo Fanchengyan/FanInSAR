@@ -812,6 +812,8 @@ def _read_timeseries(
     if has_displacement and unit not in (None, "m", "metre", "meter"):
         reject_invalid_state("canonical displacement _m arrays have conflicting units")
     spatial = attrs.get("spatial")
+    if not lazy:
+        product._require_current_write_identity()
     return TimeSeries(
         pair_ids=tuple(str(value) for value in attrs.get("pair_ids", [])),
         dates=tuple(str(value) for value in attrs.get("dates", [])),
