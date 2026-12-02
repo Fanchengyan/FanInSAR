@@ -177,8 +177,12 @@ def test_ifg_write_records_self_describing_hrefs_and_reopens(
     )
     assert (store.root / "complex.zarr").exists() is False
     reopened = InterferogramArtifactStore.open(store.root).read()
-    np.testing.assert_array_equal(reopened.complex, arrays["complex"])
-    np.testing.assert_array_equal(reopened.coherence, arrays["coherence"])
+    expected_complex = arrays["complex"].copy()
+    expected_complex[~arrays["valid_mask"]] = 0
+    np.testing.assert_array_equal(reopened.complex, expected_complex)
+    expected_coherence = arrays["coherence"].copy()
+    expected_coherence[~arrays["valid_mask"]] = 0
+    np.testing.assert_array_equal(reopened.coherence, expected_coherence)
     np.testing.assert_array_equal(reopened.valid_mask, arrays["valid_mask"])
     wrapped = InterferogramArtifactStore.open(store.root).read_layer("wrapped_phase")
     expected = np.angle(arrays["complex"])
@@ -220,7 +224,9 @@ def test_legacy_short_hrefs_still_reopen(tmp_path: Path) -> None:
     assert product.write_id == write_id
     assert product.assets["complex"]["href"] == "complex.zarr"
     reopened = InterferogramArtifactStore.open(store.root).read()
-    np.testing.assert_array_equal(reopened.complex, arrays["complex"])
+    expected_complex = arrays["complex"].copy()
+    expected_complex[~arrays["valid_mask"]] = 0
+    np.testing.assert_array_equal(reopened.complex, expected_complex)
     np.testing.assert_array_equal(reopened.valid_mask, arrays["valid_mask"])
     wrapped = reopened.wrapped_phase
     expected = np.angle(arrays["complex"])

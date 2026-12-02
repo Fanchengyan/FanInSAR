@@ -608,6 +608,55 @@ class ProductWriter:
             for region in self[name].regions():
                 self[name][region] = array.data[region]
 
+    def _validate_scientific_payloads(self) -> None:
+        """Canonicalize bounded scientific payload chunks against support.
+
+        Generic named arrays retain their caller dtype and bytes.  Arrays with
+        a declared FanInSAR scientific role are different: their explicit
+        support is authoritative, so unsupported samples are deterministically
+        zero-filled and contradictory supported samples are rejected before
+        publication.  The check reads one declared chunk at a time.
+        """
+        native_mask = self.specs.get("valid_mask")
+        support_refs: dict[str, str] = {}
+        for name, spec in self.specs.items():
+            role = spec["attrs"].get("faninsar:role")
+            if role not in {"unwrapped_phase", "labels"}:
+                continue
+            internal = f"__faninsar_support_{name}"
+            if internal in self.specs:
+                support_refs[name] = internal
+            elif (
+                native_mask is not None
+                and spec["dims"] == native_mask["dims"]
+                and spec["shape"] == native_mask["shape"]
+            ):
+                support_refs[name] = "valid_mask"
+        for name, support_name in support_refs.items():
+            support_spec = self.specs[support_name]
+            if np.dtype(support_spec["dtype"]).kind != "b":
+                _fail(f"Scientific support must be boolean: {support_name}")
+            values = self.arrays[name]
+            support = self.arrays[support_name]
+            for region in self[name].regions():
+                mask = np.asarray(support[region])
+                payload = np.asarray(values[region])
+                if mask.dtype != np.bool_ or mask.shape != payload.shape:
+                    _fail(f"Scientific support does not match {name}")
+                if payload.dtype.kind in "fc" and np.any(mask & ~np.isfinite(payload)):
+                    _fail(f"Supported floating samples must be finite: {name}")
+                if (
+                    self.specs[name]["attrs"].get("faninsar:role") == "labels"
+                    and payload.dtype.kind in "iu"
+                    and payload.dtype.kind != "b"
+                    and np.any(mask & (payload < 0))
+                ):
+                    _fail(f"Supported labels must be non-negative: {name}")
+                if np.any(payload[~mask] != 0):
+                    payload = payload.copy()
+                    payload[~mask] = 0
+                    values[region] = payload
+
     def __exit__(
         self,
         exc_type: type[BaseException] | None,
@@ -625,6 +674,7 @@ class ProductWriter:
                 )
                 if written != math.prod(spec["shape"]):
                     _fail(f"Incomplete coverage for {name}")
+            self._validate_scientific_payloads()
             for name in self.specs:
                 for path in (self.stage / name).rglob("*"):
                     if path.is_symlink():

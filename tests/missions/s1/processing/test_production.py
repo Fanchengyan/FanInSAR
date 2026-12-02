@@ -1294,10 +1294,10 @@ def test_stage_unwrap_selects_irls_for_geo_products() -> None:
     assert "method=irls" in " ".join(result.log)
 
 
-def test_stage_unwrap_translates_labels_for_residual_screen(
+def test_stage_unwrap_passes_native_labels_and_support_to_residual_screen(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The screen fitter receives positive labels without changing the result."""
+    """The screen fitter receives zero-based labels and explicit support."""
     import torch
 
     import faninsar.missions.s1.processing as production
@@ -1338,12 +1338,14 @@ def test_stage_unwrap_translates_labels_for_residual_screen(
 
     def capture_fit(**kwargs: object) -> object:
         captured["labels"] = kwargs["connected_components"]
+        captured["valid_mask"] = kwargs["valid_mask"]
         return original_fit(**kwargs)
 
     monkeypatch.setattr(flatten, "apply_residual_phase_screen_to_products", capture_fit)
     stage_unwrap(state, method="irls")
 
-    np.testing.assert_array_equal(captured["labels"], np.where(support, labels + 1, 0))
+    np.testing.assert_array_equal(captured["labels"], labels)
+    np.testing.assert_array_equal(captured["valid_mask"], support)
     np.testing.assert_array_equal(state.connected_components, labels)
     assert "residual phase screen span=" in " ".join(state.log)
     assert np.std(state.unwrapped_phase[labels == 0]) < 1e-5
@@ -1368,6 +1370,7 @@ def test_stage_write_with_synthetic(tmp_path: Path) -> None:
     state.wrapped_phase = np.zeros((8, 8), dtype=np.float32)
     state.unwrapped_phase = np.zeros((8, 8), dtype=np.float32)
     state.connected_components = np.zeros((8, 8), dtype=np.int32)
+    state.unwrapped_valid_mask = np.ones((8, 8), dtype=bool)
     state.range_shift_px = 1.0
     state.azimuth_shift_px = 2.0
     state.coregistration_timings_s = {"dense_geometry_offsets": 0.25}
@@ -1383,6 +1386,8 @@ def test_stage_write_with_synthetic(tmp_path: Path) -> None:
     assert "complex" in root
     assert "coherence" in root
     assert "unwrapped_phase" in root
+    assert "valid_mask" in root
+    assert root["connected_components"].dtype == np.dtype("uint8")
     assert "dense_geometry_offsets" in str(root.attrs["coregistration_timings_s"])
 
 
@@ -1403,6 +1408,7 @@ def test_stage_write_persists_geocoded_slcs(tmp_path: Path) -> None:
     state.wrapped_phase = np.zeros((4, 4), dtype=np.float32)
     state.unwrapped_phase = np.zeros((4, 4), dtype=np.float32)
     state.connected_components = np.zeros((4, 4), dtype=np.int32)
+    state.unwrapped_valid_mask = np.ones((4, 4), dtype=bool)
     state.primary_geocoded_slc = np.ones((8, 8), dtype=np.complex64)
     state.secondary_geocoded_slc = np.full((8, 8), 2 + 1j, dtype=np.complex64)
     state.geocoded_slc_valid = np.ones((8, 8), dtype=bool)

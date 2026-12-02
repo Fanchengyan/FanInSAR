@@ -55,6 +55,25 @@ def test_align_components_corrects_integer_cycle_offset() -> None:
     assert abs(med1 - med2) < 1e-5
 
 
+def test_align_components_accepts_valid_zero_label() -> None:
+    """Explicit support keeps a zero-based component in reconciliation."""
+    phase = np.zeros((20, 20), dtype=np.float32)
+    labels = np.zeros((20, 20), dtype=np.uint64)
+    labels[:, 10:] = np.uint64(2**63 + 1)
+    phase[:, 10:] = 2.0 * np.pi
+    corrected, corrections = align_components_to_reference(
+        phase, labels, valid_mask=np.ones(phase.shape, dtype=bool)
+    )
+    assert any(
+        item.component_id == 2**63 + 1 and item.cycles == -1
+        for item in corrections
+    )
+    assert (
+        abs(float(np.median(corrected[:, :10])) - float(np.median(corrected[:, 10:])))
+        < 1e-5
+    )
+
+
 def test_loop_closure_and_reconcile_detect_improvement() -> None:
     """Closure residual is finite and reconciliation returns diagnostics."""
     shape = (16, 16)

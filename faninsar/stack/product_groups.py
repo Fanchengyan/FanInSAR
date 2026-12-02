@@ -103,6 +103,7 @@ def _with_supports(dataset: xr.Dataset) -> xr.Dataset:
     from faninsar.timeseries.dataset import TimeSeriesDataset
 
     result = xr.Dataset(dataset, attrs=dict(dataset.attrs))
+    native_mask = dataset.get("valid_mask")
     for name in dataset.data_vars:
         if name.startswith("__faninsar_"):
             _fail("Reserved internal asset name")
@@ -114,10 +115,20 @@ def _with_supports(dataset: xr.Dataset) -> xr.Dataset:
         if support is None:
             continue
         if (
-            isinstance(dataset, TimeSeriesDataset)
+            native_mask is not None
             and support.dtype.kind == "b"
-            and support.variable is dataset._variables.get("valid_mask")
-            and set(support.dims).issubset(array.dims)
+            and support.variable is native_mask.variable
+            and (
+                (
+                    support.dims == array.dims
+                    and array.attrs.get("faninsar:role")
+                    in {"unwrapped_phase", "labels"}
+                )
+                or (
+                    isinstance(dataset, TimeSeriesDataset)
+                    and set(support.dims).issubset(array.dims)
+                )
+            )
         ):
             # The native coordinate already stores this exact shared support.
             continue
@@ -148,7 +159,19 @@ def _unpack_supports(dataset: xr.Dataset) -> tuple[xr.Dataset, dict[str, xr.Data
         ):
             _fail(f"Invalid stored physical support for {name}")
         supports[name] = support
-    return dataset.drop_vars(names), supports
+    visible = dataset.drop_vars(names)
+    native_mask = visible.get("valid_mask")
+    if native_mask is not None and native_mask.dtype.kind == "b":
+        for name, value in visible.data_vars.items():
+            role = value.attrs.get("faninsar:role")
+            if (
+                name != "valid_mask"
+                and role in {"unwrapped_phase", "labels"}
+                and value.dims == native_mask.dims
+                and value.shape == native_mask.shape
+            ):
+                supports.setdefault(name, native_mask)
+    return visible, supports
 
 
 def _manual_restore(
@@ -360,6 +383,7 @@ def _manual_product(
     if mask is not None and mask.dtype.kind != "b":
         _fail("valid_mask must be boolean")
     support_keys = {}
+    unwrap = output.get("unwrapped_phase")
     for variable_name in science:
         value = output[variable_name]
         if mask is None:
@@ -368,8 +392,15 @@ def _manual_product(
                 output[key] = xr.zeros_like(value, dtype=bool)
                 support_keys[variable_name] = key
             continue
+        shared_unwrap_domain = (
+            value.attrs.get("faninsar:role") in {"unwrapped_phase", "labels"}
+            and unwrap is not None
+            and unwrap.attrs.get("faninsar:role") == "unwrapped_phase"
+            and value.dims == unwrap.dims
+            and value.shape == unwrap.shape
+        )
         if (
-            variable_name == primary
+            (variable_name == primary or shared_unwrap_domain)
             and value.dims == mask.dims
             and value.shape == mask.shape
         ):

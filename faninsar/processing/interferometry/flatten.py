@@ -575,8 +575,10 @@ def estimate_residual_topographic_scale(
 def _largest_connected_component_mask(
     connected_components: np.ndarray,
     base_mask: np.ndarray,
+    *,
+    valid_mask: np.ndarray | None = None,
 ) -> np.ndarray:
-    """Return ``base_mask`` restricted to the largest non-zero conncomp label.
+    """Return ``base_mask`` restricted to the largest supported component.
 
     Multi-component unwrap labels often carry independent 2π offsets.  A global
     poly fit across those offsets invents a huge residual screen.  Fitting only
@@ -585,32 +587,47 @@ def _largest_connected_component_mask(
     Parameters
     ----------
     connected_components : numpy.ndarray
-        Integer component labels (0 = invalid / background).
+        Integer component labels.  Labels identify components but never encode
+        validity: zero is a valid label.
     base_mask : numpy.ndarray
         Boolean mask of candidate samples (finite + coherence).
+    valid_mask : numpy.ndarray, optional
+        Authoritative boolean support used with ``base_mask`` when supplied.
 
     Returns
     -------
     numpy.ndarray
-        Boolean mask; equals ``base_mask`` when no positive labels are present.
+        Boolean mask; equals ``base_mask`` when no supported labels are present.
 
     """
     labels = np.asarray(connected_components)
-    if labels.shape != base_mask.shape:
+    candidate = np.asarray(base_mask, dtype=bool)
+    if labels.dtype.kind not in "iu" or labels.dtype.kind == "b":
+        reject("connected_components must have an integer dtype", ValueError)
+    if labels.shape != candidate.shape:
         message = (
             f"connected_components shape {labels.shape} must match mask shape "
             f"{base_mask.shape}"
         )
         reject(message, ValueError)
-    valid_labels = labels[base_mask & (labels > 0)]
+    if valid_mask is not None:
+        support = np.asarray(valid_mask)
+        if support.dtype != np.bool_ or support.shape != candidate.shape:
+            reject(
+                "valid_mask must be boolean and match connected_components",
+                ValueError,
+            )
+        candidate &= support
+    valid_labels = labels[candidate]
     if valid_labels.size == 0:
-        return base_mask
-    # bincount is faster than unique for dense small-integer labels.
-    counts = np.bincount(valid_labels.astype(np.int64, copy=False))
-    largest = int(np.argmax(counts))
-    if largest <= 0 or counts[largest] < 20:
-        return base_mask
-    return base_mask & (labels == largest)
+        return candidate
+    # Do not cast to a signed dtype or use bincount: a persisted uint64 label
+    # may exceed both int64 and addressable bincount ranges.
+    unique, counts = np.unique(valid_labels, return_counts=True)
+    largest = unique[int(np.argmax(counts))]
+    if int(counts.max()) < 20:
+        return candidate
+    return candidate & (labels == largest)
 
 
 def estimate_residual_phase_screen_from_unwrapped(
@@ -622,6 +639,7 @@ def estimate_residual_phase_screen_from_unwrapped(
     azimuth_degree: int = 1,
     max_samples: int = 80_000,
     connected_components: np.ndarray | None = None,
+    valid_mask: np.ndarray | None = None,
 ) -> np.ndarray:
     """Estimate a smooth residual poly screen from unwrapped phase.
 
@@ -653,7 +671,9 @@ def estimate_residual_phase_screen_from_unwrapped(
         Subsample size for the weighted least-squares fit.
     connected_components : numpy.ndarray, optional
         Integer component labels from the unwrapper.  When set, only the
-        largest non-zero component is used for the fit.
+        largest supported component is used for the fit.
+    valid_mask : numpy.ndarray, optional
+        Authoritative boolean support for ``unwrapped_phase`` and labels.
 
     Returns
     -------
@@ -667,6 +687,11 @@ def estimate_residual_phase_screen_from_unwrapped(
         reject(message, ValueError)
     height, width = unw.shape
     mask = np.isfinite(unw)
+    if valid_mask is not None:
+        support = np.asarray(valid_mask)
+        if support.dtype != np.bool_ or support.shape != unw.shape:
+            reject("valid_mask must be boolean and match unwrapped_phase", ValueError)
+        mask &= support
     if coherence is not None:
         coh = np.asarray(coherence)
         mask = mask & np.isfinite(coh) & (coh >= coh_thr)
@@ -675,7 +700,9 @@ def estimate_residual_phase_screen_from_unwrapped(
         weights = mask.astype(np.float64)
     screen = np.zeros((height, width), dtype=np.float64)
     if connected_components is not None:
-        mask = _largest_connected_component_mask(connected_components, mask)
+        mask = _largest_connected_component_mask(
+            connected_components, mask, valid_mask=valid_mask
+        )
         weights = np.where(mask, weights, 0.0)
     if int(mask.sum()) < 20:
         return screen
@@ -873,6 +900,7 @@ def estimate_residual_height_poly_screen(
     azimuth_degree: int = 1,
     max_samples: int = 80_000,
     connected_components: np.ndarray | None = None,
+    valid_mask: np.ndarray | None = None,
 ) -> np.ndarray:
     """Estimate residual phase correlated with DEM height plus a smooth poly.
 
@@ -899,7 +927,9 @@ def estimate_residual_height_poly_screen(
     max_samples : int, optional
         Subsample size for the weighted least-squares fit.
     connected_components : numpy.ndarray, optional
-        When set, fit is restricted to the largest non-zero component.
+        When set, fit is restricted to the largest supported component.
+    valid_mask : numpy.ndarray, optional
+        Authoritative boolean support for phase and labels.
 
     Returns
     -------
@@ -914,6 +944,11 @@ def estimate_residual_height_poly_screen(
         reject(message, ValueError)
     height, width = unw.shape
     mask = np.isfinite(unw) & np.isfinite(hgt)
+    if valid_mask is not None:
+        support = np.asarray(valid_mask)
+        if support.dtype != np.bool_ or support.shape != unw.shape:
+            reject("valid_mask must be boolean and match unwrapped_phase", ValueError)
+        mask &= support
     if coherence is not None:
         coh = np.asarray(coherence)
         mask = mask & np.isfinite(coh) & (coh >= coh_thr)
@@ -922,7 +957,9 @@ def estimate_residual_height_poly_screen(
         weights = mask.astype(np.float64)
     screen = np.zeros((height, width), dtype=np.float64)
     if connected_components is not None:
-        mask = _largest_connected_component_mask(connected_components, mask)
+        mask = _largest_connected_component_mask(
+            connected_components, mask, valid_mask=valid_mask
+        )
         weights = np.where(mask, weights, 0.0)
     if int(mask.sum()) < 50:
         return screen
@@ -996,6 +1033,7 @@ def estimate_tiled_residual_height_screen(
     overlap_frac: float = 0.3,
     min_tile_samples: int = 150,
     connected_components: np.ndarray | None = None,
+    valid_mask: np.ndarray | None = None,
 ) -> np.ndarray:
     """Estimate a spatially adaptive residual screen from local height fits.
 
@@ -1024,7 +1062,9 @@ def estimate_tiled_residual_height_screen(
     min_tile_samples : int, optional
         Skip tiles with fewer valid samples.
     connected_components : numpy.ndarray, optional
-        When set, restrict the fit mask to the largest non-zero component.
+        When set, restrict the fit mask to the largest supported component.
+    valid_mask : numpy.ndarray, optional
+        Authoritative boolean support for phase and labels.
 
     Returns
     -------
@@ -1039,6 +1079,11 @@ def estimate_tiled_residual_height_screen(
         reject(message, ValueError)
     height, width = unw.shape
     mask = np.isfinite(unw) & np.isfinite(hgt)
+    if valid_mask is not None:
+        support = np.asarray(valid_mask)
+        if support.dtype != np.bool_ or support.shape != unw.shape:
+            reject("valid_mask must be boolean and match unwrapped_phase", ValueError)
+        mask &= support
     if coherence is not None:
         coh = np.asarray(coherence, dtype=np.float64)
         mask = mask & np.isfinite(coh) & (coh >= coh_thr)
@@ -1047,7 +1092,9 @@ def estimate_tiled_residual_height_screen(
         coh = np.ones_like(unw)
         weights = mask.astype(np.float64)
     if connected_components is not None:
-        mask = _largest_connected_component_mask(connected_components, mask)
+        mask = _largest_connected_component_mask(
+            connected_components, mask, valid_mask=valid_mask
+        )
         weights = np.where(mask, weights, 0.0)
     screen_acc = np.zeros((height, width), dtype=np.float64)
     weight_acc = np.zeros((height, width), dtype=np.float64)
@@ -1181,6 +1228,7 @@ def apply_residual_phase_screen_to_products(
     max_span_rad: float = 40.0,
     min_std_reduction: float = 0.15,
     connected_components: np.ndarray | None = None,
+    valid_mask: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray | None, np.ndarray, float, bool]:
     """Fit residual poly screen from unwrap and apply to phase products.
 
@@ -1217,6 +1265,8 @@ def apply_residual_phase_screen_to_products(
         (``1 - after/before``). Default 0.15 (15 %).
     connected_components : numpy.ndarray, optional
         Unwrap component labels; fit is restricted to the largest component.
+    valid_mask : numpy.ndarray, optional
+        Authoritative boolean support for the unwrapped phase and labels.
 
     Returns
     -------
@@ -1234,14 +1284,22 @@ def apply_residual_phase_screen_to_products(
         range_degree=range_degree,
         azimuth_degree=azimuth_degree,
         connected_components=connected_components,
+        valid_mask=valid_mask,
     )
     span = float(np.nanmax(screen) - np.nanmin(screen)) if screen.size else 0.0
     fit_mask = np.isfinite(unw)
+    if valid_mask is not None:
+        support = np.asarray(valid_mask)
+        if support.dtype != np.bool_ or support.shape != unw.shape:
+            reject("valid_mask must be boolean and match unwrapped_phase", ValueError)
+        fit_mask &= support
     if coherence is not None:
         coh = np.asarray(coherence)
         fit_mask = fit_mask & np.isfinite(coh) & (coh >= coh_thr)
     if connected_components is not None:
-        fit_mask = _largest_connected_component_mask(connected_components, fit_mask)
+        fit_mask = _largest_connected_component_mask(
+            connected_components, fit_mask, valid_mask=valid_mask
+        )
 
     applied = False
     if span < min_span_rad or int(fit_mask.sum()) < 20:
