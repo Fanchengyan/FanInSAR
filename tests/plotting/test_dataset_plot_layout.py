@@ -43,7 +43,7 @@ def test_notebook_position_navigation_and_panel_layout(monkeypatch):
         ]
         assert plot.widget.layout.overflow == "auto hidden"
         assert plot._plot_content.layout.width == "800px"
-        assert plot._image_widget.layout.height == "500px"
+        assert plot._preview_viewport.layout.height == "500px"
         np.testing.assert_allclose(plot.images[0].get_array(), 5)
         plot._navigation_buttons[0].click()
         assert plot._label_widget.value == plot._observation_widget.value == 0

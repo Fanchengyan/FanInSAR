@@ -129,7 +129,7 @@ def test_notebook_controls_are_independent_and_filter_palettes(monkeypatch):
     )
     plot = ds.plot(interactive=True)
     try:
-        assert plot._plot_content.children[0] is plot._image_widget
+        assert plot._preview_viewport.children == (plot._image_widget,)
         assert plot._active_section == 0
         assert tuple(b.description for b in plot._section_buttons) == (
             "Observation",
@@ -266,7 +266,7 @@ def test_notebook_export_uses_dpi_set_through_widgets(monkeypatch):
     plot = ds.plot(interactive=True, figsize=(5, 4), dpi=90)
     try:
         with Image.open(io.BytesIO(plot._image_widget.value)) as image:
-            assert image.size == (800, 500)
+            assert image.size == (625, 500)
         plot._width_widget.value = 8
         plot._height_widget.value = 6
         plot._dpi_widget.value = 120
@@ -277,13 +277,28 @@ def test_notebook_export_uses_dpi_set_through_widgets(monkeypatch):
             and c.description == "Apply figure settings"
         ).click()
         with Image.open(io.BytesIO(plot._image_widget.value)) as image:
-            assert image.size == (800, 500)
-        assert tuple(plot.figure.get_size_inches()) == (8, 5)
+            assert image.size == (666, 500)
+        np.testing.assert_allclose(plot.figure.get_size_inches(), (20 / 3, 5))
         out = io.BytesIO()
         plot.figure.savefig(out, format="png", dpi=200)
         with Image.open(out) as image:
             assert image.size == (1600, 1200)
-        assert tuple(plot.figure.get_size_inches()) == (8, 5)
+        np.testing.assert_allclose(plot.figure.get_size_inches(), (20 / 3, 5))
+        apply = next(
+            c
+            for c in plot._controls
+            if isinstance(c, widgets.Button)
+            and c.description == "Apply figure settings"
+        )
+        plot._width_widget.value = float("nan")
+        apply.click()
+        assert plot._notebook_output_size == (8, 6)
+        assert plot._message.value == "Output size and DPI must be positive"
+        plot._width_widget.value = 8
+        plot._dpi_widget.value = float("inf")
+        apply.click()
+        assert plot._export_dpi == 120
+        plot._dpi_widget.value = 120
         next(
             c
             for c in plot._controls

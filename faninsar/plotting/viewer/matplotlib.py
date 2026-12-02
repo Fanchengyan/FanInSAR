@@ -37,6 +37,12 @@ def _set_control_visible(control: Any, visible: bool) -> None:
     control.set_active(visible)
 
 
+def _preview_size(size: tuple[float, float]) -> tuple[float, float]:
+    """Fit output proportions into the notebook preview viewport."""
+    scale = min(8 / size[0], 5 / size[1])
+    return size[0] * scale, size[1] * scale
+
+
 def _notebook() -> bool:
     """Return whether the current process is a Jupyter kernel."""
     try:
@@ -124,7 +130,7 @@ class DatasetPlot:
             self._notebook_output_size = tuple(
                 figsize or mpl.rcParams["figure.figsize"]
             )
-            figsize, screen_dpi = (8, 5), 100
+            figsize, screen_dpi = _preview_size(self._notebook_output_size), 100
         else:
             screen_dpi = dpi
         if provided_ax is not None:
@@ -668,17 +674,29 @@ class DatasetPlot:
         if self._widget_backend:
             canvas = self.figure.canvas
             canvas.toolbar_visible = True
-            canvas.layout.width = "800px"
-            canvas.layout.height = "500px"
+            canvas.layout.width = f"{self.figure.get_figwidth() * 100:g}px"
+            canvas.layout.height = f"{self.figure.get_figheight() * 100:g}px"
         else:
             self._image_widget = widgets.Image(
                 format="png",
                 layout=widgets.Layout(
-                    width="800px", height="500px", object_fit="contain"
+                    width=f"{self.figure.get_figwidth() * 100:g}px",
+                    height=f"{self.figure.get_figheight() * 100:g}px",
+                    object_fit="contain",
                 ),
             )
             canvas = self._image_widget
             self._refresh_image_widget()
+        self._preview_canvas = canvas
+        self._preview_viewport = widgets.Box(
+            [canvas],
+            layout=widgets.Layout(
+                width="800px",
+                height="500px",
+                align_items="center",
+                justify_content="center",
+            ),
+        )
 
         def watch(widget: Any, callback: Any) -> None:
             widget.observe(callback, names="value")
@@ -895,7 +913,7 @@ class DatasetPlot:
         def resize(_button: Any) -> None:
             size = (float(self._width_widget.value), float(self._height_widget.value))
             dpi = float(self._dpi_widget.value)
-            if any(value <= 0 for value in size) or dpi <= 0:
+            if not all(np.isfinite(value) and value > 0 for value in (*size, dpi)):
                 self._message.value = "Output size and DPI must be positive"
                 return
             if self._notebook_output_size is None:
@@ -903,6 +921,10 @@ class DatasetPlot:
                 self.figure.set_dpi(dpi)
             else:
                 self._notebook_output_size = size
+                preview = _preview_size(size)
+                self.figure.set_size_inches(*preview, forward=False)
+                self._preview_canvas.layout.width = f"{preview[0] * 100:g}px"
+                self._preview_canvas.layout.height = f"{preview[1] * 100:g}px"
             self._export_dpi = dpi
             self.figure.canvas.draw_idle()
             self._layout_notebook_panels()
@@ -1008,7 +1030,7 @@ class DatasetPlot:
             ]
         )
         self._plot_content = widgets.VBox(
-            [canvas, self._sections, self._message],
+            [self._preview_viewport, self._sections, self._message],
             layout=widgets.Layout(
                 width="800px",
                 flex="0 0 auto",
@@ -1498,7 +1520,10 @@ class DatasetPlot:
         def apply_figure(_event: Any) -> None:
             try:
                 size = (float(width.text), float(height.text))
-                if any(value <= 0 for value in size) or float(dpi.text) <= 0:
+                if not all(
+                    np.isfinite(value) and value > 0
+                    for value in (*size, float(dpi.text))
+                ):
                     self._desktop_status.set_text(
                         "Output size and DPI must be positive"
                     )

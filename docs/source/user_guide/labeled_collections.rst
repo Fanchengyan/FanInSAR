@@ -280,7 +280,8 @@ can also use ``explorer.export_png(path, scale_factor=2)`` to write locally. Mat
 DPI. New Matplotlib figures default to 300 DPI; pass ``figsize=(width, height)``
 and ``dpi=...`` to set the initial output size and density. Interactive
 notebook and desktop controls use a stable screen preview, while Figure settings
-change the saved output. A supplied ``ax`` keeps its existing figure settings.
+change the saved output and fit its proportions into the notebook preview.
+A supplied ``ax`` keeps its existing figure settings.
 These settings do not change source sampling. Changing colors
 uses the displayed frame and does not reread the source. Wrapped phase and
 coherence have fixed role-aware limits; other automatic comparison limits
