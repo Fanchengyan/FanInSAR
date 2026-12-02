@@ -42,10 +42,8 @@ def test_notebook_position_navigation_and_panel_layout(monkeypatch):
             True,
         ]
         assert plot.widget.layout.overflow == "auto hidden"
-        assert (
-            plot._plot_content.layout.width
-            == f"{plot.figure.get_figwidth() * plot._export_dpi:g}px"
-        )
+        assert plot._plot_content.layout.width == "800px"
+        assert plot._image_widget.layout.height == "500px"
         np.testing.assert_allclose(plot.images[0].get_array(), 5)
         plot._navigation_buttons[0].click()
         assert plot._label_widget.value == plot._observation_widget.value == 0
@@ -66,7 +64,7 @@ def test_notebook_position_navigation_and_panel_layout(monkeypatch):
             if getattr(control, "description", "") == "Apply figure settings"
         ).click()
         _assert_columns_centered(plot)
-        assert plot._plot_content.layout.width == f"{8 * plot._export_dpi:g}px"
+        assert plot._plot_content.layout.width == "800px"
         plot._variable_widget.value = ("slc", "phase")
         _assert_columns_centered(plot)
         assert plot._panel_controls[1]["box"].layout.display == "none"
@@ -128,14 +126,14 @@ def test_notebook_hides_empty_navigation_and_closes_detached_sections(monkeypatc
 
 def _assert_columns_centered(plot):
     """Measure the browser layout in figure pixels without a widget frontend."""
-    figure_width = plot.figure.get_figwidth() * plot._export_dpi
+    figure_width = 800
     previous_right = 0.0
-    for ax, controls in zip(plot.axes, plot._panel_controls, strict=False):
+    for index, controls in enumerate(plot._panel_controls[: len(plot.axes)]):
         layout = controls["box"].layout
         margin = float(layout.margin.split()[-1].removesuffix("px"))
         width = float(layout.width.removesuffix("px"))
         left = previous_right + margin
-        expected = figure_width * (ax.get_position().x0 + ax.get_position().x1) / 2
+        expected = figure_width * (index + 0.5) / len(plot.axes)
         assert np.isclose(left + width / 2, expected, atol=0.01)
         assert width <= 360
         previous_right = left + width

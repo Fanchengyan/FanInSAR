@@ -311,3 +311,29 @@ def test_png_uses_logical_dpi_on_high_density_canvas():
             assert image.size == (500, 400)
     finally:
         plot.close()
+
+
+def test_default_dpi_for_raster_and_profile_and_owned_axis():
+    """New figures default to 300 DPI; existing axes retain their figure DPI."""
+    import matplotlib.pyplot as plt
+    import xarray as xr
+
+    from faninsar.interferograms.readers._indexed import SceneDataset
+
+    raster = SceneDataset.from_dataset(xr.Dataset({"a": (("y", "x"), np.ones((2, 2)))}))
+    plot = raster.plot(interactive=False, figsize=(4, 3))
+    profile = SceneDataset.from_dataset(xr.Dataset({"a": (("x",), np.ones(2))}))
+    line = profile.plot(figsize=(4, 3), dpi=175)
+    fig, ax = plt.subplots(dpi=90)
+    owned = raster.plot(interactive=False, ax=ax)
+    try:
+        assert plot.figure.dpi == 300
+        assert plot._export_dpi == 300
+        assert line.figure._original_dpi == 175
+        assert owned.figure._original_dpi == 90
+        assert owned._export_dpi == 90
+    finally:
+        plot.close()
+        line.close()
+        owned.close()
+        plt.close(fig)
