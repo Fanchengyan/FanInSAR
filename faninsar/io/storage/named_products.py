@@ -618,16 +618,42 @@ class ProductWriter:
         publication.  The check reads one declared chunk at a time.
         """
         native_mask = self.specs.get("valid_mask")
+        aliases = self.metadata.get("support_aliases", {})
+        if not isinstance(aliases, dict):
+            _fail("Invalid physical support bindings")
+        if any(
+            not isinstance(name, str) or not isinstance(target, str)
+            for name, target in aliases.items()
+        ):
+            _fail("Invalid physical support binding")
+        if self.metadata.get("family") == "interferograms":
+            scientific_roles = {
+                "complex",
+                "phase",
+                "amplitude",
+                "intensity",
+                "coherence",
+                "unwrapped_phase",
+                "labels",
+            }
+        else:
+            scientific_roles = {"unwrapped_phase", "labels"}
         support_refs: dict[str, str] = {}
         for name, spec in self.specs.items():
             role = spec["attrs"].get("faninsar:role")
-            if role not in {"unwrapped_phase", "labels"}:
+            if role not in scientific_roles:
                 continue
             internal = f"__faninsar_support_{name}"
-            if internal in self.specs:
+            alias = aliases.get(name)
+            if alias is not None:
+                if alias not in self.specs:
+                    _fail(f"Physical support binding target is missing: {alias}")
+                support_refs[name] = alias
+            elif internal in self.specs:
                 support_refs[name] = internal
             elif (
-                native_mask is not None
+                role in {"unwrapped_phase", "labels"}
+                and native_mask is not None
                 and spec["dims"] == native_mask["dims"]
                 and spec["shape"] == native_mask["shape"]
             ):
@@ -643,10 +669,11 @@ class ProductWriter:
                 payload = np.asarray(values[region])
                 if mask.dtype != np.bool_ or mask.shape != payload.shape:
                     _fail(f"Scientific support does not match {name}")
+                role = self.specs[name]["attrs"].get("faninsar:role")
                 if payload.dtype.kind in "fc" and np.any(mask & ~np.isfinite(payload)):
                     _fail(f"Supported floating samples must be finite: {name}")
                 if (
-                    self.specs[name]["attrs"].get("faninsar:role") == "labels"
+                    role == "labels"
                     and payload.dtype.kind in "iu"
                     and payload.dtype.kind != "b"
                     and np.any(mask & (payload < 0))

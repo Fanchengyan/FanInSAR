@@ -8,8 +8,10 @@ import numpy as np
 import pytest
 import xarray as xr
 
-from faninsar.stack.product_groups import ProductGroup
+from faninsar.processing.unwrapping import SpatialIRLS
+from faninsar.stack.product_groups import ProductGroup, _store
 from tests.stack.test_indexed_stack import _stack_with_ifg
+from tests.stack.test_ion_api import FS, _fine_mode_config, _stack_with_scene_units
 
 
 def test_scene_group_snapshots_reopen_and_reject_partial_writes(tmp_path):
@@ -115,6 +117,79 @@ def test_named_multigrid_snapshot_roundtrip(tmp_path):
     assert fresh.sel(looks=(1, 1)).valid_mask.dtype == bool
 
 
+def test_named_unwrap_shares_one_proven_support_asset(tmp_path: Path) -> None:
+    """Canonical unwrap siblings retain one explicit, shared support asset."""
+    stack = _stack_with_ifg(tmp_path)
+    stack.unwrap(SpatialIRLS(max_iter=2, cg_max_iter=4))
+
+    saved = stack.add_interferograms("mask_audit", stack.interferograms.default)
+    snapshot = _store(stack.interferograms._root).open("mask_audit")
+    aliases = snapshot.metadata["support_aliases"]
+    assert aliases["unwrapped_phase"] == "__faninsar_support_connected_components"
+    assert aliases["unwrapped_phase"] in snapshot.dataset
+    assert "__faninsar_support_unwrapped_phase" not in snapshot.dataset
+    assert "__faninsar_support_connected_components" in snapshot.dataset
+    np.testing.assert_array_equal(
+        saved.unwrapped_phase.valid_mask.values,
+        saved.connected_components.valid_mask.values,
+    )
+    assert saved.unwrapped_phase.values[0, 0, 0] == 0
+    assert saved.connected_components.values[0, 0, 0] == 0
+
+
+def test_named_unwrap_keeps_a_narrowed_support_independent(tmp_path: Path) -> None:
+    """A canonical array narrowed with ``where`` cannot borrow its sibling mask."""
+    stack = _stack_with_ifg(tmp_path)
+    stack.unwrap(SpatialIRLS(max_iter=2, cg_max_iter=4))
+    source = stack.interferograms.default
+    narrowed = source.copy(deep=False)
+    support = source.unwrapped_phase.where(
+        ~(
+            (source.unwrapped_phase.y == source.unwrapped_phase.y.values[1])
+            & (source.unwrapped_phase.x == source.unwrapped_phase.x.values[1])
+        ),
+        other=0,
+    )._faninsar_support
+    narrowed._faninsar_supports = {
+        **source._faninsar_supports,
+        "unwrapped_phase": support,
+    }
+
+    stack.add_interferograms("narrowed", narrowed)
+    snapshot = _store(stack.interferograms._root).open("narrowed")
+    assert "unwrapped_phase" not in snapshot.metadata.get("support_aliases", {})
+    assert "connected_components" not in snapshot.metadata.get("support_aliases", {})
+    assert "__faninsar_support_unwrapped_phase" in snapshot.dataset
+    assert "__faninsar_support_connected_components" in snapshot.dataset
+
+
+def test_named_ion_unwrap_shares_one_proven_support_asset(tmp_path: Path) -> None:
+    """The ion unwrap branch retains one support asset for both outputs."""
+    stack = _stack_with_scene_units(tmp_path)
+    stack.estimate_ionosphere(
+        config=_fine_mode_config(),
+        range_sampling_rate_hz=FS,
+        ion_multilook=(1, 1),
+        filter_sigma=(0.0, 0.0),
+        min_cluster_pixels=1,
+        unwrap_method="irls",
+        device="cpu",
+    )
+    stack.form_interferograms(multilook=(1, 1))
+    stack.apply_ionosphere_correction(ion_multilook=(1, 1))
+    stack.unwrap(SpatialIRLS(max_iter=2, cg_max_iter=4), source="complex_ion")
+
+    saved = stack.add_interferograms("ion_mask_audit", stack.interferograms.default)
+    snapshot = _store(stack.interferograms._root).open("ion_mask_audit")
+    aliases = snapshot.metadata["support_aliases"]
+    assert aliases["unwrapped_ion"] == "__faninsar_support_connected_components_ion"
+    assert "__faninsar_support_unwrapped_ion" not in snapshot.dataset
+    np.testing.assert_array_equal(
+        saved.unwrapped_ion.valid_mask.values,
+        saved.connected_components_ion.valid_mask.values,
+    )
+
+
 def test_default_variable_bootstraps_one_immutable_version(tmp_path):
     """Editing a full default leaves its original handle and source unchanged."""
     from faninsar import VariableRole
@@ -129,7 +204,9 @@ def test_default_variable_bootstraps_one_immutable_version(tmp_path):
     assert corrected.form_interferograms(phase="corrected").complex.size
     with pytest.raises(RuntimeError, match="conflict"):
         original.add_variable("stale", original.phase, role=VariableRole.PHASE)
-    reopened = ProductGroup(stack._product_group("scenes")._root, "scenes", lambda: None)
+    reopened = ProductGroup(
+        stack._product_group("scenes")._root, "scenes", lambda: None
+    )
     assert "corrected" in reopened.default
     assert reopened.default.form_interferograms(phase="corrected").complex.size
 
