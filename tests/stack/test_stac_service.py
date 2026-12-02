@@ -1407,3 +1407,143 @@ def test_existing_newer_export_is_not_overwritten(tmp_path: Path) -> None:
         )
         assert not report.persisted
         assert json.loads(marker.read_text())["generation"] == "newer-generation"
+
+
+def test_http_adopts_commit_while_background_scan_is_paused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A slow periodic scan cannot make the next request serve stale Items."""
+    from faninsar.io.stac import live
+
+    root = tmp_path / "stack"
+    _publish_scene(root, "a", b"first")
+    monkeypatch.setattr(stac_service, "_RECONCILE_INTERVAL", 0.05)
+    with stac_service.start_stac_service(
+        root, port=0, persist_catalog=False
+    ) as service:
+        original = live.reconcile
+        entered = threading.Event()
+        resume = threading.Event()
+
+        def paused(*args: Any, **kwargs: Any) -> Any:
+            entered.set()
+            assert resume.wait(10)
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(live, "reconcile", paused)
+        try:
+            assert entered.wait(5)
+            _publish_scene(root, "b", b"second")
+            started = time.monotonic()
+            ids = _search_ids(service.base_url)
+            assert len(ids) == 2
+            assert time.monotonic() - started < 1.0
+            assert service.report()["item_count"] == 2
+            assert all(
+                _request(service.base_url, f"/items/{item}")[0] == 200 for item in ids
+            )
+        finally:
+            resume.set()
+
+
+def test_periodic_scan_start_times_do_not_include_previous_pass_duration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The next scheduled pass is timed from its predecessor's start."""
+    from faninsar.io.stac import live
+
+    root = tmp_path / "stack"
+    _publish_scene(root, "a", b"first")
+    monkeypatch.setattr(stac_service, "_RECONCILE_INTERVAL", 0.25)
+    monkeypatch.setattr(stac_service._MetadataWatch, "start", lambda _root: None)
+    with stac_service.start_stac_service(root, port=0, persist_catalog=False):
+        original = live.reconcile
+        starts = []
+        complete = threading.Event()
+
+        def slow(*args: Any, **kwargs: Any) -> Any:
+            starts.append(time.monotonic())
+            if len(starts) >= 3:
+                complete.set()
+            result = original(*args, **kwargs)
+            time.sleep(0.15)
+            return result
+
+        monkeypatch.setattr(live, "reconcile", slow)
+        assert complete.wait(3)
+        assert starts[1] - starts[0] < 0.35
+        assert starts[2] - starts[1] < 0.35
+
+
+def test_http_adopts_commit_while_explicit_refresh_is_paused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Refresh cannot block requests or roll back a newer adopted revision."""
+    from faninsar.io.stac import live
+
+    root = tmp_path / "stack"
+    _publish_scene(root, "a", b"first")
+    with stac_service.start_stac_service(
+        root, port=0, persist_catalog=False
+    ) as service:
+        original = live.reconcile
+        entered = threading.Event()
+        resume = threading.Event()
+        failures = []
+
+        def paused(*args: Any, **kwargs: Any) -> Any:
+            entered.set()
+            assert resume.wait(10)
+            return original(*args, **kwargs)
+
+        def refresh() -> None:
+            try:
+                service.refresh()
+            except Exception as error:
+                failures.append(error)
+
+        monkeypatch.setattr(live, "reconcile", paused)
+        worker = threading.Thread(target=refresh)
+        worker.start()
+        try:
+            assert entered.wait(5)
+            _publish_scene(root, "b", b"second")
+            started = time.monotonic()
+            assert len(_search_ids(service.base_url)) == 2
+            assert time.monotonic() - started < 1.0
+        finally:
+            resume.set()
+            worker.join(10)
+        assert not worker.is_alive()
+        assert not failures
+        assert len(_search_ids(service.base_url)) == 2
+
+
+def test_frequent_hints_do_not_defer_authoritative_scan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Continuous cheap notifications cannot push the scan deadline back."""
+    pytest.importorskip("watchfiles")
+    from faninsar.io.stac import live
+
+    root = tmp_path / "stack"
+    _publish_scene(root, "a", b"first")
+    monkeypatch.setattr(stac_service, "_RECONCILE_INTERVAL", 0.3)
+    with stac_service.start_stac_service(
+        root, port=0, persist_catalog=False
+    ) as service:
+        assert service._watch is not None
+        original = live.reconcile
+        entered = threading.Event()
+
+        def record(*args: Any, **kwargs: Any) -> Any:
+            entered.set()
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(live, "reconcile", record)
+        deadline = time.monotonic() + 1.5
+        while not entered.is_set() and time.monotonic() < deadline:
+            service._last_live_change = time.monotonic()
+            service._watch.changed.set()
+            time.sleep(0.04)
+        assert entered.is_set()

@@ -3790,34 +3790,41 @@ class StackStacService:
             self._report = _build_report(index, persistence)
 
     def _adopt_changes(self) -> None:
-        """Read a committed revision without waiting for a periodic scan."""
+        """Adopt a committed revision without waiting for metadata scans."""
         from faninsar.io.stac import live
 
-        if not self._update_lock.acquire(blocking=False):
-            return
-        try:
-            previous = self._state.snapshot()
-            old_revision = self._live_revision
-            index, revision = live.read_changes(self._work_dir, previous, old_revision)
-            self._live_revision = revision
-            if revision is not None and revision != old_revision:
-                self._last_live_change = time.monotonic()
-            if index is not previous:
-                self._adopt(index)
-        except Exception:
-            self._live_revision = None
-            logger.exception("STAC live update failed for %s", self._work_dir)
-        finally:
-            self._update_lock.release()
+        with self._update_lock:
+            if self._live_revision is None:
+                return
+            try:
+                previous = self._state.snapshot()
+                old_revision = self._live_revision
+                index, revision = live.read_changes(
+                    self._work_dir, previous, old_revision, fallback=False
+                )
+                self._live_revision = revision
+                if revision is None and self._watch is not None:
+                    self._watch.changed.set()
+                if revision is not None and revision != old_revision:
+                    self._last_live_change = time.monotonic()
+                if index is not previous:
+                    self._adopt(index)
+            except Exception:
+                self._live_revision = None
+                if self._watch is not None:
+                    self._watch.changed.set()
+                logger.exception("STAC live update failed for %s", self._work_dir)
 
     def _reconcile_loop(self) -> None:
-        """Repair missed publications independently of requests."""
+        """Run independent scans without holding the request adoption lock."""
         from faninsar.io.stac import live
 
         deadline = time.monotonic() + _RECONCILE_INTERVAL
+        retry_at: float | None = None
         retry = 1.0
         while not self._stopping.is_set():
-            delay = max(0.0, deadline - time.monotonic())
+            wake_at = min(deadline, retry_at) if retry_at is not None else deadline
+            delay = max(0.0, wake_at - time.monotonic())
             hinted = False
             if self._watch is None:
                 self._stopping.wait(delay)
@@ -3825,57 +3832,63 @@ class StackStacService:
                 hinted = self._watch.changed.wait(delay)
                 self._watch.changed.clear()
                 if hinted:
-                    # Let a canonical commit finish publishing its revision.
                     self._stopping.wait(0.15)
             if self._stopping.is_set():
                 break
-            if not self._update_lock.acquire(blocking=False):
-                deadline = min(deadline, time.monotonic() + 1.0)
-                continue
-            try:
+            if hinted and time.monotonic() < deadline and retry_at is None:
+                before = self._live_revision
+                self._adopt_changes()
+                if self._live_revision is not None and (
+                    self._live_revision != before
+                    or (
+                        time.monotonic() - self._last_live_change < 2.0
+                        and self._watch is not None
+                        and not self._watch.failed
+                    )
+                ):
+                    continue
+            with self._update_lock:
                 previous = self._state.snapshot()
                 old_revision = self._live_revision
-                if hinted and old_revision is not None and time.monotonic() < deadline:
-                    index, revision = live.read_changes(
-                        self._work_dir, previous, old_revision
-                    )
-                    if revision is not None and revision != old_revision:
-                        self._live_revision = revision
-                        self._last_live_change = time.monotonic()
-                        if index is not previous:
-                            self._adopt(index)
-                        continue
-                    if (
-                        revision is not None
-                        and time.monotonic() - self._last_live_change < 2.0
-                        and not self._watch.failed
-                    ):
-                        continue
+            started = time.monotonic()
+            if started >= deadline:
+                deadline = started + _RECONCILE_INTERVAL
+            try:
                 index, revision = live.reconcile(
                     self._work_dir, builder=self._io.build_index
                 )
-                if revision is not None and old_revision is not None:
-                    index, revision = live.read_changes(
-                        self._work_dir, previous, old_revision
-                    )
-                self._live_revision = revision
-                if index is not previous:
-                    self._adopt(index)
+                with self._update_lock:
+                    current = self._state.snapshot()
+                    current_revision = self._live_revision
+                    if revision is not None and current_revision is not None:
+                        index, revision = live.read_changes(
+                            self._work_dir, current, current_revision, fallback=False
+                        )
+                    elif revision is None:
+                        # A degraded scan cannot replace the last verified view.
+                        index = current
+                    elif current is not previous or current_revision != old_revision:
+                        # A request adopted newer state while the scan was running.
+                        index = current
+                    self._live_revision = revision
+                    if index is not current:
+                        self._adopt(index)
                 if revision is None:
-                    deadline = time.monotonic() + retry
+                    retry_at = time.monotonic() + retry
                     retry = min(retry * 2, 60.0)
                 else:
-                    deadline = time.monotonic() + _RECONCILE_INTERVAL
+                    retry_at = None
                     retry = 1.0
             except Exception:
-                self._live_revision = None
-                deadline = time.monotonic() + retry
+                with self._update_lock:
+                    self._live_revision = None
+                retry_at = time.monotonic() + retry
                 retry = min(retry * 2, 60.0)
                 logger.exception("STAC reconciliation failed for %s", self._work_dir)
             finally:
                 previous = None
+                current = None
                 index = None
-                self._update_lock.release()
 
     @property
     def base_url(self) -> str:
@@ -3921,23 +3934,58 @@ class StackStacService:
                 self._report.generation,
                 RuntimeError("STAC service is stopped"),
             )
+        from faninsar.io.stac import live
+
         with self._update_lock:
             previous = self._state.snapshot()
-            from faninsar.io.stac import live
-
-            try:
-                index, revision = live.reconcile(
-                    self._work_dir, builder=self._io.build_index
+            old_revision = self._live_revision
+        try:
+            index, revision = live.reconcile(
+                self._work_dir, builder=self._io.build_index
+            )
+        except Exception as error:
+            with self._update_lock:
+                self._live_revision = None
+            raise StacRefreshError(previous.generation, error) from error
+        if revision is None:
+            with self._update_lock:
+                self._live_revision = None
+            error = RuntimeError("STAC reconciliation is degraded")
+            raise StacRefreshError(previous.generation, error) from error
+        persistence = self._persist(index)
+        with self._update_lock:
+            current = self._state.snapshot()
+            current_revision = self._live_revision
+            if current_revision is not None:
+                latest, latest_revision = live.read_changes(
+                    self._work_dir, current, current_revision, fallback=False
                 )
-            except Exception as error:
-                raise StacRefreshError(previous.generation, error) from error
-            self._live_revision = revision
-            if index is previous:
+                if latest_revision is None:
+                    self._live_revision = None
+                    raise StacRefreshError(
+                        current.generation, RuntimeError("STAC change feed is degraded")
+                    )
+                if (
+                    current is not previous
+                    or current_revision != old_revision
+                    or latest_revision != revision
+                ):
+                    index = latest
+                    revision = latest_revision
+            if index is current:
                 index = replace(index)
-            persistence = self._persist(index)
+            if persistence.generation != index.generation:
+                persistence = self._io.catalog_report(
+                    requested=self._persist_catalog,
+                    persisted=False,
+                    generation=index.generation,
+                    catalog_path=None,
+                    error="portable catalog changed during refresh",
+                )
+            self._live_revision = revision
             self._state._capture_cache.clear()
             self._state.swap(index)
-            live.forget_index(self._work_dir, previous)
+            live.forget_index(self._work_dir, current)
             provider = self._runtime._app.get(_RADAR_KEY)
             if provider is not None:
                 provider.advance(index)
