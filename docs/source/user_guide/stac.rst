@@ -131,7 +131,8 @@ write a portable derived tree under the work directory::
 The tree uses relative hrefs, including valid ``../`` pointers to original
 persisted assets; it does not advertise live-only lazy or virtual URLs. Payloads
 are not copied, canonical Items are not edited, and the tree
-is initially written only after the service binds successfully. Once owned,
+is initially created only after the service is ready. An already-owned tree
+may be repaired during managed startup after a successful bind. Once owned,
 it is updated on managed product commits even while the service is stopped.
 
 ``catalog.json`` and ``stac/`` are disposable derived views, never scientific

@@ -1316,3 +1316,94 @@ def test_reconciliation_retries_after_failure(
         while len(calls) < 2 and time.monotonic() < deadline:
             time.sleep(0.02)
         assert len(calls) >= 2
+
+
+def test_notification_filter_ignores_external_and_generated_files(
+    tmp_path: Path,
+) -> None:
+    """Watch hints never follow paths outside the managed workspace."""
+    watcher = object.__new__(stac_service._MetadataWatch)
+    watcher._root = tmp_path / "workspace"
+    assert not watcher._relevant(str(tmp_path / "external" / "item.json"))
+    assert not watcher._relevant(str(watcher._root / "stac" / "item.json"))
+    assert not watcher._relevant(str(watcher._root / ".stage-abc" / "item.json"))
+    assert watcher._relevant(str(watcher._root / "scenes" / "one" / "item.json"))
+
+
+def test_startup_uses_one_live_discovery_without_legacy_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Startup does not separately traverse the workspace for a legacy build."""
+    from faninsar.io.stac import index, live
+
+    root = tmp_path / "stack"
+    _publish_scene(root, "a", b"first")
+    original = live._discover_snapshot
+    scans = []
+
+    def discover(*args: Any, **kwargs: Any) -> Any:
+        scans.append(1)
+        return original(*args, **kwargs)
+
+    def unexpected(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("legacy startup traversal")
+
+    monkeypatch.setattr(live, "_discover_snapshot", discover)
+    monkeypatch.setattr(index, "_candidate_paths", unexpected)
+    with stac_service.start_stac_service(root, port=0, persist_catalog=False):
+        assert len(scans) == 1
+
+
+def test_startup_reuses_current_owned_export(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A current owned export is not rewritten on a second startup."""
+    from faninsar.io.stac import catalog
+
+    root = tmp_path / "stack"
+    _publish_scene(root, "a", b"first")
+    with stac_service.start_stac_service(root, port=0, persist_catalog=True):
+        pass
+
+    def unexpected(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("current catalog was rewritten")
+
+    monkeypatch.setattr(catalog, "_write_views", unexpected)
+    with stac_service.start_stac_service(root, port=0, persist_catalog=True) as service:
+        assert service.report()["persistence"]["persisted"] is True
+
+
+def test_refresh_failure_keeps_serving_previous_generation(tmp_path: Path) -> None:
+    """An injected rebuild failure leaves the prior HTTP snapshot available."""
+    from dataclasses import replace
+
+    root = tmp_path / "stack"
+    _publish_scene(root, "a", b"first")
+    with stac_service.start_stac_service(
+        root, port=0, persist_catalog=False
+    ) as service:
+        before = _search_ids(service.base_url)
+
+        def fail(_root: Path) -> Any:
+            raise RuntimeError("injected rebuild failure")
+
+        service._io = replace(service._io, build_index=fail)
+        with pytest.raises(stac_service.StacRefreshError, match="injected rebuild"):
+            service.refresh()
+        assert _search_ids(service.base_url) == before
+
+
+def test_existing_newer_export_is_not_overwritten(tmp_path: Path) -> None:
+    """A publication that raced the current index is never replaced by it."""
+    root = tmp_path / "stack"
+    _publish_scene(root, "a", b"first")
+    with stac_service.start_stac_service(root, port=0, persist_catalog=True) as service:
+        marker = root / "stac" / ".faninsar-stac.json"
+        document = json.loads(marker.read_text())
+        document["generation"] = "newer-generation"
+        marker.write_text(json.dumps(document))
+        report = stac_service._persist(
+            service._io, service._state.snapshot(), root, True, reuse_existing=True
+        )
+        assert not report.persisted
+        assert json.loads(marker.read_text())["generation"] == "newer-generation"

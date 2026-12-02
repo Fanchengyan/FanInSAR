@@ -21,7 +21,7 @@ import threading
 import time
 from collections.abc import Mapping
 from contextlib import suppress
-from dataclasses import dataclass, field, fields, is_dataclass
+from dataclasses import dataclass, field, fields, is_dataclass, replace
 from datetime import UTC, datetime
 from email.utils import formatdate, parsedate_to_datetime
 from importlib import import_module
@@ -3543,12 +3543,14 @@ class _MetadataWatch:
         try:
             relative = Path(path).relative_to(self._root)
         except ValueError:
-            return True
-        if not relative.parts or relative.parts[0] == "stac":
-            return not relative.parts
-        if relative.name == "catalog.json":
             return False
-        if any(part.startswith(".") for part in relative.parts[:-1]):
+        if not relative.parts:
+            return True
+        if ".." in relative.parts or relative.parts[0] == "stac":
+            return False
+        if relative.name == "catalog.json" or any(
+            part.startswith(".") for part in relative.parts[:-1]
+        ):
             return False
         if relative.name in {"item.json", "zarr.json", ".zarray", ".zgroup", ".zattrs"}:
             return True
@@ -3758,15 +3760,10 @@ class StackStacService:
         self._reconciler: threading.Thread | None = None
         self._watch: _MetadataWatch | None = None
 
-    def _start_live(self, watch: _MetadataWatch | None) -> None:
-        """Establish a recoverable baseline and start independent reconciliation."""
-        from faninsar.io.stac import live
-
+    def _start_live(self, watch: _MetadataWatch | None, revision: int | None) -> None:
+        """Start independent reconciliation from the startup baseline."""
         self._watch = watch
-        index, revision = live.register(self._work_dir, builder=self._io.build_index)
         self._live_revision = revision
-        if index.generation != self._state.snapshot().generation:
-            self._adopt(index)
         self._reconciler = threading.Thread(
             target=self._reconcile_loop, name="faninsar-stac-reconcile", daemon=True
         )
@@ -3926,15 +3923,21 @@ class StackStacService:
             )
         with self._update_lock:
             previous = self._state.snapshot()
+            from faninsar.io.stac import live
+
             try:
-                index = self._io.build_index(self._work_dir)
+                index, revision = live.reconcile(
+                    self._work_dir, builder=self._io.build_index
+                )
             except Exception as error:
                 raise StacRefreshError(previous.generation, error) from error
+            self._live_revision = revision
+            if index is previous:
+                index = replace(index)
             persistence = self._persist(index)
+            self._state._capture_cache.clear()
             self._state.swap(index)
-            from faninsar.io.stac.live import forget_index
-
-            forget_index(self._work_dir, previous)
+            live.forget_index(self._work_dir, previous)
             provider = self._runtime._app.get(_RADAR_KEY)
             if provider is not None:
                 provider.advance(index)
@@ -3946,7 +3949,13 @@ class StackStacService:
     def _persist(self, index: Any) -> Any:
         """Persist one generated index, tolerating a reported write failure."""
         try:
-            return _persist(self._io, index, self._work_dir, self._persist_catalog)
+            return _persist(
+                self._io,
+                index,
+                self._work_dir,
+                self._persist_catalog,
+                reuse_existing=True,
+            )
         except Exception as error:
             logger.warning("portable STAC catalog refresh was not persisted: %s", error)
             return self._io.catalog_report(
@@ -4050,8 +4059,10 @@ def _persist(
     index: Any,
     work_dir: Path,
     enabled: bool,
+    *,
+    reuse_existing: bool = False,
 ) -> Any:
-    """Write derived portable catalogs when requested."""
+    """Write or reuse a portable catalog under the shared publication lock."""
     if not enabled:
         return io.catalog_report(
             requested=False,
@@ -4060,7 +4071,40 @@ def _persist(
             catalog_path=None,
             error=None,
         )
-    report = io.write_portable_catalog(index, work_dir=work_dir)
+    from faninsar.io.stac import live
+    from faninsar.io.stac.catalog import write_portable_catalog
+
+    with live._export_lock(work_dir):
+        if (
+            reuse_existing
+            and io.write_portable_catalog is write_portable_catalog
+            and live._owned_export(work_dir)
+        ):
+            marker = work_dir / "stac" / ".faninsar-stac.json"
+            try:
+                document = _strict_loads(marker.read_bytes())
+                pending = work_dir / "stac" / ".faninsar-stac-pending.json"
+                if (
+                    document.get("generation") == index.generation
+                    and not pending.exists()
+                ):
+                    return io.catalog_report(
+                        requested=True,
+                        persisted=True,
+                        generation=index.generation,
+                        catalog_path=work_dir / "catalog.json",
+                        error=None,
+                    )
+                return io.catalog_report(
+                    requested=True,
+                    persisted=False,
+                    generation=index.generation,
+                    catalog_path=None,
+                    error="portable catalog changed after startup reconciliation",
+                )
+            except (OSError, ValueError, TypeError, AttributeError):
+                pass
+        report = io.write_portable_catalog(index, work_dir=work_dir)
     if not getattr(report, "persisted", False):
         logger.warning(
             "portable STAC catalog was not persisted: %s",
@@ -4079,10 +4123,9 @@ def start_stac_service(
 ) -> StackStacService:
     """Start the read-only Stack STAC service and return its handle.
 
-    Startup order is import resolution, read-only index build, socket bind,
-    application readiness, optional portable-catalog persistence, and only
-    then URL printing, so a failed startup prints nothing and mutates no
-    workspace file.
+    Startup binds the socket before reconciling the index, then starts the
+    application, persists the optional catalog, and prints URLs. A failed bind
+    prints nothing and does not modify workspace files.
 
     A second call for the same canonical workspace, literal host, and live
     nonzero port returns the existing process-local handle without rebuilding
@@ -4157,8 +4200,10 @@ def start_stac_service(
         web = _load_web()
         io = _load_io()
         watch = _MetadataWatch.start(work_root)
-        index = io.build_index(work_root)
         sock = _bind_socket(host, port)
+        from faninsar.io.stac import live
+
+        index, revision = live.register(work_root, builder=io.build_index)
         assigned = int(sock.getsockname()[1])
         base_url = _base_url(host, assigned)
         if registration is None:
@@ -4171,7 +4216,9 @@ def start_stac_service(
         app = _create_app(web, io, state, work_root, base_url, stack)
         runtime = _ServerRuntime(web, app, sock)
         runtime.start()
-        persistence = _persist(io, index, work_root, persist_catalog)
+        persistence = _persist(
+            io, index, work_root, persist_catalog, reuse_existing=True
+        )
         report = _build_report(index, persistence)
         service = StackStacService(
             work_dir=work_root,
@@ -4184,7 +4231,7 @@ def start_stac_service(
             report=report,
             persist_catalog=persist_catalog,
         )
-        service._start_live(watch)
+        service._start_live(watch, revision)
         app[_SERVICE_KEY][0] = service
         print(  # noqa: T201
             f"FanInSAR STAC Catalog: {base_url}/catalog.json", flush=True
