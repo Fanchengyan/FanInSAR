@@ -3754,6 +3754,7 @@ class StackStacService:
         self._persist_catalog = persist_catalog
         self._lock = threading.Lock()
         self._stopping = threading.Event()
+        self._reconcile_wakeup = threading.Event()
         self._update_lock = threading.Lock()
         self._live_revision: int | None = None
         self._last_live_change = 0.0
@@ -3764,6 +3765,8 @@ class StackStacService:
         """Start independent reconciliation from the startup baseline."""
         self._watch = watch
         self._live_revision = revision
+        if revision is None:
+            (watch.changed if watch is not None else self._reconcile_wakeup).set()
         self._reconciler = threading.Thread(
             target=self._reconcile_loop, name="faninsar-stac-reconcile", daemon=True
         )
@@ -3803,16 +3806,23 @@ class StackStacService:
                     self._work_dir, previous, old_revision, fallback=False
                 )
                 self._live_revision = revision
-                if revision is None and self._watch is not None:
-                    self._watch.changed.set()
+                if revision is None:
+                    (
+                        self._watch.changed
+                        if self._watch is not None
+                        else self._reconcile_wakeup
+                    ).set()
                 if revision is not None and revision != old_revision:
                     self._last_live_change = time.monotonic()
                 if index is not previous:
                     self._adopt(index)
             except Exception:
                 self._live_revision = None
-                if self._watch is not None:
-                    self._watch.changed.set()
+                (
+                    self._watch.changed
+                    if self._watch is not None
+                    else self._reconcile_wakeup
+                ).set()
                 logger.exception("STAC live update failed for %s", self._work_dir)
 
     def _reconcile_loop(self) -> None:
@@ -3826,13 +3836,15 @@ class StackStacService:
             wake_at = min(deadline, retry_at) if retry_at is not None else deadline
             delay = max(0.0, wake_at - time.monotonic())
             hinted = False
-            if self._watch is None:
-                self._stopping.wait(delay)
-            else:
-                hinted = self._watch.changed.wait(delay)
-                self._watch.changed.clear()
-                if hinted:
-                    self._stopping.wait(0.15)
+            signal = (
+                self._watch.changed
+                if self._watch is not None
+                else self._reconcile_wakeup
+            )
+            hinted = signal.wait(delay)
+            signal.clear()
+            if hinted:
+                self._stopping.wait(0.15)
             if self._stopping.is_set():
                 break
             if hinted and time.monotonic() < deadline and retry_at is None:
@@ -3855,7 +3867,7 @@ class StackStacService:
                 deadline = started + _RECONCILE_INTERVAL
             try:
                 index, revision = live.reconcile(
-                    self._work_dir, builder=self._io.build_index
+                    self._work_dir, builder=self._io.build_index, strict_fallback=True
                 )
                 with self._update_lock:
                     current = self._state.snapshot()
@@ -3864,9 +3876,6 @@ class StackStacService:
                         index, revision = live.read_changes(
                             self._work_dir, current, current_revision, fallback=False
                         )
-                    elif revision is None:
-                        # A degraded scan cannot replace the last verified view.
-                        index = current
                     elif current is not previous or current_revision != old_revision:
                         # A request adopted newer state while the scan was running.
                         index = current
@@ -4053,6 +4062,7 @@ class StackStacService:
         registration event and never receives a stopping handle.
         """
         self._stopping.set()
+        self._reconcile_wakeup.set()
         registration = _begin_stop(self)
         self._runtime.stop()
         if self._watch is not None:
@@ -4254,7 +4264,9 @@ def start_stac_service(
 
         baseline = reader_baseline(work_root) if stack is not None else None
         if baseline is None:
-            index, revision = live.register(work_root, builder=io.build_index)
+            index, revision = live.register(
+                work_root, builder=io.build_index, strict_fallback=True
+            )
         else:
             index, revision = baseline
         assigned = int(sock.getsockname()[1])

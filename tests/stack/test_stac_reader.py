@@ -8,7 +8,8 @@ import sys
 import threading
 import time
 import weakref
-from typing import TYPE_CHECKING, Any
+from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -16,9 +17,6 @@ from faninsar.missions.s1 import S1Stack
 from faninsar.stack import Stack
 from faninsar.stack import _stac_reader as reader
 from tests.stack.test_datatree_stack import _safe_paths
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 def _workspace(tmp_path: Path) -> Path:
@@ -192,5 +190,34 @@ def test_http_service_suppresses_duplicate_reader_scans(
             monkeypatch.setattr(live, "reconcile", track)
             time.sleep(0.5)
             assert not calls
+    finally:
+        stack.close()
+
+
+def test_reader_adopts_validated_fallback_when_cache_is_unavailable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A long-lived reader advances its in-memory index in cache degradation."""
+    from faninsar.io.stac.index import build_index
+    from faninsar.stack import _stac_service
+    from tests.stack.test_stac_service import _publish_scene
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setattr(reader, "_INTERVAL", 0.1)
+    monkeypatch.setattr(_stac_service._MetadataWatch, "start", lambda _root: None)
+    root = _workspace(tmp_path)
+    _publish_scene(root, "a", b"first")
+    stack = Stack.open(root)
+    try:
+        worker = reader._readers[root.resolve()]
+        assert worker.index is not None
+        (home / ".cache").rename(home / ".cache.saved")
+        (home / ".cache").write_text("unavailable")
+        _publish_scene(root, "b", b"second")
+        expected = build_index(root)
+        _wait_for(lambda: worker.index.generation == expected.generation)
+        assert worker.revision is None
     finally:
         stack.close()

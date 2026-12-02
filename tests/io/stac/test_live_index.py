@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
+import stat
+
+import pytest
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -10,7 +14,6 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
     from pathlib import Path
 
-    import pytest
 
 from faninsar.io.stac import live
 from faninsar.io.stac.index import build_index
@@ -559,3 +562,72 @@ def test_replaced_database_invalidates_revision_keyed_inventory(
             db.execute("SELECT item FROM candidates WHERE path='first'").fetchone()[0]
         )
     assert item["id"] == "first"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits are required")
+@pytest.mark.parametrize("target", ["database", "directory", "parent"])
+def test_read_only_cache_preserves_modes_and_recovers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    """A user-removed write bit is never restored by cache initialization."""
+    from faninsar.io.stac.catalog import write_portable_catalog
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(live.Path, "home", lambda: home)
+    root = tmp_path / "workspace"
+    root.mkdir()
+    (root / "stack.json").write_text(
+        json.dumps({"schema": "faninsar.stack.v1", "mission": "test", "science": {}})
+    )
+    _scene(root, "first", 1)
+    initial, revision = live.reconcile(root)
+    assert revision is not None
+    assert write_portable_catalog(initial, work_dir=root).persisted
+    directory = live._cache(root)
+    marked = {
+        "database": directory / "index.sqlite3",
+        "directory": directory,
+        "parent": home / ".cache",
+    }[target]
+    readonly = 0o400 if target == "database" else 0o500
+    restored = 0o600 if target == "database" else 0o700
+    marked.chmod(readonly)
+    try:
+        with live.publication(root / "second"):
+            _scene(root, "second", 2)
+        fallback, degraded = live.reconcile(root, strict_fallback=True)
+        assert degraded is None
+        assert fallback.generation == build_index(root).generation
+        assert stat.S_IMODE(marked.stat().st_mode) == readonly
+        assert {p.stem for p in (root / "stac" / "items").glob("*.json")} == {
+            item.public_id for item in fallback.records
+        }
+    finally:
+        marked.chmod(restored)
+    healthy, recovered_revision = live.reconcile(root, strict_fallback=True)
+    assert recovered_revision is not None
+    assert healthy.generation == build_index(root).generation
+    assert stat.S_IMODE(marked.stat().st_mode) == restored
+
+
+def test_cache_permission_tightening_does_not_add_owner_bits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Existing permissive cache files are made private without adding access."""
+    if os.name == "nt":
+        pytest.skip("POSIX permission bits are required")
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(live.Path, "home", lambda: home)
+    root = tmp_path / "workspace"
+    root.mkdir()
+    live.reconcile(root)
+    directory = live._cache(root)
+    database = directory / "index.sqlite3"
+    directory.chmod(0o755)
+    database.chmod(0o644)
+    _, revision = live.reconcile(root, strict_fallback=True)
+    assert revision is not None
+    assert stat.S_IMODE(directory.stat().st_mode) == 0o700
+    assert stat.S_IMODE(database.stat().st_mode) == 0o600

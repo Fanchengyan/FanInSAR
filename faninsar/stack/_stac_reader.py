@@ -44,7 +44,11 @@ class _Reader:
         with self.lock:
             self.scanning = True
         try:
-            result = live.reconcile_if_initialized(self.root)
+            try:
+                result = live.reconcile_if_initialized(self.root, strict_fallback=True)
+            except Exception:
+                logger.exception("STAC reader baseline failed for %s", self.root)
+                return
             if result is not None:
                 with self.lock:
                     index, revision = result
@@ -108,12 +112,14 @@ class _Reader:
                 with self.lock:
                     self.scanning = True
                 try:
-                    index, revision = live.reconcile(self.root)
+                    index, revision = live.reconcile(self.root, strict_fallback=True)
                 finally:
                     with self.lock:
                         self.scanning = False
                 with self.lock:
                     if revision is None:
+                        if self.index is previous and self.revision == old_revision:
+                            self.index = index
                         self.revision = None
                     elif self.revision is None or revision >= self.revision:
                         self.index, self.revision = index, revision

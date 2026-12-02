@@ -67,6 +67,12 @@ def _cache(root: Path) -> Path:
         cache_home.exists() and is_reparse_point(cache_home.lstat())
     ):
         raise OSError(f"refusing symlinked cache directory: {cache_home}")
+    if (
+        os.name != "nt"
+        and cache_home.is_dir()
+        and stat.S_IMODE(cache_home.stat().st_mode) & 0o700 != 0o700
+    ):
+        raise PermissionError(f"read-only STAC cache parent: {cache_home}")
     base = cache_home / "faninsar" / "stac-live"
     for directory in (base.parent, base):
         if directory.is_symlink():
@@ -79,7 +85,11 @@ def _cache(root: Path) -> Path:
         ):
             raise OSError(f"untrusted STAC cache: {directory}")
         if os.name != "nt":
-            directory.chmod(0o700)
+            mode = stat.S_IMODE(directory.stat().st_mode)
+            if mode & 0o700 != 0o700:
+                raise PermissionError(f"read-only STAC cache directory: {directory}")
+            if mode & 0o077:
+                directory.chmod(mode & 0o700)
     key = hashlib.sha256(os.fsencode(str(root))).hexdigest()
     directory = base / key
     if directory.is_symlink():
@@ -90,7 +100,11 @@ def _cache(root: Path) -> Path:
     ):
         raise OSError(f"untrusted STAC cache: {directory}")
     if os.name != "nt":
-        directory.chmod(0o700)
+        mode = stat.S_IMODE(directory.stat().st_mode)
+        if mode & 0o700 != 0o700:
+            raise PermissionError(f"read-only STAC cache directory: {directory}")
+        if mode & 0o077:
+            directory.chmod(mode & 0o700)
     return directory
 
 
@@ -150,9 +164,24 @@ def _connect(root: Path) -> Iterator[sqlite3.Connection]:
     path = _cache(root) / "index.sqlite3"
     if path.is_symlink():
         raise OSError(f"refusing symlinked STAC database: {path}")
+    try:
+        descriptor = os.open(
+            path,
+            os.O_CREAT | os.O_EXCL | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0),
+            0o600,
+        )
+    except FileExistsError:
+        pass
+    else:
+        os.close(descriptor)
+    if os.name != "nt":
+        mode = stat.S_IMODE(path.stat().st_mode)
+        if mode & 0o600 != 0o600:
+            raise PermissionError(f"read-only STAC cache database: {path}")
+        if mode & 0o077:
+            path.chmod(mode & 0o600)
     db = sqlite3.connect(path, timeout=30)
     try:
-        path.chmod(0o600)
         version = db.execute("PRAGMA user_version").fetchone()[0]
         if version not in (0, 1):
             raise _CacheVersionError(f"unsupported STAC cache version: {version}")
@@ -193,8 +222,11 @@ def _connect_read_only(root: Path) -> Iterator[sqlite3.Connection]:
     """Open an existing cache without schema changes or workspace writes."""
     key = hashlib.sha256(os.fsencode(str(root))).hexdigest()
     path = Path.home() / ".cache" / "faninsar" / "stac-live" / key / "index.sqlite3"
-    if path.is_symlink():
+    identity = path.lstat()
+    if stat.S_ISLNK(identity.st_mode) or is_reparse_point(identity):
         raise OSError(f"refusing symlinked STAC database: {path}")
+    if os.name != "nt" and not stat.S_IMODE(identity.st_mode) & 0o200:
+        raise PermissionError(f"read-only STAC cache database: {path}")
     db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=30)
     try:
         if db.execute("PRAGMA user_version").fetchone()[0] != 1:
@@ -745,17 +777,54 @@ def _publish(
 
 
 def _degraded_index(root: Path, builder: Callable[[Path], StacIndex]) -> StacIndex:
-    """Publish an owned export directly when the disposable cache is unavailable."""
-    if not _owned_export(root):
-        return builder(root)
+    """Publish a validated owned export if the disposable cache is unavailable."""
     try:
-        with _export_lock(root):
-            index = builder(root)
-            _publish(root, None, index, None)
-            return index
+        return _validated_degraded_index(root, builder, recover=False)
     except Exception as error:
         logger.warning("portable STAC fallback degraded for %s: %s", root, error)
         return builder(root)
+
+
+def _validated_degraded_index(
+    root: Path, builder: Callable[[Path], StacIndex], *, recover: bool
+) -> StacIndex:
+    """Build a stable metadata snapshot and publish it, or raise on failure."""
+    if recover:
+        # Recover target switches before the export lock to preserve lock order.
+        _discover_snapshot(root, recover=True)
+    with ExitStack() as stack:
+        if _owned_export(root):
+            stack.enter_context(_export_lock(root))
+        first = _discover_snapshot(root)
+        first_rows = _candidate_rows(root, first)
+        first_signatures = {
+            candidate.source_relative_path: _signature(candidate, root)
+            for candidate in first
+        }
+        second = _discover_snapshot(root)
+        second_rows = _candidate_rows(root, second)
+        second_signatures = {
+            candidate.source_relative_path: _signature(candidate, root)
+            for candidate in second
+        }
+        first_exclusions = [item for item in first if isinstance(item, IndexExclusion)]
+        second_exclusions = [
+            item for item in second if isinstance(item, IndexExclusion)
+        ]
+        if (
+            first_rows != second_rows
+            or first_signatures != second_signatures
+            or first_exclusions != second_exclusions
+        ):
+            raise _ScanError("canonical metadata changed during fallback scan")
+        index = (
+            _build_from_candidates(root, second)
+            if builder is build_index
+            else builder(root)
+        )
+        if _owned_export(root):
+            _publish(root, None, index, None)
+        return index
 
 
 def reconcile(
@@ -764,6 +833,7 @@ def reconcile(
     builder: Callable[[Path], StacIndex] = build_index,
     _recover: bool = True,
     _repair: bool = True,
+    strict_fallback: bool = False,
 ) -> tuple[StacIndex, int | None]:
     """Rebuild from canonical metadata and repair disposable publication state.
 
@@ -910,6 +980,8 @@ def reconcile(
     except Exception as error:
         logger.warning("STAC reconciliation degraded for %s: %s", root, error)
         if isinstance(error, _ScanError):
+            if strict_fallback:
+                raise
             return builder(root), None
         code = getattr(error, "sqlite_errorcode", None)
         if _repair and (
@@ -930,17 +1002,26 @@ def reconcile(
                             raise OSError("refusing symlinked STAC cache file")
                         path.unlink(missing_ok=True)
                 return reconcile(
-                    root, builder=builder, _recover=_recover, _repair=False
+                    root,
+                    builder=builder,
+                    _recover=_recover,
+                    _repair=False,
+                    strict_fallback=strict_fallback,
                 )
             except OSError as repair_error:
                 logger.warning(
                     "STAC cache repair failed for %s: %s", root, repair_error
                 )
+        if strict_fallback:
+            return _validated_degraded_index(root, builder, recover=_recover), None
         return _degraded_index(root, builder), None
 
 
 def register(
-    root: Path, *, builder: Callable[[Path], StacIndex] = build_index
+    root: Path,
+    *,
+    builder: Callable[[Path], StacIndex] = build_index,
+    strict_fallback: bool = False,
 ) -> tuple[StacIndex, int | None]:
     """Register an explicit service root and establish its authoritative baseline."""
     root = Path(root).expanduser().resolve()
@@ -950,7 +1031,7 @@ def register(
             pass
     except OSError as error:
         logger.warning("STAC root registration failed: %s", error)
-    return reconcile(root, builder=builder)
+    return reconcile(root, builder=builder, strict_fallback=strict_fallback)
 
 
 def _root(target: Path) -> Path | None:
@@ -1016,7 +1097,9 @@ def forget_index(root: Path, previous: StacIndex) -> None:
             del _indexes[root]
 
 
-def reconcile_if_initialized(root: Path) -> tuple[StacIndex, int | None] | None:
+def reconcile_if_initialized(
+    root: Path, *, strict_fallback: bool = False
+) -> tuple[StacIndex, int | None] | None:
     """Reconcile an existing local index or owned portable catalog, if present."""
     from faninsar.io.stac.catalog import _has_owner_marker
 
@@ -1027,7 +1110,7 @@ def reconcile_if_initialized(root: Path) -> tuple[StacIndex, int | None] | None:
     if (database.is_file() and not database.is_symlink()) or (
         catalog.is_file() and not catalog.is_symlink() and _has_owner_marker(catalog)
     ):
-        return reconcile(root)
+        return reconcile(root, strict_fallback=strict_fallback)
     return None
 
 
