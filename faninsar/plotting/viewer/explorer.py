@@ -8,6 +8,7 @@ from numbers import Real
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
 import numpy as np
 
@@ -296,12 +297,64 @@ class DatasetExplorer:
             )
         self._blank_choices = add_choices
         self.layout = pn.widgets.Select(
-            name="Layout", options=["Horizontal", "Vertical"], value="Horizontal"
+            name="Layout",
+            options=["Horizontal", "Vertical"],
+            value="Horizontal",
+            width=135,
+            margin=0,
         )
+        self.add_panel = pn.widgets.Button(name="+ Add variable", width=125, margin=0)
+        self._watchers.append(
+            (self.add_panel, self.add_panel.on_click(self._add_panel))
+        )
+        self._toolbar = pn.FlexBox(
+            self.layout,
+            self.add_panel,
+            flex_wrap="wrap",
+            justify_content="flex-end",
+            align_items="end",
+            sizing_mode="stretch_width",
+            margin=(0, 0, 8, 0),
+            css_classes=["explorer-toolbar"],
+        )
+        grid_class = f"explorer-grid-{uuid4().hex}"
         self._panel_grid = pn.FlexBox(
+            css_classes=[grid_class],
             sizing_mode="stretch_width",
             flex_wrap="nowrap",
             styles={"overflow-x": "auto"},
+        )
+        self.add_panel.jscallback(
+            clicks="""
+            const find = (root, predicate, found = []) => {
+                for (const element of root.querySelectorAll('*')) {
+                    if (predicate(element)) found.push(element);
+                    if (element.shadowRoot) find(element.shadowRoot, predicate, found);
+                }
+                return found;
+            };
+            const grid = find(document, el => el.classList.contains(GRID_CLASS))[0];
+            if (!grid || !grid.shadowRoot) return;
+            const selectors = () => find(grid.shadowRoot,
+                el => el.classList.contains('explorer-variable'));
+            const initial = selectors().length;
+            const focusWhenReady = () => {
+                const items = selectors();
+                if (items.length <= initial) return;
+                const host = items[items.length - 1];
+                const input = host.shadowRoot?.querySelector('select');
+                if (!input) return;
+                observer.disconnect();
+                clearTimeout(cleanup);
+                host.scrollIntoView({block: 'nearest', inline: 'nearest'});
+                input.focus({preventScroll: true});
+            };
+            const observer = new MutationObserver(() =>
+                requestAnimationFrame(focusWhenReady));
+            const cleanup = setTimeout(() => observer.disconnect(), 30000);
+            observer.observe(grid.shadowRoot, {childList: true, subtree: true});
+            focusWhenReady();
+            """.replace("GRID_CLASS", repr(grid_class))
         )
         self._display_grid = pn.FlexBox(sizing_mode="stretch_width", flex_wrap="wrap")
         is_complex = (
@@ -338,7 +391,7 @@ class DatasetExplorer:
         display_controls = pn.Column(self._display_grid)
         figure_controls = pn.Column(
             pn.Card(
-                pn.Row(self.width, self.height, self.layout),
+                pn.Row(self.width, self.height),
                 title="Canvas size",
                 collapsible=False,
                 margin=(0, 0, 8, 0),
@@ -407,6 +460,7 @@ class DatasetExplorer:
             styles={"position": "sticky", "left": "0", "width": "100cqw"},
         )
         self._content = pn.Column(
+            self._toolbar,
             self._panel_grid,
             self.status,
             sizing_mode="stretch_width",
@@ -635,26 +689,47 @@ class DatasetExplorer:
             value=None,
             width=180,
             margin=(0, 5, 0, 0),
+            css_classes=["explorer-variable"],
         )
-        view.add = pn.widgets.Button(name="Add variable", width=110, margin=0)
-        view.remove = pn.widgets.Button(name="Remove panel", width=120)
+
+        view.remove = pn.widgets.Button(
+            name="Remove panel",
+            description="Remove panel",
+            width=36,
+            margin=0,
+            css_classes=["explorer-remove"],
+            stylesheets=[
+                ".bk-btn { font-size: 0 !important; }"
+                ".bk-btn::after { content: '\\00d7'; font-size: 18px; }"
+            ],
+        )
         view.status = pn.pane.Markdown("")
         plot.sizing_mode = "fixed"
         histogram.sizing_mode = "fixed"
-        view.variable_controls = pn.Row(
-            view.variable, view.add, align="end", margin=0, width_policy="fixed"
-        )
         view.controls = pn.FlexBox(
-            view.variable_controls,
+            view.variable,
             view.remove,
-            flex_wrap="wrap",
-            sizing_mode="stretch_width",
+            flex_wrap="nowrap",
+            justify_content="space-between",
             align_items="end",
+            sizing_mode="stretch_width",
             margin=0,
+            css_classes=["explorer-panel-header"],
         )
         view.canvas = pn.Column(
-            margin=0, width_policy="fixed", styles={"flex": "0 0 auto"}
+            margin=0,
+            width_policy="fixed",
+            styles={"flex": "0 0 auto"},
+            css_classes=["explorer-panel"],
         )
+        view.visual = pn.FlexBox(
+            pn.pane.Bokeh(view.figure),
+            pn.pane.Bokeh(view.histogram),
+            flex_wrap="nowrap",
+            margin=0,
+            css_classes=["explorer-visual"],
+        )
+        view.canvas.objects = [view.controls, view.visual, view.status]
         view.display.sizing_mode = "stretch_width"
         view.display.min_width = min(width, 300)
         view.display.max_width = width
@@ -669,9 +744,6 @@ class DatasetExplorer:
                     "value",
                 ),
             )
-        )
-        self._watchers.append(
-            (view.add, view.add.on_click(lambda _event, v=view: self._add_panel(v)))
         )
         self._watchers.append(
             (
@@ -764,21 +836,14 @@ class DatasetExplorer:
 
     def _rebuild_panel_layout(self) -> None:
         """Arrange each raster with its legend and variable controls."""
-        pn = self._pn
         horizontal = self.layout.value == "Horizontal"
         self._panel_grid.flex_direction = "row" if horizontal else "column"
         for view in self._views:
             view.histogram.width = self.width.value if horizontal else 300
-            visual = (
-                pn.Column(view.figure, view.histogram, margin=0)
-                if horizontal
-                else pn.Row(view.figure, view.histogram, margin=0)
-            )
+            view.visual.flex_direction = "column" if horizontal else "row"
             view.canvas.width = self.width.value + (0 if horizontal else 300)
-            view.variable.width = max(50, min(180, view.canvas.width - 115))
-            view.variable_controls.width = view.variable.width + 115
-            view.canvas.objects = [visual, view.controls, view.status]
-            view.remove.disabled = len(self._views) == 1
+            view.variable.width = max(50, min(180, view.canvas.width - 40))
+            view.remove.visible = len(self._views) > 1
         self._panel_grid.objects = [view.canvas for view in self._views]
         self._display_grid.objects = [view.display for view in self._views]
         self.variable = self._views[0].variable
@@ -788,14 +853,12 @@ class DatasetExplorer:
         if not self._busy and self._valid_dimensions():
             self._rebuild_panel_layout()
 
-    def _add_panel(self, view: Any) -> None:
-        """Insert an empty panel immediately after the selected panel."""
+    def _add_panel(self, _event: Any = None) -> None:
+        """Append an empty panel and focus its selector in the browser."""
         if self._closed:
             return
-        index = self._views.index(view) + 1
-        self.comparison.add_panel(index=index)
+        self.comparison.add_panel()
         self._add_view()
-        self._views.insert(index, self._views.pop())
         self._rebuild_panel_layout()
         self._refresh()
 
