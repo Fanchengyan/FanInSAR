@@ -1,0 +1,517 @@
+"""Recoverable host-local publication of committed STAC metadata (P0110)."""
+
+# ruff: noqa: TRY003, EM101, EM102, TRY301
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import sqlite3
+import threading
+import time
+from contextlib import contextmanager
+from dataclasses import replace
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from faninsar.io.stac.index import (
+    IndexExclusion,
+    StacIndex,
+    _build_collections,
+    _candidate_paths,
+    _generation,
+    _read_candidate,
+    _timestamp,
+    build_index,
+)
+from faninsar.io.stac.normalize import normalize_product
+from faninsar.io.stac.record import StacNormalizationError, StacRecord, TemporalCoverage
+from faninsar.io.storage.product import Product
+from faninsar.logging import setup_logger
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+
+logger = setup_logger(__name__)
+_sessions: set[Path] = set()
+_session_lock = threading.RLock()
+
+
+def _cache(root: Path) -> Path:
+    """Return a private, location-keyed cache directory."""
+    base = Path.home() / ".cache" / "faninsar" / "stac-live"
+    for directory in (base.parent, base):
+        if directory.is_symlink():
+            raise OSError(f"refusing symlinked STAC cache: {directory}")
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if not directory.is_dir() or directory.stat().st_uid != os.getuid():
+            raise OSError(f"untrusted STAC cache: {directory}")
+        directory.chmod(0o700)
+    key = hashlib.sha256(os.fsencode(str(root))).hexdigest()
+    directory = base / key
+    if directory.is_symlink():
+        raise OSError(f"refusing symlinked STAC cache: {directory}")
+    directory.mkdir(mode=0o700, exist_ok=True)
+    if directory.stat().st_uid != os.getuid():
+        raise OSError(f"untrusted STAC cache: {directory}")
+    directory.chmod(0o700)
+    return directory
+
+
+@contextmanager
+def _locked(root: Path) -> Iterator[None]:
+    """Serialize all publishers of one workspace across processes."""
+    import fcntl
+
+    path = _cache(root) / "publisher.lock"
+    descriptor = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+    finally:
+        fcntl.flock(descriptor, fcntl.LOCK_UN)
+        os.close(descriptor)
+
+
+@contextmanager
+def _connect(root: Path) -> Iterator[sqlite3.Connection]:
+    """Open the versioned disposable local cache."""
+    path = _cache(root) / "index.sqlite3"
+    if path.is_symlink():
+        raise OSError(f"refusing symlinked STAC database: {path}")
+    db = sqlite3.connect(path, timeout=30)
+    path.chmod(0o600)
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if version not in (0, 1):
+        db.close()
+        raise ValueError(f"unsupported STAC cache version: {version}")
+    db.executescript("""
+        CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS candidates
+            (path TEXT PRIMARY KEY, write_id TEXT, item TEXT, inputs TEXT);
+        CREATE TABLE IF NOT EXISTS dependencies
+            (path TEXT NOT NULL, write_id TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS dependency_write_id ON dependencies(write_id);
+        CREATE INDEX IF NOT EXISTS candidate_write_id ON candidates(write_id);
+        CREATE TABLE IF NOT EXISTS records (id TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS exclusions
+            (path TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS changes
+            (revision INTEGER NOT NULL, id TEXT NOT NULL, value TEXT,
+             PRIMARY KEY(revision, id));
+        CREATE TABLE IF NOT EXISTS intents (path TEXT PRIMARY KEY);
+        PRAGMA user_version=1;
+    """)
+    try:
+        with db:
+            yield db
+    finally:
+        db.close()
+
+
+def _pack(record: StacRecord) -> str:
+    """Serialize a normalized record using strict JSON only."""
+    return json.dumps(
+        {
+            "id": record.public_id,
+            "write_id": record.write_id,
+            "kind": record.kind,
+            "family": record.family,
+            "path": record.source_relative_path,
+            "start": record.temporal.start.isoformat(),
+            "end": record.temporal.end.isoformat(),
+            "precision": record.temporal.precision,
+            "bbox": record.bbox,
+            "item": record.as_item(),
+            "assets": {key: str(value) for key, value in record.asset_paths.items()},
+        },
+        allow_nan=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+
+
+def _unpack(root: Path, value: str) -> StacRecord:
+    """Restore a strict-JSON record, rejecting paths outside the workspace."""
+    data = json.loads(value)
+    product = root / data["path"]
+    if product.resolve() != product or not product.is_relative_to(root):
+        raise ValueError("unsafe cached product path")
+    assets = {key: Path(path) for key, path in data["assets"].items()}
+    if any(path.parent != product for path in assets.values()):
+        raise ValueError("unsafe cached asset path")
+    bbox = data["bbox"]
+    return StacRecord(
+        data["id"],
+        data["write_id"],
+        data["kind"],
+        data["family"],
+        product / "item.json",
+        data["path"],
+        None,
+        TemporalCoverage(
+            datetime.fromisoformat(data["start"]),
+            datetime.fromisoformat(data["end"]),
+            data["precision"],
+        ),
+        tuple(bbox) if bbox is not None else None,
+        data["item"],
+        assets,
+    )
+
+
+def _assemble(
+    root: Path, records: list[StacRecord], exclusions: list[IndexExclusion]
+) -> StacIndex:
+    """Derive deterministic collections and generation from record values."""
+    records.sort(key=lambda record: record.public_id)
+    collections = _build_collections(records)
+    families = {entry.family: entry.collection_id for entry in collections}
+    records = [
+        replace(record, collection_id=collection_id)
+        if record.collection_id != collection_id
+        else record
+        for record in records
+        for collection_id in [
+            families.get(record.family) if record.bbox is not None else None
+        ]
+    ]
+    exclusions.sort(
+        key=lambda item: (item.source_relative_path, item.reason, item.detail)
+    )
+    return StacIndex(
+        _generation(records),
+        _timestamp(datetime.now(UTC)),
+        root,
+        tuple(records),
+        collections,
+        tuple(exclusions),
+    )
+
+
+def _load(root: Path, db: sqlite3.Connection) -> StacIndex:
+    """Load one consistent cached generation."""
+    records = [
+        _unpack(root, value) for (value,) in db.execute("SELECT value FROM records")
+    ]
+    exclusions = [
+        IndexExclusion(**json.loads(value))
+        for (value,) in db.execute("SELECT value FROM exclusions")
+    ]
+    return _assemble(root, records, exclusions)
+
+
+def _revision(db: sqlite3.Connection) -> int:
+    row = db.execute("SELECT value FROM metadata WHERE key='revision'").fetchone()
+    return int(row[0]) if row else 0
+
+
+def _store(root: Path, db: sqlite3.Connection, index: StacIndex, *, full: bool) -> int:
+    """Store an authoritative generation and its change log."""
+    old = dict(db.execute("SELECT id,value FROM records"))
+    new = {record.public_id: _pack(record) for record in index.records}
+    revision = max(_revision(db) + 1, time.time_ns())
+    changed = old.keys() | new.keys()
+    for key in changed:
+        if old.get(key) == new.get(key):
+            continue
+        value = new.get(key)
+        db.execute("INSERT INTO changes VALUES (?,?,?)", (revision, key, value))
+        if value is None:
+            db.execute("DELETE FROM records WHERE id=?", (key,))
+        else:
+            db.execute("INSERT OR REPLACE INTO records VALUES (?,?)", (key, value))
+    db.execute("DELETE FROM exclusions")
+    db.executemany(
+        "INSERT INTO exclusions VALUES (?,?)",
+        [
+            (
+                item.source_relative_path,
+                json.dumps(
+                    {
+                        "source_relative_path": item.source_relative_path,
+                        "reason": item.reason,
+                        "detail": item.detail,
+                    }
+                ),
+            )
+            for item in index.exclusions
+        ],
+    )
+    db.execute(
+        "INSERT OR REPLACE INTO metadata VALUES ('revision',?)", (str(revision),)
+    )
+    if full:
+        db.execute("DELETE FROM candidates")
+        db.execute("DELETE FROM dependencies")
+        for path, supplied in _candidate_paths(root, None):
+            candidate = _read_candidate(path, root, supplied)
+            if isinstance(candidate, IndexExclusion):
+                db.execute(
+                    "INSERT INTO candidates VALUES (?,?,?,?)",
+                    (candidate.source_relative_path, None, None, None),
+                )
+            else:
+                db.executemany(
+                    "INSERT INTO dependencies VALUES (?,?)",
+                    [
+                        (candidate.source_relative_path, value)
+                        for value in candidate.inputs.values()
+                    ],
+                )
+                db.execute(
+                    "INSERT INTO candidates VALUES (?,?,?,?)",
+                    (
+                        candidate.source_relative_path,
+                        candidate.write_id,
+                        json.dumps(candidate.product.item, allow_nan=False),
+                        json.dumps(candidate.inputs),
+                    ),
+                )
+    return revision
+
+
+def _publish(
+    root: Path, previous: StacIndex | None, index: StacIndex, changed: set[str] | None
+) -> None:
+    """Update a previously owned portable export, if present."""
+    from faninsar.io.stac.catalog import publish_catalog_delta
+
+    report = publish_catalog_delta(previous, index, work_dir=root, changed_ids=changed)
+    if report.error:
+        raise OSError(report.error)
+
+
+def reconcile(
+    root: Path,
+    *,
+    builder: Callable[[Path], StacIndex] = build_index,
+    _recover: bool = True,
+) -> tuple[StacIndex, int | None]:
+    """Rebuild from canonical metadata and repair disposable publication state.
+
+    Returns an authoritative in-memory index even if the local cache is unavailable.
+    """
+    root = Path(root).expanduser().resolve()
+    try:
+        if _recover:
+            from faninsar.io.storage.product import recover_interrupted_products
+
+            recover_interrupted_products(root)
+        with _locked(root), _connect(root) as db:
+            index = builder(root)
+            try:
+                previous = _load(root, db) if _revision(db) else None
+            except (ValueError, TypeError, KeyError):
+                previous = None
+            revision = _store(root, db, index, full=True)
+            _publish(root, previous, index, None)
+            db.execute("DELETE FROM intents")
+            with _session_lock:
+                _sessions.add(root)
+            return index, revision
+    except Exception as error:
+        logger.warning("STAC reconciliation degraded for %s: %s", root, error)
+        return builder(root), None
+
+
+def register(root: Path) -> tuple[StacIndex, int | None]:
+    """Register an explicit service root and establish its authoritative baseline."""
+    root = Path(root).expanduser().resolve()
+    try:
+        marker = _cache(root) / "registered"
+        descriptor = os.open(marker, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+        os.close(descriptor)
+    except OSError as error:
+        logger.warning("STAC root registration failed: %s", error)
+    return reconcile(root)
+
+
+def _root(target: Path) -> Path | None:
+    """Locate an actual Stack or an explicitly registered service ancestor."""
+    target = target.absolute()
+    if any(part.startswith(".") for part in target.parts[1:]):
+        return None
+    for parent in (target, *target.parents):
+        marker = parent / "stack.json"
+        if marker.is_file() and not marker.is_symlink():
+            return parent.resolve()
+        from faninsar.io.stac.catalog import _has_owner_marker
+
+        catalog = parent / "catalog.json"
+        if (
+            catalog.is_file()
+            and not catalog.is_symlink()
+            and _has_owner_marker(catalog)
+        ):
+            return parent.resolve()
+        try:
+            key = hashlib.sha256(os.fsencode(str(parent.resolve()))).hexdigest()
+            registered = (
+                Path.home() / ".cache" / "faninsar" / "stac-live" / key / "registered"
+            )
+            if registered.is_file() and not registered.is_symlink():
+                return parent.resolve()
+        except OSError:
+            return None
+    return None
+
+
+def ensure_session(target: Path) -> None:
+    """Recover a new writer session before acquiring its target lock."""
+    try:
+        root = _root(Path(target))
+        if root is None:
+            return
+        with _session_lock:
+            needs_baseline = root not in _sessions
+        if needs_baseline:
+            reconcile(root)
+    except Exception as error:
+        logger.warning("STAC session recovery failed for %s: %s", target, error)
+
+
+@contextmanager
+def publication(target: Path) -> Iterator[None]:
+    """Record an intent and publish a successful canonical mutation.
+
+    Derived-state failures are logged independently of the scientific operation.
+    """
+    target = Path(target).absolute()
+    try:
+        root = _root(target)
+    except Exception as error:
+        logger.warning("STAC root discovery failed for %s: %s", target, error)
+        root = None
+    if root is None:
+        yield
+        return
+    with _session_lock:
+        needs_baseline = root not in _sessions
+    if needs_baseline:
+        reconcile(root, _recover=False)
+    relative = target.relative_to(root).as_posix()
+    try:
+        with _locked(root), _connect(root) as db:
+            db.execute("INSERT OR REPLACE INTO intents VALUES (?)", (relative,))
+    except Exception as error:
+        logger.warning("STAC publication intent failed for %s: %s", target, error)
+    yield
+    try:
+        _append(root, target)
+    except Exception as error:
+        logger.warning("STAC publication failed for %s: %s", target, error)
+
+
+def _append(root: Path, target: Path) -> None:
+    """Publish a safe append, falling back to a full authoritative rebuild."""
+    fallback = False
+    with _locked(root), _connect(root) as db:
+        candidate = _read_candidate(target, root)
+        relative = target.relative_to(root).as_posix()
+        if (
+            isinstance(candidate, IndexExclusion)
+            or not _revision(db)
+            or db.execute(
+                "SELECT 1 FROM candidates WHERE path=? OR write_id=?",
+                (relative, candidate.write_id),
+            ).fetchone()
+            or db.execute(
+                "SELECT 1 FROM dependencies WHERE write_id=? LIMIT 1",
+                (candidate.write_id,),
+            ).fetchone()
+        ):
+            fallback = True
+        else:
+            previous = _load(root, db)
+            dependencies: dict[str, Product] = {}
+            pending = list(candidate.inputs.values())
+            while pending:
+                identity = pending.pop()
+                if identity in dependencies:
+                    continue
+                rows = db.execute(
+                    "SELECT path,item,inputs FROM candidates WHERE write_id=?",
+                    (identity,),
+                ).fetchall()
+                if len(rows) != 1:
+                    fallback = True
+                    break
+                path, item, inputs = rows[0]
+                excluded = db.execute(
+                    "SELECT json_extract(value, '$.reason') "
+                    "FROM exclusions WHERE path=?",
+                    (path,),
+                ).fetchone()
+                if excluded and excluded[0] in {"stale", "duplicate-write-id"}:
+                    fallback = True
+                    break
+                dependencies[identity] = Product(root / path, json.loads(item))
+                pending.extend(json.loads(inputs).values())
+            if not fallback:
+                try:
+                    record = normalize_product(
+                        candidate.product,
+                        work_dir=root,
+                        products_by_write_id=dependencies
+                        | {candidate.write_id: candidate.product},
+                    )
+                except StacNormalizationError:
+                    fallback = True
+                else:
+                    index = _assemble(
+                        root, [*previous.records, record], list(previous.exclusions)
+                    )
+                    revision = _store(root, db, index, full=False)
+                    db.execute(
+                        "INSERT INTO candidates VALUES (?,?,?,?)",
+                        (
+                            relative,
+                            candidate.write_id,
+                            json.dumps(candidate.product.item, allow_nan=False),
+                            json.dumps(candidate.inputs),
+                        ),
+                    )
+                    db.executemany(
+                        "INSERT INTO dependencies VALUES (?,?)",
+                        [(relative, value) for value in candidate.inputs.values()],
+                    )
+                    _publish(root, previous, index, {record.public_id})
+                    db.execute("DELETE FROM intents WHERE path=?", (relative,))
+                    logger.debug("Published STAC revision %s", revision)
+    if fallback:
+        reconcile(root, _recover=False)
+
+
+def read_changes(
+    root: Path, previous: StacIndex, revision: int | None
+) -> tuple[StacIndex, int | None]:
+    """Adopt committed row changes while retaining unchanged record objects."""
+    root = Path(root).expanduser().resolve()
+    try:
+        with _connect(root) as db:
+            db.execute("BEGIN")
+            current = _revision(db)
+            if revision is None or not current or revision > current:
+                raise ValueError("STAC revision unavailable")
+            if revision == current:
+                return previous, current
+            records = {record.public_id: record for record in previous.records}
+            for key, value in db.execute(
+                "SELECT id,value FROM changes WHERE revision>? ORDER BY revision",
+                (revision,),
+            ):
+                if value is None:
+                    records.pop(key, None)
+                else:
+                    records[key] = _unpack(root, value)
+            exclusions = [
+                IndexExclusion(**json.loads(value))
+                for (value,) in db.execute("SELECT value FROM exclusions")
+            ]
+            return _assemble(root, list(records.values()), exclusions), current
+    except Exception as error:
+        logger.warning("STAC change feed degraded for %s: %s", root, error)
+        return reconcile(root)
