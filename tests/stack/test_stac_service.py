@@ -10,7 +10,10 @@ from __future__ import annotations
 import http.client
 import json
 import logging
+import shutil
 import socket
+import subprocess
+import sys
 import threading
 import time
 import urllib.parse
@@ -865,6 +868,7 @@ def test_repeated_start_same_workspace_and_actual_port_returns_same_handle(
             "port": first.port,
             "persist_catalog": False,
             "lifecycle": "running",
+            "publication_health": "current-as-of-last-reconciliation",
         }
     finally:
         first.stop()
@@ -1149,3 +1153,61 @@ def test_start_after_stop_begins_waits_and_returns_a_new_live_handle(
         assert not second._stopping.is_set()
     finally:
         second.stop()
+
+
+def test_separate_writer_is_adopted_by_running_http_service(tmp_path: Path) -> None:
+    """A committed product from another process is visible without refresh."""
+    root = tmp_path / "stack"
+    _publish_scene(root, "a", b"first")
+    with stac_service.start_stac_service(
+        root, port=0, persist_catalog=False
+    ) as service:
+        original = _search_ids(service.base_url)
+        script = """
+from pathlib import Path
+import sys
+from faninsar.io.storage.product import publish_product
+root = Path(sys.argv[1])
+def write(path):
+    (path / 'data.bin').write_bytes(b'second')
+    return {'data': {'href': 'data.bin', 'type': 'application/octet-stream'}}
+publish_product(root / 'scenes' / 'b', kind='scene',
+                properties={'faninsar:date': '2024-01-03', 'faninsar:domain': 'radar'},
+                write_payloads=write)
+"""
+        subprocess.run([sys.executable, "-c", script, str(root)], check=True)
+        updated = _search_ids(service.base_url)
+        assert len(original) == 1
+        assert len(updated) == 2
+        assert set(original) < set(updated)
+        assert service.report()["item_count"] == 2
+        assert not (root / "catalog.json").exists()
+
+
+def test_periodic_reconciliation_repairs_unobserved_product(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A running service discovers an unhooked commit without any request."""
+    root = tmp_path / "stack"
+    _publish_scene(root, "a", b"first")
+    monkeypatch.setattr(stac_service, "_RECONCILE_INTERVAL", 0.05)
+    with stac_service.start_stac_service(
+        root, port=0, persist_catalog=False
+    ) as service:
+        source = root / "scenes" / "a"
+        target = root / "scenes" / "b"
+        shutil.copytree(source, target)
+        item_path = target / "item.json"
+        item = json.loads(item_path.read_text())
+        item["id"] = "unobserved"
+        item["properties"]["faninsar:write_id"] = "00000000000000000000000002"
+        item_path.write_text(json.dumps(item))
+        deadline = time.monotonic() + 5
+        while (
+            len(service._state.snapshot().records) != 2 and time.monotonic() < deadline
+        ):
+            time.sleep(0.02)
+        assert len(service._state.snapshot().records) == 2
+        worker = service._reconciler
+    assert worker is not None
+    assert not worker.is_alive()

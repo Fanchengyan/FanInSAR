@@ -93,6 +93,7 @@ _LIFECYCLE_RUNNING = "running"
 _LIFECYCLE_STOPPING = "stopping"
 _LIFECYCLE_FAILED = "failed"
 _ZARR_METADATA_NAMES = ("zarr.json", ".zarray", ".zgroup")
+_RECONCILE_INTERVAL = 60.0
 _JSON_METADATA_SUFFIXES = frozenset({".zarray", ".zgroup", ".zattrs"})
 
 # AppKey instances are initialized once when the optional server is built.
@@ -109,13 +110,14 @@ _GEOREF_KEY: Any = None
 _RADAR_KEY: Any = None
 _STACK_KEY: Any = None
 _DERIVED_SEMAPHORE_KEY: Any = None
+_SERVICE_KEY: Any = None
 
 
 def _initialize_app_keys(web: Any) -> None:
     """Create stable aiohttp application keys without importing it eagerly."""
     global _APP_KEYS_READY, _WEB_KEY, _IO_KEY, _STATE_KEY, _WORK_DIR_KEY  # noqa: PLW0603
     global _BASE_URL_KEY, _GEOREF_KEY, _RADAR_KEY, _STACK_KEY  # noqa: PLW0603
-    global _DERIVED_SEMAPHORE_KEY  # noqa: PLW0603
+    global _DERIVED_SEMAPHORE_KEY, _SERVICE_KEY  # noqa: PLW0603
     with _APP_KEYS_LOCK:
         if _APP_KEYS_READY:
             return
@@ -128,6 +130,7 @@ def _initialize_app_keys(web: Any) -> None:
         _RADAR_KEY = web.AppKey("faninsar:stac:radar")
         _STACK_KEY = web.AppKey("faninsar:stac:stack")
         _DERIVED_SEMAPHORE_KEY = web.AppKey("faninsar:stac:derived-semaphore")
+        _SERVICE_KEY = web.AppKey("faninsar:stac:service")
         _APP_KEYS_READY = True
 
 
@@ -1412,6 +1415,10 @@ async def _error_middleware(request: Any, handler: Any) -> Any:
     """Map service errors to JSON responses without leaking tracebacks."""
     web = request.app[_WEB_KEY]
     try:
+        holder = request.app.get(_SERVICE_KEY)
+        service = holder[0] if holder is not None else None
+        if service is not None:
+            await asyncio.to_thread(service._adopt_changes)
         return await handler(request)
     except _ApiError as error:
         return _json_response(
@@ -3202,6 +3209,7 @@ def _create_app(
     app[_WORK_DIR_KEY] = work_dir
     app[_BASE_URL_KEY] = base_url
     app[_STACK_KEY] = stack
+    app[_SERVICE_KEY] = [None]
     app[_DERIVED_SEMAPHORE_KEY] = asyncio.Semaphore(4)
     app[_GEOREF_KEY] = georef.GeorefProvider(
         open_metadata=lambda record, asset_key: _read_native_zarr_metadata(
@@ -3286,6 +3294,7 @@ class _IndexState:
         self._lock = threading.Lock()
         self._work_dir = work_dir
         self._index = index
+        self._capture_cache: dict[str, tuple[Any, int, int, int, int, dict, list]] = {}
         self._assets, self._errors = self._capture(index)
         self._epoch = secrets.token_hex(16)
         self._derived_failures: set[str] = set()
@@ -3293,13 +3302,32 @@ class _IndexState:
 
     def _capture(self, index: Any) -> tuple[dict, dict]:
         """Capture key identities once, bounded across the whole generation."""
+        return self._capture_records(index)
+
+    def _capture_records(self, index: Any) -> tuple[dict, dict]:
+        """Reuse unchanged records when their global inventory charges match."""
         from faninsar.interferograms.readers._stac_derived_sources import _array_info
 
         assets: dict[str, dict[str, _DerivedAssetSnapshot]] = {}
         errors: dict[str, list[dict[str, str]]] = {}
         total = 0
         total_bytes = 0
+        old_cache = self._capture_cache
+        new_cache = {}
         for record in index.records:
+            record_id = str(record.public_id)
+            cached = old_cache.get(record_id)
+            if (
+                cached is not None
+                and cached[0] is record
+                and cached[1:3] == (total, total_bytes)
+            ):
+                _, _, _, total, total_bytes, pinned, failures = cached
+                assets[record_id] = pinned
+                errors[record_id] = failures
+                new_cache[record_id] = cached
+                continue
+            start_total, start_bytes = total, total_bytes
             pinned = {}
             failures = []
             documents = {}
@@ -3308,10 +3336,20 @@ class _IndexState:
                 continue
             if total >= _MAX_DERIVED_KEYS or total_bytes >= _MAX_DERIVED_KEY_BYTES:
                 assets[str(record.public_id)] = {}
-                errors[str(record.public_id)] = [
+                failures = [
                     {"source_asset": key, "reason": "zarr-inventory-limit"}
                     for key in keys
                 ]
+                errors[record_id] = failures
+                new_cache[record_id] = (
+                    record,
+                    start_total,
+                    start_bytes,
+                    total,
+                    total_bytes,
+                    {},
+                    failures,
+                )
                 continue
             receipt = _derived_receipt_fingerprint(self._work_dir, record)
             product_fd = None
@@ -3410,6 +3448,16 @@ class _IndexState:
                     )
             assets[str(record.public_id)] = pinned
             errors[str(record.public_id)] = failures
+            new_cache[record_id] = (
+                record,
+                start_total,
+                start_bytes,
+                total,
+                total_bytes,
+                pinned,
+                failures,
+            )
+        self._capture_cache = new_cache
         return assets, errors
 
     def snapshot(self) -> Any:
@@ -3454,7 +3502,7 @@ class _IndexState:
 
     def swap(self, index: Any) -> None:
         """Capture a new generation before atomically replacing the snapshot."""
-        assets, errors = self._capture(index)
+        assets, errors = self._capture_records(index)
         with self._lock:
             self._index = index
             self._assets = assets
@@ -3633,6 +3681,85 @@ class StackStacService:
         self._persist_catalog = persist_catalog
         self._lock = threading.Lock()
         self._stopping = threading.Event()
+        self._update_lock = threading.Lock()
+        self._live_revision: int | None = None
+        self._reconciler: threading.Thread | None = None
+
+    def _start_live(self) -> None:
+        """Establish a recoverable baseline and start independent reconciliation."""
+        from faninsar.io.stac import live
+
+        index, revision = live.register(self._work_dir, builder=self._io.build_index)
+        self._live_revision = revision
+        if index.generation != self._state.snapshot().generation:
+            self._adopt(index)
+        self._reconciler = threading.Thread(
+            target=self._reconcile_loop, name="faninsar-stac-reconcile", daemon=True
+        )
+        self._reconciler.start()
+
+    def _adopt(self, index: Any) -> None:
+        """Publish a consistent service view for an indexed generation."""
+        self._state.swap(index)
+        provider = self._runtime._app.get(_RADAR_KEY)
+        if provider is not None:
+            provider.advance(index)
+        persistence = self._io.catalog_report(
+            requested=self._persist_catalog,
+            persisted=self._persist_catalog and self._live_revision is not None,
+            generation=index.generation,
+            catalog_path=self._work_dir / "catalog.json"
+            if self._persist_catalog
+            else None,
+            error="publication state is degraded"
+            if self._live_revision is None
+            else None,
+        )
+        with self._lock:
+            self._report = _build_report(index, persistence)
+
+    def _adopt_changes(self) -> None:
+        """Read a committed revision without waiting for a periodic scan."""
+        from faninsar.io.stac import live
+
+        if not self._update_lock.acquire(blocking=False):
+            return
+        try:
+            previous = self._state.snapshot()
+            index, revision = live.read_changes(
+                self._work_dir, previous, self._live_revision
+            )
+            self._live_revision = revision
+            if index is not previous:
+                self._adopt(index)
+        except Exception:
+            logger.exception("STAC live update failed for %s", self._work_dir)
+        finally:
+            self._update_lock.release()
+
+    def _reconcile_loop(self) -> None:
+        """Repair missed publications independently of requests."""
+        from faninsar.io.stac import live
+
+        while not self._stopping.wait(_RECONCILE_INTERVAL):
+            if not self._update_lock.acquire(blocking=False):
+                continue
+            try:
+                previous = self._state.snapshot()
+                index, revision = live.reconcile(
+                    self._work_dir, builder=self._io.build_index
+                )
+                if revision is not None and self._live_revision is not None:
+                    index, revision = live.read_changes(
+                        self._work_dir, previous, self._live_revision
+                    )
+                self._live_revision = revision
+                if index is not previous:
+                    self._adopt(index)
+            except Exception:
+                logger.exception("STAC reconciliation failed for %s", self._work_dir)
+            finally:
+                self._update_lock.release()
 
     @property
     def base_url(self) -> str:
@@ -3678,20 +3805,24 @@ class StackStacService:
                 self._report.generation,
                 RuntimeError("STAC service is stopped"),
             )
-        previous = self._state.snapshot()
-        try:
-            index = self._io.build_index(self._work_dir)
-        except Exception as error:
-            raise StacRefreshError(previous.generation, error) from error
-        persistence = self._persist(index)
-        self._state.swap(index)
-        provider = self._runtime._app.get(_RADAR_KEY)
-        if provider is not None:
-            provider.advance(index)
-        report = _build_report(index, persistence)
-        with self._lock:
-            self._report = report
-        return report
+        with self._update_lock:
+            previous = self._state.snapshot()
+            try:
+                index = self._io.build_index(self._work_dir)
+            except Exception as error:
+                raise StacRefreshError(previous.generation, error) from error
+            persistence = self._persist(index)
+            self._state.swap(index)
+            from faninsar.io.stac.live import forget_index
+
+            forget_index(self._work_dir, previous)
+            provider = self._runtime._app.get(_RADAR_KEY)
+            if provider is not None:
+                provider.advance(index)
+            report = _build_report(index, persistence)
+            with self._lock:
+                self._report = report
+            return report
 
     def _persist(self, index: Any) -> Any:
         """Persist one generated index, tolerating a reported write failure."""
@@ -3709,6 +3840,8 @@ class StackStacService:
 
     def report(self) -> dict[str, Any]:
         """Return the latest refresh outcome and effective service identity."""
+        if not self._stopping.is_set():
+            self._adopt_changes()
         with self._lock:
             document = self._report.as_dict()
         document["service"] = {
@@ -3717,6 +3850,9 @@ class StackStacService:
             "port": self._port,
             "persist_catalog": self._persist_catalog,
             "lifecycle": self._lifecycle_state(),
+            "publication_health": "degraded"
+            if self._live_revision is None
+            else "current-as-of-last-reconciliation",
         }
         _strict_dumps(document)
         return document
@@ -3742,6 +3878,8 @@ class StackStacService:
         self._stopping.set()
         registration = _begin_stop(self)
         self._runtime.stop()
+        if self._reconciler is not None:
+            self._reconciler.join(_STOP_TIMEOUT)
         terminated = self._runtime.is_terminated()
         if registration is not None:
             _finish_stop(registration, terminated)
@@ -3922,6 +4060,8 @@ def start_stac_service(
             report=report,
             persist_catalog=persist_catalog,
         )
+        service._start_live()
+        app[_SERVICE_KEY][0] = service
         print(  # noqa: T201
             f"FanInSAR STAC Catalog: {base_url}/catalog.json", flush=True
         )

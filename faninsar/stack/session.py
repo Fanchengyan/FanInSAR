@@ -4050,6 +4050,9 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, ABC):
         from faninsar.stack.workspace import open_intent
 
         root = Path(work_dir)
+        from faninsar.io.stac.live import reconcile_if_initialized
+
+        reconcile_if_initialized(root)
         intent = open_intent(root, verification=verification, on_error=on_error)
         runtime_fields = UNSAVED_FIELDS - {"extra"}
         unknown = set(runtime) - runtime_fields - {"scene_provider"}

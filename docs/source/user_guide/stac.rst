@@ -30,8 +30,8 @@ has been attempted. Copy either printed address into a STAC client or browser.
 A failed startup prints no address.
 
 Pass ``port=0`` to let the operating system assign a free port. The returned
-handle and the printed URLs always report the assigned port. Call
-``service.refresh()`` after new products are committed and ``service.stop()``
+handle and the printed URLs always report the assigned port. Committed managed products become visible automatically. Call
+``service.refresh()`` to request a full rebuild and ``service.stop()``
 to stop the server; ``stop()`` is idempotent and ``wait()`` blocks until the
 server stops.
 
@@ -104,7 +104,7 @@ Committed ``geocoded`` children appear as their own Items with true geographic
 geometry and the scientific family and observation coverage of their recorded
 source input. Committed products remain distinct from lazy geographic previews. Committed
 geocoded products already in the workspace are visible, and a newly committed child
-appears after ``refresh()``. In-memory or uncommitted results are not served.
+appears automatically after its canonical commit. In-memory or uncommitted results are not served.
 
 The geographic family entry opens its real extent-backed Collection directly
 when all of that family's geographic Items belong to it. This avoids a separate
@@ -131,19 +131,31 @@ write a portable derived tree under the work directory::
 The tree uses relative hrefs, including valid ``../`` pointers to original
 persisted assets; it does not advertise live-only lazy or virtual URLs. Payloads
 are not copied, canonical Items are not edited, and the tree
-is written only after the service binds successfully. It is not written on
-every product commit.
+is initially written only after the service binds successfully. Once owned,
+it is updated on managed product commits even while the service is stopped.
 
 ``catalog.json`` and ``stac/`` are disposable derived views, never scientific
 commit truth. Refresh swaps the in-memory index atomically and retains the
 previous good index if a rebuild fails. If a product is overwritten, its old
-public id disappears after ``refresh()``. Before refresh, old asset URLs fail
+public id disappears when the committed update is adopted. Before adoption, old asset URLs fail
 rather than returning replacement bytes because every request revalidates the
 source write id and the opened file identity. The service makes no
 cross-request snapshot guarantee without retained product generations.
 
-``persist_catalog=False`` performs no derived filesystem writes, creates no
-``catalog.json`` or ``stac/``, and works on a read-only workspace.
+``persist_catalog=False`` does not create a portable catalog. An already-owned
+catalog remains enabled and is updated by managed commits regardless of this
+setting. Without an owned catalog, no portable files are written in the
+workspace; the reconstructible index is stored in a host-local cache.
+
+A running service checks for committed revisions on requests and independently
+reconciles canonical metadata every 60 seconds. The latter repairs missed
+notifications and interrupted publication. A managed reopen also repairs an
+initialized catalog. Portable files are individually replaced atomically; a
+crash between replacements can leave a mixed tree until a managed process
+reconciles it. If no managed process is running, static readers may see that
+mixed state until the next managed open or write. The 60-second interval is
+not a universal wall-clock guarantee: a pass, publication, scheduling, and
+filesystem access also take time.
 
 Formats and clients
 -------------------
@@ -341,7 +353,7 @@ unsupported scalar type leaves the native asset unchanged and adds a stable
 ``/radar/`` route returns ``404`` rather than fabricating a preview. A backend
 geolocation cap is reported as ``503``; the failed preview is then omitted
 from discovery until refresh or a source fingerprint change. Geometry assets added while a scene
-write id is preserved require ``refresh()`` and are detected by a current
+write id is preserved are detected during reconciliation and by a current
 receipt/asset fingerprint, not by the index generation or a permanent negative
 cache. Stale source or Reference-map receipts make existing preview URLs fail
 with ``404``.
