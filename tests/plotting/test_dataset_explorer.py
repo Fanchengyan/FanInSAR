@@ -861,11 +861,9 @@ def test_palette_filters_and_export_options(monkeypatch, tmp_path):
         payload = viewer.export_download.callback()
         assert isinstance(payload, io.BytesIO)
         assert Image.open(payload).size == (4, 3)
-        export_document, options = calls[-1]
-        layout = export_document.roots[0]
-        assert "document_ready" in export_document.callbacks.js_event_callbacks
+        layout, options = calls[-1]
         assert layout.children[0].children[0] is not original
-        assert layout.children[0].children[0].toolbar_location is None
+        assert layout.children[0].children[0].toolbar.styles["visibility"] == "hidden"
         assert original.toolbar_location is not None
         assert original.document is document
         viewer.timeline.value = 1

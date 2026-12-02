@@ -754,8 +754,6 @@ class DatasetExplorer:
             logger.exception(message)
             raise ImportError(message) from exc
         from bokeh.core.serialization import Deserializer, Serializer
-        from bokeh.document import Document
-        from bokeh.events import DocumentReady
         from bokeh.io.export import get_screenshot_as_png
         from bokeh.layouts import column, row
 
@@ -768,13 +766,10 @@ class DatasetExplorer:
             Serializer(deferred=False).serialize(graphs)
         )
         for plots in copies:
-            plots[0].toolbar_location = None
+            # Preserve the live frame gutters while hiding toolbar controls.
+            plots[0].toolbar.styles = {"visibility": "hidden"}
         layout = row(*(column(*plots) for plots in copies))
-        document = Document()
-        document.add_root(layout)
-        fit = copies[0][0].x_range.js_property_callbacks["change:start"][0]
-        document.js_on_event(DocumentReady, fit)
-        result = get_screenshot_as_png(document, scale_factor=scale_factor)
+        result = get_screenshot_as_png(layout, scale_factor=scale_factor)
         buffer = BytesIO()
         result.save(buffer, format="PNG")
         buffer.seek(0)
