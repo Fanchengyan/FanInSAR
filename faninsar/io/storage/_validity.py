@@ -94,7 +94,7 @@ def prepare_raster(
     if array.dtype.kind in "fc" and bool(np.any(support & ~finite)):
         reject_invalid_state(f"{name} supported floating samples must be finite")
     payload = np.zeros_like(array)
-    payload[support] = array[support]
+    np.copyto(payload, array, where=support)
     return payload, support
 
 
@@ -132,10 +132,10 @@ def compact_labels(
     if array.ndim == 0 or array.dtype.kind not in "iu" or array.dtype.kind == "b":
         reject_invalid_state(f"{name} labels must be a non-scalar integer array")
     support = _as_boolean_mask(valid_mask, array.shape, name=name)
-    supported = array[support]
-    if array.dtype.kind == "i" and supported.size and bool(np.any(supported < 0)):
+    minimum = int(np.min(array, where=support, initial=0))
+    if array.dtype.kind == "i" and minimum < 0:
         reject_invalid_state(f"{name} supported labels must be non-negative")
-    maximum = int(supported.max()) if supported.size else 0
+    maximum = int(np.max(array, where=support, initial=0))
     if maximum <= np.iinfo(np.uint8).max:
         dtype = np.dtype(np.uint8)
     elif maximum <= np.iinfo(np.uint16).max:
@@ -145,5 +145,5 @@ def compact_labels(
     else:
         dtype = np.dtype(np.uint64)
     payload = np.zeros(array.shape, dtype=dtype)
-    payload[support] = supported
+    np.copyto(payload, array, where=support, casting="unsafe")
     return payload, support

@@ -10,6 +10,8 @@ import numpy as np
 import pytest
 
 from faninsar.core.sar_tools import Look
+from faninsar.interferograms.layers import InterferogramLayers
+from faninsar.io.storage._validity import STORAGE_PROFILE, STORAGE_PROFILE_KEY
 from faninsar.io.storage.ifg_store import (
     IFG_KIND,
     InterferogramArtifactStore,
@@ -18,7 +20,6 @@ from faninsar.io.storage.ifg_store import (
     write_unwrapped_artifact,
 )
 from faninsar.io.storage.product import open_product, verify_product
-from faninsar.interferograms.layers import InterferogramLayers
 from faninsar.processing.errors import InvalidProcessingStateError
 
 if TYPE_CHECKING:
@@ -110,11 +111,12 @@ def test_ifg_artifact_round_trip_records_provenance(tmp_path: Path) -> None:
     item = json.loads((root / "item.json").read_text())
     assert item["properties"]["faninsar:kind"] == "ifg"
     assert item["properties"]["faninsar:inputs"] == _SOURCES
-    assert set(item["assets"]) == {"coherence", "complex"}
+    assert set(item["assets"]) == {"coherence", "complex", "valid_mask"}
     assert sorted(path.name for path in root.iterdir()) == [
         "coherence_ml2x3_20240101-20240113_radar.zarr",
         "complex_ml2x3_20240101-20240113_radar.zarr",
         "item.json",
+        "valid_mask_ml2x3_20240101-20240113_radar.zarr",
     ]
     assert not [path for path in root.parent.iterdir() if path.name.startswith(".")]
 
@@ -126,7 +128,7 @@ def test_read_layer_derives_virtual_layers_and_writes_nothing(tmp_path: Path) ->
         [[1.0 + 2.0j, np.nan + 0.0j], [0.0 + 0.0j, -1.0 + 0.0j]],
         dtype=np.complex64,
     )
-    valid_mask = np.array([[True, True], [True, False]])
+    valid_mask = np.array([[True, False], [True, False]])
     store = _write_base(
         root,
         complex_ifg=complex_ifg,
@@ -144,7 +146,7 @@ def test_read_layer_derives_virtual_layers_and_writes_nothing(tmp_path: Path) ->
     np.testing.assert_array_equal(amplitude, expected_amplitude)
     assert wrapped_phase.dtype == np.float32
     assert amplitude.dtype == np.float32
-    # Zero complex samples keep exact zeros; NaN complex samples propagate NaN.
+    # Zero complex samples keep exact zeros; unsupported samples derive as NaN.
     assert wrapped_phase[1, 0] == 0.0
     assert amplitude[1, 0] == 0.0
     assert np.isnan(wrapped_phase[0, 1]) and np.isnan(amplitude[0, 1])
@@ -171,18 +173,20 @@ def test_read_layer_focus_reads_only_the_requested_payloads(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A focused layer read must not load unrelated payloads."""
-    import faninsar.io.storage.ifg_store as ifg_store_module
+    import faninsar.io.storage.product as product_module
 
     root = _ifg_dir(tmp_path)
     store = _write_base(root, valid_mask=np.ones((2, 3), dtype=bool))
     seen: list[str] = []
-    original = ifg_store_module.read_zarr_array
+    original = product_module.read_zarr_array
 
-    def recording(path: Path) -> np.ndarray:
+    def recording(
+        path: Path, window: tuple[int, int, int, int] | None = None
+    ) -> np.ndarray:
         seen.append(path.name)
-        return original(path)
+        return original(path, window=window)
 
-    monkeypatch.setattr(ifg_store_module, "read_zarr_array", recording)
+    monkeypatch.setattr(product_module, "read_zarr_array", recording)
     store.read_layer("coherence")
     assert seen == ["coherence_ml2x3_20240101-20240113_radar.zarr"]
     seen.clear()
@@ -211,8 +215,7 @@ def test_read_layer_rejects_unknown_missing_and_damaged_layers(
     store = _write_base(root)
     with pytest.raises(InvalidProcessingStateError):
         store.read_layer("phase")
-    with pytest.raises(InvalidProcessingStateError):
-        store.read_layer("valid_mask")
+    np.testing.assert_array_equal(store.read_layer("valid_mask"), np.ones((2, 3)))
 
     without_coherence = _write_base(tmp_path / "bare", coherence=None)
     with pytest.raises(InvalidProcessingStateError):
@@ -546,3 +549,108 @@ def test_earlier_layout_fails_with_rebuild_message(tmp_path: Path) -> None:
     (root / "manifest.json").write_text("{}")
     with pytest.raises(InvalidProcessingStateError, match="item.json"):
         InterferogramArtifactStore.open(root)
+
+
+def test_ifg_storage_profile_writes_one_authoritative_zero_filled_mask(
+    tmp_path: Path,
+) -> None:
+    """Native IFG payloads use their explicit mask instead of sentinels."""
+    root = _ifg_dir(tmp_path)
+    complex_ifg = np.array([[0 + 0j, np.nan + 0j]], dtype=np.complex64)
+    coherence = np.array([[0.0, np.nan]], dtype=np.float32)
+
+    store = _write_base(root, complex_ifg=complex_ifg, coherence=coherence)
+    item = json.loads((root / "item.json").read_text())
+
+    assert item["properties"][STORAGE_PROFILE_KEY] == STORAGE_PROFILE
+    assert set(item["assets"]) == {"complex", "coherence", "valid_mask"}
+    artifact = store.read()
+    np.testing.assert_array_equal(artifact.valid_mask, [[True, False]])
+    np.testing.assert_array_equal(artifact.complex, [[0 + 0j, 0 + 0j]])
+    np.testing.assert_array_equal(artifact.coherence, [[0.0, 0.0]])
+
+
+def test_unwrap_storage_profile_shares_phase_and_label_mask(tmp_path: Path) -> None:
+    """Unwrap payloads retain valid zero without persisting a label sentinel."""
+    store = _write_base(_ifg_dir(tmp_path))
+    write_unwrapped_artifact(
+        store.root,
+        unwrapped_phase=np.array(
+            [[0.0, np.nan, 1.5], [np.nan, 2.5, np.nan]], dtype=np.float32
+        ),
+        connected_components=np.array([[0, -1, 256], [-1, 7, -1]], dtype=np.int64),
+        method="snaphu",
+        method_parameters={},
+        ifg_manifest_digest=store.write_id,
+    )
+
+    unwrap = open_product(unwrap_root(store.root), kind="unwrap")
+    assert unwrap.properties[STORAGE_PROFILE_KEY] == STORAGE_PROFILE
+    assert set(unwrap.assets) == {
+        "connected_components",
+        "unwrapped_phase",
+        "valid_mask",
+    }
+    artifact = store.read_unwrapped()
+    np.testing.assert_array_equal(
+        artifact.valid_mask, [[True, False, True], [False, True, False]]
+    )
+    np.testing.assert_array_equal(
+        artifact.unwrapped_phase, [[0.0, 0.0, 1.5], [0.0, 2.5, 0.0]]
+    )
+    assert artifact.connected_components.dtype == np.dtype(np.uint16)
+    np.testing.assert_array_equal(
+        artifact.connected_components, [[0, 0, 256], [0, 7, 0]]
+    )
+
+
+def test_ifg_open_rejects_a_native_product_without_the_storage_profile(
+    tmp_path: Path,
+) -> None:
+    """Old native IFGs must be regenerated instead of inferring support."""
+    root = _ifg_dir(tmp_path)
+    _write_base(root)
+    item_path = root / "item.json"
+    item = json.loads(item_path.read_text())
+    del item["properties"][STORAGE_PROFILE_KEY]
+    item_path.write_text(json.dumps(item), encoding="utf-8")
+
+    with pytest.raises(InvalidProcessingStateError, match="storage profile"):
+        InterferogramArtifactStore.open(root)
+
+
+def test_ifg_store_rejects_a_replaced_product_handle_before_reading_its_mask(
+    tmp_path: Path,
+) -> None:
+    """A store handle cannot combine a prior phase with a replacement mask."""
+    root = _ifg_dir(tmp_path)
+    store = _write_base(root, valid_mask=np.ones((2, 3), dtype=bool))
+    np.testing.assert_array_equal(store.read_layer("complex"), _ifg_arrays()["complex"])
+    _write_base(
+        root,
+        valid_mask=np.zeros((2, 3), dtype=bool),
+        replace_existing=True,
+    )
+
+    with pytest.raises(InvalidProcessingStateError, match="replaced"):
+        store.read_layer("valid_mask")
+
+
+def test_old_profile_unwrap_is_absent_for_recompute_but_direct_reads_reject(
+    tmp_path: Path,
+) -> None:
+    """An old nested unwrap may be replaced without admitting it for reuse."""
+    store = _write_base(_ifg_dir(tmp_path))
+    _unwrap(store)
+    item_path = unwrap_root(store.root) / "item.json"
+    item = json.loads(item_path.read_text())
+    item["properties"][STORAGE_PROFILE_KEY] = "legacy-sentinel-v0"
+    item_path.write_text(json.dumps(item), encoding="utf-8")
+
+    assert not store.has_unwrapped()
+    with pytest.raises(InvalidProcessingStateError, match="storage profile"):
+        store.unwrap_product()
+    with pytest.raises(InvalidProcessingStateError, match="already exists"):
+        _unwrap(store)
+    _unwrap(store, replace_existing=True)
+    assert store.has_unwrapped()

@@ -211,6 +211,76 @@ def test_inputs_record_upstream_write_ids(tmp_path: Path) -> None:
     assert down.stale_inputs({"reference": replaced}) == ["reference"]
 
 
+def test_read_rejects_a_same_path_product_replaced_between_phase_and_mask(
+    tmp_path: Path,
+) -> None:
+    """A stale Product handle cannot combine assets from two write identities."""
+    target = tmp_path / "ifg"
+    first = publish_product(
+        target,
+        kind="ifg",
+        properties={},
+        write_payloads=_write_arrays(
+            {
+                "phase": np.array([[1.0]], dtype=np.float32),
+                "valid_mask": np.array([[True]], dtype=bool),
+            }
+        ),
+    )
+    np.testing.assert_array_equal(first.read("phase"), [[1.0]])
+    publish_product(
+        target,
+        kind="ifg",
+        properties={},
+        write_payloads=_write_arrays(
+            {
+                "phase": np.array([[2.0]], dtype=np.float32),
+                "valid_mask": np.array([[False]], dtype=bool),
+            }
+        ),
+        overwrite=True,
+    )
+
+    with pytest.raises(InvalidProcessingStateError, match="replaced"):
+        first.read("valid_mask")
+
+
+def test_read_rejects_a_product_replaced_during_asset_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The post-read identity fence discards a raced payload before exposure."""
+    import faninsar.io.storage.product as product_module
+
+    target = tmp_path / "ifg"
+    first = publish_product(
+        target,
+        kind="ifg",
+        properties={},
+        write_payloads=_write_arrays({"phase": np.array([[1.0]], dtype=np.float32)}),
+    )
+    original_read = product_module.read_zarr_array
+
+    def replace_after_read(
+        path: Path, window: tuple[int, int, int, int] | None = None
+    ) -> np.ndarray:
+        array = original_read(path, window=window)
+        publish_product(
+            target,
+            kind="ifg",
+            properties={},
+            write_payloads=_write_arrays(
+                {"phase": np.array([[2.0]], dtype=np.float32)}
+            ),
+            overwrite=True,
+        )
+        return array
+
+    monkeypatch.setattr(product_module, "read_zarr_array", replace_after_read)
+
+    with pytest.raises(InvalidProcessingStateError, match="replaced"):
+        first.read("phase")
+
+
 def test_new_products_omit_file_checksum(tmp_path: Path) -> None:
     """New commits keep write ids and omit a self-computed payload checksum."""
     target = tmp_path / "p"
