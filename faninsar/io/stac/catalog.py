@@ -158,59 +158,51 @@ def publish_catalog_delta(
             or marker_data.get("generation") != previous.generation
         )
         _atomic_document(stac, intent, {"generation": index.generation})
-        expected: set[Path] = set()
+        affected_families: set[str] | None = None
+        if not recovery:
+            assert previous is not None
+            affected_families = {
+                record.family
+                for snapshot in (previous, index)
+                for record in snapshot.records
+                if record.public_id in changed_ids
+            }
+            old_present = browse.populated(browse.members(previous))
+            new_present = browse.populated(browse.members(index))
+            if (len(old_present) > 1) != (len(new_present) > 1):
+                affected_families = None
+        documents: dict[Path, dict[str, Any]] = {}
 
-        def emit(path: Path, document: dict[str, Any]) -> None:
-            if path == marker:
-                return
-            expected.add(path)
-            _atomic_document(stac, path, document, skip_identical=True)
-
-        selected = None if recovery else changed_ids
-
-        # Leaf Items precede all navigation documents that can reference them.
-        def emit_items(path: Path, document: dict[str, Any]) -> None:
-            if path.parent == stac / "items":
-                emit(path, document)
-
-        _write_views(index, root, stac, emit=emit_items, item_ids=selected)
-        navigation: dict[Path, dict[str, Any]] = {}
-
-        def collect_navigation(path: Path, document: dict[str, Any]) -> None:
+        def collect(path: Path, document: dict[str, Any]) -> None:
             if path != marker:
-                navigation[path] = document
+                documents[path] = document
 
         root_doc = _write_views(
-            index, root, stac, emit=collect_navigation, item_ids=set()
+            index,
+            root,
+            stac,
+            emit=collect,
+            item_ids=None if recovery else changed_ids,
+            navigation_families=affected_families,
         )
 
-        def navigation_order(path: Path) -> tuple[int, str]:
-            if path.parent == stac / "collections":
+        def publication_order(path: Path) -> tuple[int, str]:
+            if path.parent == stac / "items":
                 return (0, str(path))
+            if path.parent == stac / "collections":
+                return (1, str(path))
             if path.name == "catalog.json":
-                return (2, str(path))
-            return (1, str(path))
+                return (3, str(path))
+            return (2, str(path))
 
-        for path in sorted(navigation, key=navigation_order):
-            emit(path, navigation[path])
-        # Preserve all expected Item paths even when only a subset was rendered.
-        expected.update(
-            stac / "items" / f"{record.public_id}.json" for record in index.records
-        )
+        for path in sorted(documents, key=publication_order):
+            _atomic_document(stac, path, documents[path], skip_identical=True)
+        expected = _view_paths(index, stac)
         if recovery:
             obsolete = _recovery_files(stac) - expected - {marker, intent}
         else:
-            old_paths: set[Path] = set()
-
-            def collect(path: Path, _document: dict[str, Any]) -> None:
-                old_paths.add(path)
-
-            _write_views(previous, root, stac, emit=collect, item_ids=set())
-            old_paths.update(
-                stac / "items" / f"{record.public_id}.json"
-                for record in previous.records
-            )
-            obsolete = old_paths - expected - {marker}
+            assert previous is not None
+            obsolete = _view_paths(previous, stac) - expected - {marker}
         _atomic_document(stac, marker, _marker_document(index))
         _atomic_document(root, catalog, root_doc, skip_identical=True)
         for path in sorted(obsolete):
@@ -224,6 +216,29 @@ def publish_catalog_delta(
         logger.warning("portable STAC delta was not persisted: %s", error)
         return _failure(index, f"portable catalog update failed: {error}")
     return CatalogPersistenceReport(True, True, index.generation, catalog, None)
+
+
+def _view_paths(index: StacIndex, stac: Path) -> set[Path]:
+    """Describe fixed generated paths without rendering their documents."""
+    members = browse.members(index)
+    present = browse.populated(members)
+    paths = {stac / _MARKER_NAME}
+    paths.update(
+        stac / "items" / f"{record.public_id}.json" for record in index.records
+    )
+    paths.update(
+        stac / "collections" / f"{collection.collection_id}.json"
+        for collection in index.collections
+    )
+    for view in present + (["neutral"] if members["neutral"] else []):
+        if len(present) > 1 and view != "neutral":
+            paths.add(stac / "browse" / view / "catalog.json")
+        for family in {record.family for record in members[view]}:
+            if view == "neutral":
+                paths.add(stac / "catalogs" / f"{family}.json")
+            else:
+                paths.add(stac / "browse" / view / "families" / f"{family}.json")
+    return paths
 
 
 def _validate_components(index: StacIndex) -> None:
@@ -379,6 +394,7 @@ def _write_views(
     *,
     emit: Callable[[Path, dict[str, Any]], None] | None = None,
     item_ids: set[str] | None = None,
+    navigation_families: set[str] | None = None,
 ) -> dict[str, Any]:
     """Write portable coordinate views, Collections and canonical Items."""
     if emit is None:
@@ -459,6 +475,8 @@ def _write_views(
                 document["links"].append(
                     link("child", root_path, family_target(view, family), title=title)
                 )
+            if navigation_families is not None and family not in navigation_families:
+                continue
             parent = (
                 root_path
                 if len(present) == 1 or view == "neutral"
@@ -512,6 +530,11 @@ def _write_views(
                 },
             )
     for collection in index.collections:
+        if (
+            navigation_families is not None
+            and collection.family not in navigation_families
+        ):
+            continue
         path = root / "stac" / "collections" / f"{collection.collection_id}.json"
         collection_doc = render_collection(
             collection, index, LinkTargets.for_disk(work_dir=root, view_path=path)

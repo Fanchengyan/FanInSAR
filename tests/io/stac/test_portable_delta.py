@@ -149,3 +149,65 @@ def test_symlinked_destination_is_rejected(tmp_path: Path) -> None:
     assert not result.persisted
     assert result.error
     assert not list(outside.iterdir())
+
+
+def test_unrelated_large_collection_is_not_rendered_on_scene_append(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Do not rebuild thousands of unrelated Collection member links."""
+    from dataclasses import replace
+
+    base = _record(
+        tmp_path,
+        "ifg-0",
+        family="interferograms",
+        kind="ifg",
+        bbox=(0.0, 0.0, 1.0, 1.0),
+    )
+    records = [replace(base, public_id=f"ifg-{number}") for number in range(8110)]
+    previous = _index(tmp_path, records)
+    scene = _record(tmp_path, "scene")
+    current = _index(tmp_path, [*records, scene], generation="generation-2")
+    original_write = catalog._write_document
+
+    def skip_leaves(path: Path, document: dict[str, Any]) -> None:
+        if path.parent.name != "items":
+            original_write(path, document)
+
+    monkeypatch.setattr(catalog, "_write_document", skip_leaves)
+    assert catalog.write_portable_catalog(previous, work_dir=tmp_path).persisted
+    monkeypatch.setattr(catalog, "_write_document", original_write)
+    seen: list[str] = []
+    original_title = catalog.browse.item_title
+
+    def count_title(record: StacRecord) -> str:
+        seen.append(record.public_id)
+        return original_title(record)
+
+    monkeypatch.setattr(catalog.browse, "item_title", count_title)
+    result = catalog.publish_catalog_delta(
+        previous, current, work_dir=tmp_path, changed_ids={"scene"}
+    )
+    assert result.persisted, result.error
+    assert not any(identifier.startswith("ifg-") for identifier in seen)
+
+
+def test_coordinate_branch_transition_matches_full_export(tmp_path: Path) -> None:
+    """Update unchanged families when their navigation parent changes."""
+    from dataclasses import replace
+
+    geo = _record(tmp_path, "geo", bbox=(0.0, 0.0, 1.0, 1.0))
+    radar = _record(tmp_path, "radar", family="interferograms")
+    radar_item = dict(radar.item)
+    radar_item["properties"] = {**radar.item["properties"], "faninsar:domain": "radar"}
+    radar = replace(radar, item=radar_item)
+    previous = _index(tmp_path, [geo])
+    current = _index(tmp_path, [geo, radar], generation="generation-2")
+    assert catalog.write_portable_catalog(previous, work_dir=tmp_path).persisted
+    result = catalog.publish_catalog_delta(
+        previous, current, work_dir=tmp_path, changed_ids={"radar"}
+    )
+    assert result.persisted, result.error
+    incremental = _documents(tmp_path)
+    assert catalog.write_portable_catalog(current, work_dir=tmp_path).persisted
+    assert incremental == _documents(tmp_path)

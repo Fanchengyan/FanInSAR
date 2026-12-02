@@ -8,6 +8,7 @@ links and asset presentation hrefs; they never change scientific properties.
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -67,17 +68,17 @@ class LinkTargets:
         parent = view.parent
 
         def item(public_id: str) -> str:
-            return _relative_href(
+            return _generated_href(
                 root_dir / "stac" / "items" / f"{public_id}.json", parent
             )
 
         def collection(collection_id: str) -> str:
-            return _relative_href(
+            return _generated_href(
                 root_dir / "stac" / "collections" / f"{collection_id}.json", parent
             )
 
         def family(name: str) -> str:
-            return _relative_href(
+            return _generated_href(
                 root_dir / "stac" / "catalogs" / f"{name}.json", parent
             )
 
@@ -93,8 +94,8 @@ class LinkTargets:
             return _directory_href(href, target)
 
         return cls(
-            root=_relative_href(root_dir / "catalog.json", parent),
-            self=_relative_href(view, parent),
+            root=_generated_href(root_dir / "catalog.json", parent),
+            self=_generated_href(view, parent),
             item=item,
             asset=asset,
             collection=collection,
@@ -322,6 +323,11 @@ def _is_directory_asset(record: StacRecord, key: str) -> bool:
         return Path(record.asset_paths[key]).is_dir()
     except OSError:
         return False
+
+
+def _generated_href(target: Path, start: Path) -> str:
+    """Relativize generated document links without dereferencing their paths."""
+    return Path(os.path.relpath(target, start)).as_posix()
 
 
 def _relative_href(target: Path, start: Path) -> str:
