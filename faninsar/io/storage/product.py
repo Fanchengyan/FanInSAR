@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Self
 
+from faninsar.io.storage._locking import target_lock
 from faninsar.io.storage._zarr_stac import inspect_zarr_array_metadata, read_zarr_array
 from faninsar.logging import setup_logger
 from faninsar.processing.errors import InvalidProcessingStateError, reject_invalid_state
@@ -42,6 +43,7 @@ __all__ = [
     "new_write_id",
     "open_product",
     "publish_product",
+    "recover_interrupted_products",
     "remove_product",
     "verify_product",
 ]
@@ -205,6 +207,41 @@ def _prepare_target(target: Path) -> None:
             _remove_sibling(leftover)
 
 
+def recover_interrupted_products(root: Path) -> None:
+    """Restore interrupted product switches without descending into payloads."""
+    from faninsar.io.stac.index import _PRUNED_DIRECTORY_NAMES, _asset_directory_names
+
+    pending = [Path(root)]
+    while pending:
+        directory = pending.pop()
+        try:
+            entries = list(directory.iterdir())
+        except OSError:
+            continue
+        for entry in entries:
+            if entry.name.startswith(".") and ".aside-" in entry.name:
+                name, _, identity = entry.name[1:].rpartition(".aside-")
+                if name and is_write_id(identity) and not entry.is_symlink():
+                    target = directory / name
+                    with target_lock(target):
+                        _restore_aside_if_missing(target)
+        try:
+            entries = list(directory.iterdir())
+        except OSError:
+            continue
+        pruned = _asset_directory_names(directory / ITEM_NAME)
+        for entry in entries:
+            if (
+                entry.name.startswith(".")
+                or entry.name in pruned
+                or entry.name in _PRUNED_DIRECTORY_NAMES
+                or entry.is_symlink()
+            ):
+                continue
+            if entry.is_dir():
+                pending.append(entry)
+
+
 @dataclass(frozen=True, slots=True)
 class Product:
     """A committed product: its directory and parsed ``item.json``."""
@@ -319,14 +356,23 @@ class ProductWriter:
         self.target = Path(target)
         self.kind = kind
         self.overwrite = overwrite
+        from faninsar.io.stac.live import ensure_session
+
+        ensure_session(self.target)
         self.target.parent.mkdir(parents=True, exist_ok=True)
-        _prepare_target(self.target)
-        if self.target.exists() and not overwrite:
-            reject_invalid_state(
-                f"product already exists: {self.target}; pass overwrite=True"
-            )
-        self.staging = _staging_path(self.target)
-        self.staging.mkdir()
+        self._lock = target_lock(self.target)
+        self._lock.__enter__()
+        try:
+            _prepare_target(self.target)
+            if self.target.exists() and not overwrite:
+                reject_invalid_state(
+                    f"product already exists: {self.target}; pass overwrite=True"
+                )
+            self.staging = _staging_path(self.target)
+            self.staging.mkdir()
+        except BaseException:
+            self._lock.__exit__(None, None, None)
+            raise
         self._assets: dict[str, dict[str, Any]] = {}
         self._closed = False
 
@@ -382,13 +428,16 @@ class ProductWriter:
                 stream.flush()
                 os.fsync(stream.fileno())
             _fsync_directory(self.staging)
-            if self.target.exists():
-                if not self.overwrite:
-                    reject_invalid_state(f"product already exists: {self.target}")
-                aside = self.target.parent / f".{self.target.name}.aside-{write_id}"
-                self.target.rename(aside)
-            self.staging.rename(self.target)
-            _fsync_directory(self.target.parent)
+            from faninsar.io.stac.live import publication
+
+            with publication(self.target):
+                if self.target.exists():
+                    if not self.overwrite:
+                        reject_invalid_state(f"product already exists: {self.target}")
+                    aside = self.target.parent / f".{self.target.name}.aside-{write_id}"
+                    self.target.rename(aside)
+                self.staging.rename(self.target)
+                _fsync_directory(self.target.parent)
         except BaseException:
             if (
                 aside is not None
@@ -407,16 +456,24 @@ class ProductWriter:
                     )
             self.abort()
             raise
-        if aside is not None and aside.exists():
-            _remove_sibling(aside)
-        self._closed = True
+        try:
+            if aside is not None and aside.exists():
+                _remove_sibling(aside)
+        finally:
+            self._closed = True
+            self._lock.__exit__(None, None, None)
         return Product(path=self.target, item=item)
 
     def abort(self) -> None:
         """Remove the staging directory without publishing anything."""
+        if self._closed:
+            return
         self._closed = True
-        if self.staging.exists() or self.staging.is_symlink():
-            _remove_sibling(self.staging)
+        try:
+            if self.staging.exists() or self.staging.is_symlink():
+                _remove_sibling(self.staging)
+        finally:
+            self._lock.__exit__(None, None, None)
 
     def __enter__(self) -> Self:
         """Return the writer."""

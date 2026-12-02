@@ -405,3 +405,108 @@ def test_discover_lists_committed_products_by_kind(tmp_path: Path) -> None:
     publish_product(tmp_path / "c", kind="other", properties={}, write_payloads=writer)
     found = discover_products(tmp_path, kind="scene")
     assert [product.path.name for product in found] == ["a", "b"]
+
+
+def _concurrent_writer(target: Path, entered: object, release: object) -> None:
+    """Hold a real writer open until the parent permits its commit."""
+    with ProductWriter(target, kind="x", overwrite=True) as writer:
+        entered.set()
+        release.wait(10)
+        writer.commit({})
+
+
+def _killed_switch_writer(target: Path, switched: object) -> None:
+    """Pause immediately after moving the old product aside."""
+    original = Path.rename
+
+    def rename(path: Path, destination: Path) -> Path:
+        result = original(path, destination)
+        if ".aside-" in destination.name:
+            switched.set()
+            import time
+
+            time.sleep(30)
+        return result
+
+    Path.rename = rename
+    with ProductWriter(target, kind="x", overwrite=True) as writer:
+        writer.commit({})
+
+
+def test_same_target_writers_serialize_across_processes(tmp_path: Path) -> None:
+    """A second writer cannot remove the first writer's active staging tree."""
+    import multiprocessing
+
+    context = multiprocessing.get_context("spawn")
+    first_entered = context.Event()
+    second_entered = context.Event()
+    first_release = context.Event()
+    second_release = context.Event()
+    target = tmp_path / "p"
+    first = context.Process(
+        target=_concurrent_writer, args=(target, first_entered, first_release)
+    )
+    second = context.Process(
+        target=_concurrent_writer, args=(target, second_entered, second_release)
+    )
+    try:
+        first.start()
+        assert first_entered.wait(20)
+        second.start()
+        assert not second_entered.wait(0.5)
+        first_release.set()
+        assert second_entered.wait(20)
+        second_release.set()
+        first.join(20)
+        second.join(20)
+        assert first.exitcode == second.exitcode == 0
+        assert open_product(target).kind == "x"
+    finally:
+        for process in (first, second):
+            if process.is_alive():
+                process.kill()
+                process.join()
+
+
+def test_recovery_after_process_killed_mid_switch(tmp_path: Path) -> None:
+    """Reconciliation restores the last product after a killed writer."""
+    import multiprocessing
+
+    from faninsar.io.storage.product import recover_interrupted_products
+
+    target = tmp_path / "p"
+    with ProductWriter(target, kind="x") as writer:
+        previous = writer.commit({})
+    context = multiprocessing.get_context("spawn")
+    switched = context.Event()
+    process = context.Process(target=_killed_switch_writer, args=(target, switched))
+    try:
+        process.start()
+        assert switched.wait(20)
+        process.kill()
+        process.join(20)
+        assert not target.exists()
+        recover_interrupted_products(tmp_path)
+        assert open_product(target).write_id == previous.write_id
+    finally:
+        if process.is_alive():
+            process.kill()
+            process.join()
+
+
+def test_recovery_skips_registered_payload_trees(tmp_path: Path) -> None:
+    """Recovery does not interpret payload contents as product siblings."""
+    from faninsar.io.storage.product import recover_interrupted_products
+
+    target = tmp_path / "p"
+    publish_product(
+        target,
+        kind="x",
+        properties={},
+        write_payloads=_write_arrays({"a": np.zeros((1, 1), dtype=np.float32)}),
+    )
+    fake_aside = target / "a.zarr" / ".nested.aside-00000000000000000000000000"
+    fake_aside.mkdir()
+    recover_interrupted_products(tmp_path)
+    assert fake_aside.exists()
+    assert not (fake_aside.parent / "nested").exists()
