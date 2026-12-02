@@ -205,7 +205,13 @@ class DatasetExplorer:
     ) -> None:
         """Initialize the explorer around a shared frame model."""
         import panel as pn
-        from bokeh.models import ColumnDataSource, LinearColorMapper
+        from bokeh.models import (
+            BoxZoomTool,
+            ColumnDataSource,
+            CustomJS,
+            DataRange1d,
+            LinearColorMapper,
+        )
         from bokeh.plotting import figure
 
         from faninsar.plotting.bokeh_colorbar import BokehHistColorbar
@@ -287,14 +293,83 @@ class DatasetExplorer:
                 "height": height,
                 "tools": "pan,wheel_zoom,box_zoom,reset,save",
                 "active_scroll": "wheel_zoom",
+                "match_aspect": True,
             }
+            if not index:
+                figure_options.update(
+                    x_range=DataRange1d(range_padding=0),
+                    y_range=DataRange1d(range_padding=0),
+                )
             if index:
                 figure_options.update(
                     x_range=self._views[0].figure.x_range,
                     y_range=self._views[0].figure.y_range,
                 )
             plot = figure(**figure_options)
-            plot.image(
+            for tool in plot.toolbar.tools:
+                if isinstance(tool, BoxZoomTool):
+                    tool.match_aspect = True
+            if not index:
+                fit = CustomJS(
+                    args={"plot": plot},
+                    module=True,
+                    code="""
+                    let pending = false;
+                    export default function({plot}) {
+                    if (pending) return;
+                    pending = true;
+                    requestAnimationFrame(() => requestAnimationFrame(() => {
+                        pending = false;
+                        const w = plot.inner_width, h = plot.inner_height;
+                        const x = plot.x_range, y = plot.y_range;
+                        const dx = x.end - x.start, dy = y.end - y.start;
+                        if (!(w > 0 && h > 0 && dx > 0 && dy > 0)) return;
+                        const sx = Math.max(dx, dy * w / h);
+                        const sy = Math.max(dy, dx * h / w);
+                        if (Math.abs(sx / dx - 1) > 1e-6) {
+                            const mid = (x.start + x.end) / 2;
+                            x.setv({start: mid - sx / 2, end: mid + sx / 2});
+                        }
+                        if (Math.abs(sy / dy - 1) > 1e-6) {
+                            const mid = (y.start + y.end) / 2;
+                            y.setv({start: mid - sy / 2, end: mid + sy / 2});
+                        }
+                    }));
+                    }
+                """,
+                )
+                resize = CustomJS(
+                    args={"plot": plot},
+                    module=True,
+                    code="""
+                    let pending = false;
+                    export default function({plot}) {
+                    if (pending) return;
+                    const x = plot.x_range, y = plot.y_range;
+                    const width = plot.inner_width, height = plot.inner_height;
+                    if (!(width > 0 && height > 0)) return;
+                    const scale = Math.max((x.end - x.start) / width,
+                                           (y.end - y.start) / height);
+                    const cx = (x.start + x.end) / 2, cy = (y.start + y.end) / 2;
+                    pending = true;
+                    requestAnimationFrame(() => requestAnimationFrame(() => {
+                        pending = false;
+                        if (!(scale > 0 && plot.inner_width > 0 &&
+                              plot.inner_height > 0)) return;
+                        const dx = scale * plot.inner_width;
+                        const dy = scale * plot.inner_height;
+                        x.setv({start: cx - dx / 2, end: cx + dx / 2});
+                        y.setv({start: cy - dy / 2, end: cy + dy / 2});
+                    }));
+                    }
+                """,
+                )
+                for prop in ("width", "height"):
+                    plot.js_on_change(prop, resize)
+                for axis_range in (plot.x_range, plot.y_range):
+                    axis_range.js_on_change("start", fit)
+                    axis_range.js_on_change("end", fit)
+            raster = plot.image(
                 image="image",
                 x="x",
                 y="y",
@@ -303,6 +378,9 @@ class DatasetExplorer:
                 source=source,
                 color_mapper=mapper,
             )
+            if not index:
+                plot.x_range.renderers = [raster]
+                plot.y_range.renderers = [raster]
             plot.scatter(
                 x="x", y="y", color="color", size=8, marker="cross", source=markers
             )
@@ -654,6 +732,8 @@ class DatasetExplorer:
             logger.exception(message)
             raise ImportError(message) from exc
         from bokeh.core.serialization import Deserializer, Serializer
+        from bokeh.document import Document
+        from bokeh.events import DocumentReady
         from bokeh.io.export import get_screenshot_as_png
         from bokeh.layouts import column, row
 
@@ -668,7 +748,11 @@ class DatasetExplorer:
         for plots in copies:
             plots[0].toolbar_location = None
         layout = row(*(column(*plots) for plots in copies))
-        result = get_screenshot_as_png(layout, scale_factor=scale_factor)
+        document = Document()
+        document.add_root(layout)
+        fit = copies[0][0].x_range.js_property_callbacks["change:start"][0]
+        document.js_on_event(DocumentReady, fit)
+        result = get_screenshot_as_png(document, scale_factor=scale_factor)
         buffer = BytesIO()
         result.save(buffer, format="PNG")
         buffer.seek(0)
@@ -939,8 +1023,9 @@ class DatasetExplorer:
                 self.basemap.value,
             )
             if geometry != self._view_geometry:
-                self.figure.x_range.start, self.figure.x_range.end = left, right
-                self.figure.y_range.start, self.figure.y_range.end = bottom, top
+                if self._view_geometry is not None:
+                    self.figure.x_range.start, self.figure.x_range.end = left, right
+                    self.figure.y_range.start, self.figure.y_range.end = bottom, top
                 self._view_geometry = geometry
             if self._categories is None:
                 self.mapper.low, self.mapper.high = frame.vmin, frame.vmax
