@@ -160,6 +160,43 @@ def test_reopen_after_stages_reuses_committed_work(tmp_path: Path) -> None:
     )
 
 
+def test_plan_changes_refresh_product_snapshot(tmp_path: Path) -> None:
+    """Readiness follows the active plan without recomputing existing products."""
+    pair = "20240101_20240113"
+    other = "20240113_20240125"
+    stack = _stack(tmp_path, dates=("20240101", "20240113", "20240125"))
+    stack.prepare_data()
+    stack.form_interferograms(pairs=[pair, other], phase_filter=None)
+    stack.set_plan(pairs=[pair])
+    stack.unwrap(SpatialIRLS())
+    original = stack.product_index
+    assert stack.analysis_ready
+    assert original is not None
+
+    stack.set_plan(pairs=[pair])
+    assert stack.product_index is original
+    with pytest.raises(ValueError, match="endpoints"):
+        stack.set_plan(pairs=["20240101_20241231"])
+    assert stack.product_index is original
+    assert stack.analysis_ready
+
+    stack.set_plan(pairs=[pair, other])
+    assert not stack.analysis_ready
+    assert stack.product_index is None
+    status = stack.status()
+    assert status["analysis_ready"] is False
+    assert status["unwrap"]["missing"] == [other]
+    reopened = Stack.open(stack.config.work_dir)
+    assert not reopened.analysis_ready
+    assert reopened.product_index is None
+
+    stack.set_plan(pairs=[pair])
+    assert stack.analysis_ready
+    assert stack.product_index is not None
+    assert len(stack.product_index.products) == 2
+    assert stack.status()["analysis_ready"] is True
+
+
 def test_reopen_reuses_layout_bound_ifg_without_false_source_mismatch(
     tmp_path: Path,
 ) -> None:

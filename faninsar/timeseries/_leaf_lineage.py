@@ -133,14 +133,42 @@ def unwrap_input_lineage(array: Any, labels: list[str]) -> dict[str, Any]:
             logger=logger,
         )
     versions = []
+    pinned_versions = getattr(source, "_pinned_ifg_versions", {})
     for label in labels:
         product = source._products.get((label,)) or source._products.get(label)
         if product is None:
-            reject(
-                f"IFG version is unavailable for selected pair {label}",
-                ValueError,
-                logger=logger,
+            record = pinned_versions.get(label)
+            if record is None:
+                from faninsar.interferograms.readers._pinned_physical import (
+                    PinnedCollection,
+                )
+
+                if not isinstance(source, PinnedCollection):
+                    reject(
+                        f"IFG version is unavailable for selected pair {label}",
+                        ValueError,
+                        logger=logger,
+                    )
+                # Older named snapshots retain qualified pixels and geometry but
+                # predate exact IFG-version evidence. They remain valid unwrap
+                # inputs; do not manufacture an upstream write id.
+                continue
+            convention = record["phase_convention"]
+            if convention is not None and convention != _CANONICAL:
+                reject(
+                    "stored IFG phase convention contradicts its canonical source",
+                    ValueError,
+                    logger=logger,
+                )
+            versions.append(
+                {
+                    "pair": label,
+                    "ifg_write_id": record["write_id"],
+                    "ifg_inputs": dict(record["inputs"]),
+                    "unwrap_write_id": None,
+                }
             )
+            continue
         convention = product.properties.get("faninsar:phase_convention")
         if convention is not None and convention != _CANONICAL:
             reject(
@@ -156,8 +184,10 @@ def unwrap_input_lineage(array: Any, labels: list[str]) -> dict[str, Any]:
                 "unwrap_write_id": None,
             }
         )
-    return {
+    result = {
         "faninsar:phase_convention": _CANONICAL,
-        "faninsar:source_versions": versions,
         "faninsar:source_reference_acquisition": source._attrs.get("reference"),
     }
+    if len(versions) == len(labels):
+        result["faninsar:source_versions"] = versions
+    return result

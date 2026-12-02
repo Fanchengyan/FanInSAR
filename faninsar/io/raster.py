@@ -133,13 +133,15 @@ def reproject_to_geogrid(
 
     with rasterio.open(src_path) as src:
         src_arr = src.read(1).astype(np.float32)
+        source_valid = src.read_masks(1).astype(bool) & np.isfinite(src_arr)
         src_transform = src.transform
         src_crs = src.crs
-        src_nodata = src.nodata
+    src_arr[~source_valid] = np.nan
 
+    destination_nodata = dst_nodata if dst_nodata is not None else 0
     dst_arr = np.full(
         (dst_height, dst_width),
-        dst_nodata if dst_nodata is not None else 0,
+        destination_nodata,
         dtype=np.dtype(dst_dtype),
     )
     reproject(
@@ -150,9 +152,11 @@ def reproject_to_geogrid(
         dst_transform=dst_transform,
         dst_crs=dst_crs,
         resampling=resampling,
-        src_nodata=src_nodata,
-        dst_nodata=dst_nodata,
+        src_nodata=np.nan,
+        dst_nodata=destination_nodata,
     )
+    if np.issubdtype(dst_arr.dtype, np.floating):
+        dst_arr[~np.isfinite(dst_arr)] = destination_nodata
     return dst_arr
 
 
@@ -193,14 +197,11 @@ def reproject_phase_to_geogrid(
 
     with rasterio.open(src_path) as src:
         src_phi = src.read(1).astype(np.float32)
+        source_valid = src.read_masks(1).astype(bool) & np.isfinite(src_phi)
         src_transform = src.transform
         src_crs = src.crs
-        src_nodata = src.nodata
 
-    invalid = ~np.isfinite(src_phi)
-    if src_nodata is not None:
-        invalid |= src_phi == src_nodata
-    complex_src = np.where(invalid, 0.0 + 0.0j, np.exp(1j * src_phi)).astype(
+    complex_src = np.where(source_valid, np.exp(1j * src_phi), np.nan + 0.0j).astype(
         np.complex64
     )
 
@@ -213,7 +214,7 @@ def reproject_phase_to_geogrid(
         dst_transform=dst_transform,
         dst_crs=dst_crs,
         resampling=resampling,
-        src_nodata=None,
+        src_nodata=np.nan,
         dst_nodata=None,
     )
 

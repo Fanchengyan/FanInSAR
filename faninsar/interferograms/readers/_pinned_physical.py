@@ -44,6 +44,7 @@ class PinnedCollection(IndexedCollection):
         result._pinned_layout = self._pinned_layout
         result._pinned_lineage = self._pinned_lineage
         result._pinned_pairs = self._pinned_pairs
+        result._pinned_ifg_versions = self._pinned_ifg_versions
         result._pinned_dataset = self._pinned_dataset
         result._pinned_supports = self._pinned_supports
         return result
@@ -55,6 +56,7 @@ class PinnedCollection(IndexedCollection):
         result._pinned_layout = self._pinned_layout
         result._pinned_lineage = self._pinned_lineage
         result._pinned_pairs = self._pinned_pairs
+        result._pinned_ifg_versions = self._pinned_ifg_versions
         result._pinned_dataset = self._pinned_dataset
         result._pinned_supports = self._pinned_supports
         return result
@@ -80,6 +82,78 @@ class PinnedCollection(IndexedCollection):
         result._layout_generation = None
         result._pinned_layout = None
         return result
+
+
+def _capture_ifg_versions(source: IndexedCollection) -> list[dict[str, Any]]:
+    """Capture committed IFG identities for a selected immutable view."""
+    if source._family != "interferogram" or "pairs" not in source._obs_dims:
+        return []
+    pair_position = source._obs_dims.index("pairs")
+    labels = list(dict.fromkeys(str(key[pair_position]) for key in source._obs_keys))
+    retained = getattr(source, "_pinned_ifg_versions", {})
+    if retained:
+        records = [dict(retained[label]) for label in labels if label in retained]
+        return records if len(records) == len(labels) else []
+    records: dict[str, dict[str, Any]] = {}
+    for key in source._obs_keys:
+        label = str(key[pair_position])
+        product = (
+            source._products.get(key)
+            or source._products.get((label,))
+            or source._products.get(label)
+        )
+        if product is None:
+            return []
+        record = {
+            "pair": label,
+            "write_id": product.write_id,
+            "inputs": product.inputs,
+            "phase_convention": product.properties.get("faninsar:phase_convention"),
+        }
+        previous = records.setdefault(label, record)
+        if previous != record:
+            return []
+    return list(records.values())
+
+
+def _restore_ifg_versions(evidence: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Validate persisted IFG identities without resolving mutable products."""
+    records = evidence.get("ifg_versions")
+    if records is None:
+        return {}
+    if evidence["family"] != "interferogram" or not isinstance(records, list):
+        reject_invalid_state("invalid stored IFG version evidence")
+    from faninsar.io.storage.product import is_write_id
+
+    restored: dict[str, dict[str, Any]] = {}
+    for record in records:
+        if (
+            not isinstance(record, dict)
+            or set(record) != {"pair", "write_id", "inputs", "phase_convention"}
+            or not isinstance(record["pair"], str)
+            or not record["pair"]
+            or not is_write_id(record["write_id"])
+            or not isinstance(record["inputs"], dict)
+            or record["phase_convention"]
+            not in {
+                None,
+                "primary_minus_secondary",
+                "secondary_minus_primary",
+            }
+            or any(
+                not isinstance(name, str) or not is_write_id(write_id)
+                for name, write_id in record["inputs"].items()
+            )
+            or record["pair"] in restored
+        ):
+            reject_invalid_state("invalid stored IFG version evidence")
+        restored[record["pair"]] = {
+            "pair": record["pair"],
+            "write_id": record["write_id"],
+            "inputs": dict(record["inputs"]),
+            "phase_convention": record["phase_convention"],
+        }
+    return restored
 
 
 def capture(
@@ -126,6 +200,8 @@ def capture(
                     for value in baseline.values
                 ],
             }
+    if ifg_versions := _capture_ifg_versions(source):
+        evidence["ifg_versions"] = ifg_versions
     from faninsar.interferograms.readers._pinned_geocode import (
         capture as capture_geocode,
     )
@@ -293,6 +369,7 @@ def restore(
         result._pinned_layout = layout
         result._pinned_lineage = evidence.get("lineage")
         result._pinned_pairs = evidence.get("source_pairs")
+        result._pinned_ifg_versions = _restore_ifg_versions(evidence)
         from faninsar.stack.product_groups import _unpack_supports
 
         result._pinned_dataset = dataset

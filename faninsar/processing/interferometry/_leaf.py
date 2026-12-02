@@ -461,26 +461,30 @@ def unwrap_leaf(dataset: xr.Dataset, *, method: str = "snaphu", **kwargs: Any) -
 
     def run(
         phase: np.ndarray, weights: np.ndarray, mask: np.ndarray
-    ) -> tuple[np.ndarray, np.ndarray]:
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Return phase, zero-based component labels, and solver support."""
         data = np.where(mask, phase, np.nan)
         result = unwrap(data, np.array(weights, copy=True), method=method, **kwargs)
         unwrapped = result.phase.detach().cpu().numpy().astype(np.float32)
         components = result.component_labels.detach().cpu().numpy().astype(np.int32)
-        if method == "irls":
-            components = np.where(components >= 0, components + 1, 0)
-        good = mask & np.isfinite(unwrapped) & (components > 0)
-        return np.where(good, unwrapped, np.nan), np.where(good, components, 0)
+        effective = mask & result.valid_mask.detach().cpu().numpy()
+        effective &= np.isfinite(unwrapped)
+        return (
+            np.where(effective, unwrapped, np.nan),
+            np.where(effective, components, -1),
+            effective,
+        )
 
-    phase, components = xr.apply_ufunc(
+    phase, components, effective = xr.apply_ufunc(
         run,
         raw,
         coh,
         support,
         input_core_dims=[["y", "x"]] * 3,
-        output_core_dims=[["y", "x"]] * 2,
+        output_core_dims=[["y", "x"]] * 3,
         vectorize=True,
         dask="parallelized",
-        output_dtypes=[np.float32, np.int32],
+        output_dtypes=[np.float32, np.int32, bool],
         dask_gufunc_kwargs={"allow_rechunk": True},
     )
     from faninsar.timeseries._leaf_lineage import unwrap_input_lineage
@@ -495,7 +499,6 @@ def unwrap_leaf(dataset: xr.Dataset, *, method: str = "snaphu", **kwargs: Any) -
         "units": "rad",
     }
     components.attrs = {"faninsar:role": "labels"}
-    effective = support & np.isfinite(phase) & (components > 0)
     plain = xr.Dataset(
         {
             "unwrapped_phase": phase,

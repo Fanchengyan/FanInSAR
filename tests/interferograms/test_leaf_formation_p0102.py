@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING, Literal
+
 import dask.array as da
 import numpy as np
 import pytest
 import xarray as xr
 
-from faninsar.interferograms.readers._indexed import SceneDataset
+from faninsar.interferograms.readers._indexed import InterferogramDataset, SceneDataset
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 def scenes() -> SceneDataset:
@@ -65,6 +70,60 @@ def test_formation_current_values_and_real_unwrap() -> None:
         [0, -0.4],
         atol=1e-5,
     )
+
+
+@pytest.mark.parametrize("method", ["snaphu", "irls"])
+def test_selected_unwrap_preserves_zero_phase_and_component(
+    method: Literal["snaphu", "irls"], tmp_path: Path
+) -> None:
+    """Both backends preserve zero phase and label zero on supported pixels."""
+    shape = (2, 12, 16)
+    coords = {
+        "pairs": ["20200101_20200102", "20200102_20200103"],
+        "y": np.arange(shape[1]),
+        "x": np.arange(shape[2]),
+    }
+    dims = ("pairs", "y", "x")
+    values = xr.Dataset(
+        {
+            "complex": (
+                dims,
+                da.ones(shape, chunks=(1, 6, 8), dtype=np.complex64),
+                {"faninsar:role": "complex"},
+            ),
+            "coherence": (
+                dims,
+                da.ones(shape, chunks=(1, 6, 8), dtype=np.float32),
+                {"faninsar:role": "coherence", "units": "1"},
+            ),
+            "wrapped_phase": (
+                dims,
+                da.zeros(shape, chunks=(1, 6, 8), dtype=np.float32),
+                {"faninsar:role": "phase", "units": "rad"},
+            ),
+        },
+        coords=coords,
+    )
+    support = xr.ones_like(values.complex, dtype=bool) & ~(
+        (values.y == 0) & (values.x == 0)
+    )
+    dataset = InterferogramDataset.from_dataset(
+        values, supports=dict.fromkeys(values.data_vars, support)
+    )
+    if method == "snaphu":
+        pytest.importorskip("snaphu")
+        options = {"work_dir": tmp_path}
+    else:
+        options = {"irls_kwargs": {"device": "cpu"}}
+
+    pair = coords["pairs"][1]
+    unwrapped = dataset.sel(pairs=pair).unwrap(method=method, **options).compute()
+    expected = support.sel(pairs=[pair]).values
+    np.testing.assert_array_equal(unwrapped.valid_mask, expected)
+    np.testing.assert_allclose(unwrapped.unwrapped_phase.values[expected], 0, atol=1e-6)
+    assert np.isnan(unwrapped.unwrapped_phase.values[~expected]).all()
+    np.testing.assert_array_equal(unwrapped.connected_components.values[expected], 0)
+    np.testing.assert_array_equal(unwrapped.connected_components.values[~expected], -1)
 
 
 def test_detached_phase_needs_amplitude_and_matching_units() -> None:

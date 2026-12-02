@@ -1294,6 +1294,64 @@ def test_stage_unwrap_selects_irls_for_geo_products() -> None:
     assert "method=irls" in " ".join(result.log)
 
 
+def test_stage_unwrap_translates_labels_for_residual_screen(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The screen fitter receives positive labels without changing the result."""
+    import torch
+
+    import faninsar.missions.s1.processing as production
+    import faninsar.processing.interferometry.flatten as flatten
+    from faninsar.processing.unwrapping.common import SpatialUnwrapResult
+
+    shape = (16, 16)
+    state = ProductionPairState(
+        pair_id="TEST_COMPONENTS",
+        primary=_make_mock_scene(shape),
+        secondary=_make_mock_scene(shape),
+        dem=ConstantDEM(0.0),
+    )
+    y, x = np.mgrid[0:16, 0:16]
+    phase = (0.2 * x + 0.1 * y).astype(np.float32)
+    labels = np.zeros(shape, dtype=np.int64)
+    labels[:, 12:] = 1
+    labels[0, 0] = -1
+    support = labels >= 0
+    phase[labels == 1] += 2 * np.pi
+    phase[~support] = np.nan
+    state.complex_ifg_flat = np.exp(1j * phase).astype(np.complex64)
+    state.coherence = np.ones(shape, dtype=np.float32)
+    result = SpatialUnwrapResult(
+        phase=torch.from_numpy(phase),
+        valid_mask=torch.from_numpy(support),
+        component_labels=torch.from_numpy(labels),
+        reference_values=torch.zeros(2),
+        converged=True,
+        iterations=0,
+        pcg_iterations=0,
+        residual_norm=0.0,
+        failure_reason=None,
+    )
+    monkeypatch.setattr(production, "unwrap_dispatch", lambda *args, **kwargs: result)
+    original_fit = flatten.apply_residual_phase_screen_to_products
+    captured = {}
+
+    def capture_fit(**kwargs: object) -> object:
+        captured["labels"] = kwargs["connected_components"]
+        return original_fit(**kwargs)
+
+    monkeypatch.setattr(flatten, "apply_residual_phase_screen_to_products", capture_fit)
+    stage_unwrap(state, method="irls")
+
+    np.testing.assert_array_equal(captured["labels"], np.where(support, labels + 1, 0))
+    np.testing.assert_array_equal(state.connected_components, labels)
+    assert "residual phase screen span=" in " ".join(state.log)
+    assert np.std(state.unwrapped_phase[labels == 0]) < 1e-5
+    assert np.mean(state.unwrapped_phase[labels == 1]) == pytest.approx(
+        np.mean(state.unwrapped_phase[labels == 0]) + 2 * np.pi, abs=1e-5
+    )
+
+
 def test_stage_write_with_synthetic(tmp_path: Path) -> None:
     """stage_write persists radar products and metadata to Zarr/STAC."""
     ref = _make_mock_scene((8, 8))

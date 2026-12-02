@@ -1533,6 +1533,36 @@ def test_geocoded_product_embeds_validity_as_internal_mask(stack: Stack) -> None
     assert (target / "values.tif.msk") not in target.iterdir()
 
 
+def test_geocoded_component_zero_is_not_declared_nodata(stack: Stack) -> None:
+    """The saved component raster has valid zero labels and a separate mask."""
+    import rasterio
+
+    from faninsar.io.storage.ifg_store import write_unwrapped_artifact
+
+    store = _write_ifg(stack)
+    support = np.ones(RADAR_SHAPE, dtype=bool)
+    support[:, RADAR_SHAPE[1] // 2 :] = False
+    write_unwrapped_artifact(
+        store.root,
+        unwrapped_phase=np.zeros(RADAR_SHAPE, dtype=np.float32),
+        connected_components=np.zeros(RADAR_SHAPE, dtype=np.int32),
+        method="test",
+        method_parameters={},
+        ifg_manifest_digest=store.write_id,
+        extra_layers={"valid_mask": support},
+    )
+    layer = stack._interferogram_provider()["20240101_20240113"].connected_components
+    raster = stack.geocode(layer)
+
+    assert raster.valid.any()
+    assert (~raster.valid).any()
+    target = layer.source.path / "geocoded" / "connected_components" / "values.tif"
+    with rasterio.open(target) as source:
+        assert source.nodata is None
+        np.testing.assert_array_equal(source.read_masks(1).astype(bool), raster.valid)
+        np.testing.assert_array_equal(source.read(1)[raster.valid], 0)
+
+
 def test_geocoded_product_still_reads_the_legacy_two_file_layout(stack: Stack) -> None:
     """A product written before the merge keeps reading through its valid asset."""
     import json

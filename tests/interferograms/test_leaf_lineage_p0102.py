@@ -97,10 +97,85 @@ def test_committed_ifg_unwrap_to_invert_keeps_lineage(tmp_path: Path) -> None:
     )
 
 
+def test_named_ifg_selection_unwraps_with_captured_input_lineage(
+    tmp_path: Path,
+) -> None:
+    """A named IFG copy keeps the selected committed input provenance."""
+    from faninsar.io.storage.product import open_product
+    from tests.stack.test_reopen import _stack
+
+    pair_ids = ["20240101_20240113", "20240113_20240125"]
+    stack = _stack(tmp_path, dates=("20240101", "20240113", "20240125"))
+    stack.prepare_data()
+    stack.form_interferograms(pairs=pair_ids, phase_filter=None)
+    selected_pair = pair_ids[1]
+    product = open_product(stack.config.work_dir / "ifg" / "ml_1x1" / selected_pair)
+    stack.add_interferograms("wrapped", stack.interferograms.default)
+    named = stack.interferograms["wrapped"]
+    assert named.pairs.names.tolist() == pair_ids
+
+    unwrapped = named.sel(pairs=[selected_pair]).unwrap(
+        method="irls", irls_kwargs={"device": "cpu"}
+    )
+    assert unwrapped.pairs.names.tolist() == [selected_pair]
+    record = {
+        "pair": selected_pair,
+        "ifg_write_id": product.write_id,
+        "ifg_inputs": product.inputs,
+        "unwrap_write_id": None,
+    }
+    assert unwrapped.unwrapped_phase.attrs["faninsar:source_versions"] == [record]
+
+    result = unwrapped.invert_timeseries(wavelength_m=0.056)
+    assert result.metadata["source_versions"] == [record]
+
+
+def test_legacy_named_ifg_selection_unwraps_without_invented_version(
+    tmp_path: Path,
+) -> None:
+    """Old pinned IFG products remain unwrap inputs without fake source IDs."""
+    stack = _stack_with_ifg(tmp_path)
+    named = stack.add_interferograms("wrapped", stack.interferograms.default)
+    named._faninsar_source._pinned_ifg_versions = {}
+
+    result = named.sel(pairs=["20240101_20240113"]).unwrap(
+        method="irls", irls_kwargs={"device": "cpu"}
+    )
+    assert "faninsar:source_versions" not in result.unwrapped_phase.attrs
+
+
+def test_named_ifg_unwrap_rejects_noncanonical_captured_convention(
+    tmp_path: Path,
+) -> None:
+    """Pinned IFG evidence cannot silently reverse the pair phase convention."""
+    stack = _stack_with_ifg(tmp_path)
+    named = stack.add_interferograms("wrapped", stack.interferograms.default)
+    named._faninsar_source._pinned_ifg_versions["20240101_20240113"][
+        "phase_convention"
+    ] = "secondary_minus_primary"
+
+    with pytest.raises(ValueError, match="contradicts"):
+        named.sel(pairs=["20240101_20240113"]).unwrap(
+            method="irls", irls_kwargs={"device": "cpu"}
+        )
+
+
+def test_live_ifg_unwrap_still_requires_committed_input_version(tmp_path: Path) -> None:
+    """Only legacy pinned copies may lack a resolvable committed IFG product."""
+    stack = _stack_with_ifg(tmp_path)
+    view = stack.interferograms.default
+    view._faninsar_source._products = {}
+
+    with pytest.raises(ValueError, match="version is unavailable"):
+        view.sel(pairs=["20240101_20240113"]).unwrap(
+            method="irls", irls_kwargs={"device": "cpu"}
+        )
+
+
 def test_ion_unwrap_branch_uses_corrected_version(tmp_path: Path) -> None:
     """The public corrected variable uses its own unwrap product lineage."""
-    from faninsar.io.storage.product import open_product
     from faninsar.io.storage.ion_store import ion_dir, write_ionosphere_artifact
+    from faninsar.io.storage.product import open_product
     from tests.stack.test_p0080_ion_correction import _IdentityUnwrapper
 
     stack = _stack_with_ifg(tmp_path)

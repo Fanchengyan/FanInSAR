@@ -945,12 +945,8 @@ def _commit_geocoded_product(
     values = np.asarray(raster.values)
     if values.dtype == np.bool_:
         values = values.astype(np.uint8)
-    if np.issubdtype(values.dtype, np.complexfloating):
-        nodata = None
-    elif np.issubdtype(values.dtype, np.floating):
-        nodata = float("nan")
-    else:
-        nodata = 0
+    # All integer codes, including zero, may occur inside the embedded mask.
+    nodata = float("nan") if np.issubdtype(values.dtype, np.floating) else None
     geogrid = GeoGrid(
         Affine(*raster.grid.transform),
         raster.grid.shape,
@@ -1529,10 +1525,20 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, ABC):
                     ValueError,
                     logger=logger,
                 )
+            plan_changed = (
+                tuple(selected),
+                tuple(sorted(edges)),
+            ) != (
+                tuple(sorted(current_dates)),
+                tuple(sorted(_iter_pair_dates(current_pairs))),
+            )
             _write_stack_document(
                 self.config.work_dir / "plan.json",
                 {"dates": selected, "pairs": [f"{a}_{b}" for a, b in sorted(edges)]},
             )
+            if plan_changed:
+                self._clear_products()
+                self._refresh_products()
         return self
 
     @property

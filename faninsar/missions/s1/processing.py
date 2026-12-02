@@ -2714,6 +2714,11 @@ def stage_unwrap(
     flat_src = (
         state.complex_ifg_flat if state.complex_ifg_flat is not None else state.complex
     )
+    # The screen fitter uses zero as background and positive component labels;
+    # spatial unwrap results instead use -1 for invalid and zero-based labels.
+    screen_components = np.where(
+        result.valid_mask.detach().cpu().numpy(), state.connected_components + 1, 0
+    )
     unw_corr, z_corr, _screen, span, applied = apply_residual_phase_screen_to_products(
         unwrapped_phase=state.unwrapped_phase,
         complex_ifg=flat_src,
@@ -2722,7 +2727,7 @@ def stage_unwrap(
         azimuth_degree=1,
         min_span_rad=1.0,
         max_span_rad=40.0,
-        connected_components=state.connected_components,
+        connected_components=screen_components,
     )
     if applied:
         state.unwrapped_phase = np.asarray(unw_corr, dtype=np.float32)

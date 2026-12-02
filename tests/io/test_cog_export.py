@@ -440,6 +440,64 @@ def test_write_cog_reduces_a_volume_to_one_dataset_mask(tmp_path: Path) -> None:
     assert profile["count"] == 3
 
 
+@pytest.mark.parametrize("nodata", [None, 0])
+def test_reprojection_uses_embedded_mask_for_labels_and_phase(
+    tmp_path: Path, nodata: int | None
+) -> None:
+    """Valid zero survives legacy nodata metadata and masked pixels do not."""
+    from affine import Affine
+    from rasterio.enums import Resampling
+
+    from faninsar.data.datasets.geogrid import GeoGrid
+    from faninsar.io.raster import reproject_phase_to_geogrid, reproject_to_geogrid
+
+    grid = GeoGrid((16, 16), Affine(1, 0, 10, 0, -1, 50), "EPSG:4326")
+    support = np.ones((16, 16), dtype=bool)
+    support[6, 7] = False
+    labels = np.zeros((16, 16), dtype=np.int16)
+    labels[6, 7] = 9
+    path, _ = write_cog(
+        labels, tmp_path / "labels.tif", grid, nodata=nodata, mask=support
+    )
+    with rasterio.open(path) as source:
+        np.testing.assert_array_equal(source.read_masks(1).astype(bool), support)
+    projected = reproject_to_geogrid(
+        path, grid, resampling=Resampling.nearest, dst_dtype="int16", dst_nodata=-1
+    )
+    assert projected[5, 5] == 0
+    assert projected[6, 7] == -1
+    if nodata is None:
+        for dtype in ("int16", "float32"):
+            default_fill = reproject_to_geogrid(
+                path,
+                grid,
+                resampling=Resampling.nearest,
+                dst_dtype=dtype,
+                dst_nodata=None,
+            )
+            assert default_fill[5, 5] == 0
+            assert default_fill[6, 7] == 0
+
+    phase = np.zeros((16, 16), dtype=np.float32)
+    phase[6, 7] = 1.5
+    path, _ = write_cog(
+        phase, tmp_path / "phase.tif", grid, nodata=nodata, mask=support
+    )
+    projected_phase = reproject_phase_to_geogrid(path, grid)
+    assert projected_phase[5, 5] == pytest.approx(0.0, abs=1e-6)
+    assert projected_phase[6, 7] == -9999.0
+    phase[6, 7] = -2.0
+    other, _ = write_cog(
+        phase, tmp_path / "phase-other.tif", grid, nodata=nodata, mask=support
+    )
+    shifted = GeoGrid((16, 16), Affine(1, 0, 10.25, 0, -1, 50), "EPSG:4326")
+    np.testing.assert_allclose(
+        reproject_phase_to_geogrid(path, shifted),
+        reproject_phase_to_geogrid(other, shifted),
+        atol=1e-6,
+    )
+
+
 def test_write_cog_rejects_a_mask_that_is_not_two_dimensional(tmp_path: Path) -> None:
     """An explicit mask must match the raster, not the volume."""
     values = np.ones((3, 8, 8), dtype="float32")
