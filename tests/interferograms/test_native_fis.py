@@ -40,7 +40,7 @@ def test_transformed_cog_uses_current_values_and_original_support(
     transformed.fis.to_cog(tmp_path / "filtered.tif")
 
     with rasterio.open(tmp_path / "raw.tif") as dataset:
-        assert dataset.read(1)[0, 1] == 9 + 9j
+        assert np.isnan(dataset.read(1)[0, 1].real)
         assert dataset.read_masks(1)[0, 1] == 0
     with rasterio.open(tmp_path / "filtered.tif") as dataset:
         assert dataset.read(1)[0, 1] == 126
