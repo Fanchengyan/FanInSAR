@@ -566,6 +566,7 @@ def test_recovery_of_unchanged_tree_creates_no_lock(tmp_path: Path) -> None:
     assert [path.name for path in tmp_path.iterdir()] == ["directory"]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="symlink creation may require privileges")
 def test_target_lock_rejects_symlink(tmp_path: Path) -> None:
     """A pre-existing symlink cannot redirect a writer's lock open."""
     import hashlib

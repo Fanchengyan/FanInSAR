@@ -94,6 +94,8 @@ def _strict_json(payload: Mapping[str, Any]) -> str:
 
 def _fsync_directory(path: Path) -> None:
     """Flush a directory entry so a rename or new child survives a crash."""
+    if os.name == "nt":  # Windows does not support opening directories this way.
+        return
     descriptor = os.open(path, os.O_RDONLY)
     try:
         os.fsync(descriptor)

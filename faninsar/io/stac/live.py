@@ -32,6 +32,11 @@ from faninsar.io.stac.index import (
 )
 from faninsar.io.stac.normalize import normalize_product
 from faninsar.io.stac.record import StacNormalizationError, StacRecord, TemporalCoverage
+from faninsar.io.storage._locking import (
+    file_lock,
+    is_reparse_point,
+    owned_by_current_user,
+)
 from faninsar.io.storage.product import ITEM_NAME, Product
 from faninsar.logging import setup_logger
 
@@ -58,24 +63,34 @@ class _ScanError(OSError):
 def _cache(root: Path) -> Path:
     """Return a private, location-keyed cache directory."""
     cache_home = Path.home() / ".cache"
-    if cache_home.is_symlink():
+    if cache_home.is_symlink() or (
+        cache_home.exists() and is_reparse_point(cache_home.lstat())
+    ):
         raise OSError(f"refusing symlinked cache directory: {cache_home}")
     base = cache_home / "faninsar" / "stac-live"
     for directory in (base.parent, base):
         if directory.is_symlink():
             raise OSError(f"refusing symlinked STAC cache: {directory}")
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if not directory.is_dir() or directory.stat().st_uid != os.getuid():
+        if (
+            not directory.is_dir()
+            or is_reparse_point(directory.lstat())
+            or not owned_by_current_user(directory.stat())
+        ):
             raise OSError(f"untrusted STAC cache: {directory}")
-        directory.chmod(0o700)
+        if os.name != "nt":
+            directory.chmod(0o700)
     key = hashlib.sha256(os.fsencode(str(root))).hexdigest()
     directory = base / key
     if directory.is_symlink():
         raise OSError(f"refusing symlinked STAC cache: {directory}")
     directory.mkdir(mode=0o700, exist_ok=True)
-    if directory.stat().st_uid != os.getuid():
+    if is_reparse_point(directory.lstat()) or not owned_by_current_user(
+        directory.stat()
+    ):
         raise OSError(f"untrusted STAC cache: {directory}")
-    directory.chmod(0o700)
+    if os.name != "nt":
+        directory.chmod(0o700)
     return directory
 
 
@@ -122,19 +137,11 @@ def _export_lock(root: Path) -> Iterator[None]:
 @contextmanager
 def _locked(root: Path) -> Iterator[None]:
     """Serialize publishers with one shared lock when an export is enabled."""
-    import fcntl
-
     with ExitStack() as stack:
         if _owned_export(root):
             stack.enter_context(_export_lock(root))
-        path = _cache(root) / "publisher.lock"
-        descriptor = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-        try:
-            fcntl.flock(descriptor, fcntl.LOCK_EX)
-            yield
-        finally:
-            fcntl.flock(descriptor, fcntl.LOCK_UN)
-            os.close(descriptor)
+        stack.enter_context(file_lock(_cache(root) / "publisher.lock"))
+        yield
 
 
 @contextmanager
@@ -866,8 +873,8 @@ def register(
     root = Path(root).expanduser().resolve()
     try:
         marker = _cache(root) / "registered"
-        descriptor = os.open(marker, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
-        os.close(descriptor)
+        with file_lock(marker):
+            pass
     except OSError as error:
         logger.warning("STAC root registration failed: %s", error)
     return reconcile(root, builder=builder)
