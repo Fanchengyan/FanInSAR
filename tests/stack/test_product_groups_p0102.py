@@ -163,6 +163,24 @@ def test_named_unwrap_keeps_a_narrowed_support_independent(tmp_path: Path) -> No
     assert "__faninsar_support_connected_components" in snapshot.dataset
 
 
+def test_default_unwrap_bootstrap_retains_shared_support_binding(
+    tmp_path: Path,
+) -> None:
+    """The first default-variable write persists existing shared bindings."""
+    from faninsar import VariableRole
+
+    stack = _stack_with_ifg(tmp_path)
+    stack.unwrap(SpatialIRLS(max_iter=2, cg_max_iter=4))
+    source = stack.interferograms.default
+    source.add_variable("phase_audit", source.unwrapped_phase, role=VariableRole.PHASE)
+
+    snapshot = _store(stack._product_group("interferograms")._root).open("default")
+    aliases = snapshot.metadata["support_aliases"]
+    assert aliases["unwrapped_phase"] == "__faninsar_support_connected_components"
+    assert "__faninsar_support_unwrapped_phase" not in snapshot.dataset
+    assert "__faninsar_support_connected_components" in snapshot.dataset
+
+
 def test_named_ion_unwrap_shares_one_proven_support_asset(tmp_path: Path) -> None:
     """The ion unwrap branch retains one support asset for both outputs."""
     stack = _stack_with_scene_units(tmp_path)

@@ -116,8 +116,6 @@ def _shares_physical_support(  # noqa: PLR0911
         xr.align(left, left_support, right, right_support, join="exact")
     except ValueError:
         return False
-    if not left_support.variable.identical(right_support.variable):
-        return False
     left_source = getattr(left, "_faninsar_source", None)
     right_source = getattr(right, "_faninsar_source", None)
     if left_source is None or right_source is None:
@@ -136,12 +134,14 @@ def _shares_physical_support(  # noqa: PLR0911
         return False
     if left_observations.keys() != right_observations.keys() or not left_observations:
         return False
-    return all(
+    if not all(
         getattr(left_observations[key], "support_layer", None) is not None
         and getattr(left_observations[key], "support_layer", None)
         is getattr(right_observations[key], "support_layer", None)
         for key in left_observations
-    )
+    ):
+        return False
+    return left_support.variable.identical(right_support.variable)
 
 
 def _with_supports(dataset: xr.Dataset) -> tuple[xr.Dataset, dict[str, str]]:
@@ -769,9 +769,11 @@ def add_variable(
         from faninsar.interferograms.readers._pinned_physical import capture
 
         assets, physical = capture(leaf)
-        combined, _ = _with_supports(leaf)
+        combined, aliases = _with_supports(leaf)
         combined = combined.assign(assets)
         metadata = {"family": family, "physical": physical}
+        if aliases:
+            metadata["support_aliases"] = aliases
         if family in {"scenes", "interferograms"}:
             metadata["derived_proof"] = sorted(_proven_derived_names(leaf))
         combined[name] = template
