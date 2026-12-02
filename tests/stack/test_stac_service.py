@@ -1211,3 +1211,108 @@ def test_periodic_reconciliation_repairs_unobserved_product(
         worker = service._reconciler
     assert worker is not None
     assert not worker.is_alive()
+
+
+def test_filesystem_notification_repairs_unobserved_product(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Native hints wake reconciliation before the periodic deadline."""
+    pytest.importorskip("watchfiles")
+    root = tmp_path / "stack"
+    _publish_scene(root, "a", b"first")
+    monkeypatch.setattr(stac_service, "_RECONCILE_INTERVAL", 3600.0)
+    with stac_service.start_stac_service(
+        root, port=0, persist_catalog=False
+    ) as service:
+        assert service._watch is not None
+        target = root / "scenes" / "b"
+        shutil.copytree(root / "scenes" / "a", target)
+        item_path = target / "item.json"
+        item = json.loads(item_path.read_text())
+        item["id"] = "unobserved"
+        item["properties"]["faninsar:write_id"] = "00000000000000000000000002"
+        item_path.write_text(json.dumps(item))
+        deadline = time.monotonic() + 5
+        while (
+            len(service._state.snapshot().records) != 2 and time.monotonic() < deadline
+        ):
+            time.sleep(0.02)
+        assert len(service._state.snapshot().records) == 2
+        watcher = service._watch
+    assert not watcher._thread.is_alive()
+
+
+def test_notification_overflow_triggers_reconciliation_hint(tmp_path: Path) -> None:
+    """An unrecognized native signal is treated as a lost-event hint."""
+
+    class Overflow:
+        def watch(self, *_args: Any) -> str:
+            return "overflow"
+
+        def close(self) -> None:
+            pass
+
+    watcher = stac_service._MetadataWatch(tmp_path, Overflow())
+    assert watcher.changed.wait(2)
+    assert watcher.failed
+    watcher.stop()
+    assert not watcher._thread.is_alive()
+
+
+def test_managed_append_hint_does_not_reconcile_the_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A published revision handles its native hint without a full scan."""
+    pytest.importorskip("watchfiles")
+    from faninsar.io.stac import live
+
+    root = tmp_path / "stack"
+    _publish_scene(root, "a", b"first")
+    monkeypatch.setattr(stac_service, "_RECONCILE_INTERVAL", 3600.0)
+    with stac_service.start_stac_service(
+        root, port=0, persist_catalog=False
+    ) as service:
+        time.sleep(0.4)
+        scans = []
+        original = live._discover_snapshot
+
+        def count_scans(*args: Any, **kwargs: Any) -> Any:
+            scans.append(1)
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(live, "_discover_snapshot", count_scans)
+        _publish_scene(root, "b", b"second")
+        assert len(_search_ids(service.base_url)) == 2
+        time.sleep(0.6)
+        assert not scans
+
+
+def test_reconciliation_retries_after_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed pass is retried without waiting for the normal interval."""
+    pytest.importorskip("watchfiles")
+    from faninsar.io.stac import live
+
+    root = tmp_path / "stack"
+    _publish_scene(root, "a", b"first")
+    monkeypatch.setattr(stac_service, "_RECONCILE_INTERVAL", 3600.0)
+    with stac_service.start_stac_service(
+        root, port=0, persist_catalog=False
+    ) as service:
+        assert service._watch is not None
+        original = live.reconcile
+        calls = []
+
+        def fail_once(*args: Any, **kwargs: Any) -> Any:
+            calls.append(1)
+            if len(calls) == 1:
+                raise OSError("simulated failed metadata pass")
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(live, "reconcile", fail_once)
+        service._watch.changed.set()
+        deadline = time.monotonic() + 5
+        while len(calls) < 2 and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert len(calls) >= 2

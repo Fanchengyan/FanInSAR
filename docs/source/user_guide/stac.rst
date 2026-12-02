@@ -148,7 +148,9 @@ setting. Without an owned catalog, no portable files are written in the
 workspace; the reconstructible index is stored in a host-local cache.
 
 A running service checks for committed revisions on requests and independently
-reconciles canonical metadata every 60 seconds. The latter repairs missed
+reconciles canonical metadata every 60 seconds. Install ``faninsar[stac]`` to
+use filesystem notification hints for earlier reconciliation; the periodic
+metadata pass remains authoritative when notifications are unavailable. The latter repairs missed
 notifications and interrupted publication. A managed reopen also repairs an
 initialized catalog. Portable files are individually replaced atomically; a
 crash between replacements can leave a mixed tree until a managed process

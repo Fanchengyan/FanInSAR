@@ -3512,6 +3512,77 @@ class _IndexState:
             self._derived_failures_overflow = False
 
 
+class _MetadataWatch:
+    """Collect filesystem hints without treating notifications as authority."""
+
+    def __init__(self, root: Path, watcher: Any) -> None:
+        self._root = root
+        self._watcher = watcher
+        self._stop = threading.Event()
+        self.changed = threading.Event()
+        self.failed = False
+        self._thread = threading.Thread(
+            target=self._run, name="faninsar-stac-watch", daemon=True
+        )
+        self._thread.start()
+
+    @classmethod
+    def start(cls, root: Path) -> _MetadataWatch | None:
+        """Install native watches before the initial metadata traversal."""
+        try:
+            from watchfiles._rust_notify import RustNotify
+
+            watcher = RustNotify([str(root)], False, False, 300, True, False)
+            return cls(root, watcher)
+        except (ImportError, OSError, RuntimeError) as error:
+            logger.info("STAC filesystem notifications unavailable: %s", error)
+            return None
+
+    def _relevant(self, path: str) -> bool:
+        """Ignore generated exports and payload chunks when processing hints."""
+        try:
+            relative = Path(path).relative_to(self._root)
+        except ValueError:
+            return True
+        if not relative.parts or relative.parts[0] == "stac":
+            return not relative.parts
+        if relative.name == "catalog.json":
+            return False
+        if any(part.startswith(".") for part in relative.parts[:-1]):
+            return False
+        if relative.name in {"item.json", "zarr.json", ".zarray", ".zgroup", ".zattrs"}:
+            return True
+        # Canonical directories can be atomically renamed or removed.
+        return len(relative.parts) <= 4 and not relative.name.startswith(".")
+
+    def _run(self) -> None:
+        try:
+            while not self._stop.is_set():
+                changes = self._watcher.watch(100, 20, 250, self._stop)
+                if changes in ("timeout", "stop"):
+                    continue
+                if isinstance(changes, str):
+                    self.failed = True
+                    self.changed.set()
+                    return
+                if any(self._relevant(path) for _, path in changes):
+                    self.changed.set()
+        except Exception:
+            self.failed = True
+            self.changed.set()
+            logger.exception("STAC filesystem notifications failed for %s", self._root)
+        finally:
+            self._watcher.close()
+
+    def stop(self) -> None:
+        """Stop and join the notification worker."""
+        self._stop.set()
+        self.changed.set()
+        self._thread.join(_STOP_TIMEOUT)
+        if self._thread.is_alive():
+            logger.warning("STAC filesystem notification thread did not stop")
+
+
 class _ServerRuntime:
     """Own the service socket, event loop, SockSite, and daemon thread."""
 
@@ -3683,12 +3754,15 @@ class StackStacService:
         self._stopping = threading.Event()
         self._update_lock = threading.Lock()
         self._live_revision: int | None = None
+        self._last_live_change = 0.0
         self._reconciler: threading.Thread | None = None
+        self._watch: _MetadataWatch | None = None
 
-    def _start_live(self) -> None:
+    def _start_live(self, watch: _MetadataWatch | None) -> None:
         """Establish a recoverable baseline and start independent reconciliation."""
         from faninsar.io.stac import live
 
+        self._watch = watch
         index, revision = live.register(self._work_dir, builder=self._io.build_index)
         self._live_revision = revision
         if index.generation != self._state.snapshot().generation:
@@ -3726,10 +3800,11 @@ class StackStacService:
             return
         try:
             previous = self._state.snapshot()
-            index, revision = live.read_changes(
-                self._work_dir, previous, self._live_revision
-            )
+            old_revision = self._live_revision
+            index, revision = live.read_changes(self._work_dir, previous, old_revision)
             self._live_revision = revision
+            if revision is not None and revision != old_revision:
+                self._last_live_change = time.monotonic()
             if index is not previous:
                 self._adopt(index)
         except Exception:
@@ -3742,25 +3817,67 @@ class StackStacService:
         """Repair missed publications independently of requests."""
         from faninsar.io.stac import live
 
-        while not self._stopping.wait(_RECONCILE_INTERVAL):
+        deadline = time.monotonic() + _RECONCILE_INTERVAL
+        retry = 1.0
+        while not self._stopping.is_set():
+            delay = max(0.0, deadline - time.monotonic())
+            hinted = False
+            if self._watch is None:
+                self._stopping.wait(delay)
+            else:
+                hinted = self._watch.changed.wait(delay)
+                self._watch.changed.clear()
+                if hinted:
+                    # Let a canonical commit finish publishing its revision.
+                    self._stopping.wait(0.15)
+            if self._stopping.is_set():
+                break
             if not self._update_lock.acquire(blocking=False):
+                deadline = min(deadline, time.monotonic() + 1.0)
                 continue
             try:
                 previous = self._state.snapshot()
+                old_revision = self._live_revision
+                if hinted and old_revision is not None and time.monotonic() < deadline:
+                    index, revision = live.read_changes(
+                        self._work_dir, previous, old_revision
+                    )
+                    if revision is not None and revision != old_revision:
+                        self._live_revision = revision
+                        self._last_live_change = time.monotonic()
+                        if index is not previous:
+                            self._adopt(index)
+                        continue
+                    if (
+                        revision is not None
+                        and time.monotonic() - self._last_live_change < 2.0
+                        and not self._watch.failed
+                    ):
+                        continue
                 index, revision = live.reconcile(
                     self._work_dir, builder=self._io.build_index
                 )
-                if revision is not None and self._live_revision is not None:
+                if revision is not None and old_revision is not None:
                     index, revision = live.read_changes(
-                        self._work_dir, previous, self._live_revision
+                        self._work_dir, previous, old_revision
                     )
                 self._live_revision = revision
                 if index is not previous:
                     self._adopt(index)
+                if revision is None:
+                    deadline = time.monotonic() + retry
+                    retry = min(retry * 2, 60.0)
+                else:
+                    deadline = time.monotonic() + _RECONCILE_INTERVAL
+                    retry = 1.0
             except Exception:
                 self._live_revision = None
+                deadline = time.monotonic() + retry
+                retry = min(retry * 2, 60.0)
                 logger.exception("STAC reconciliation failed for %s", self._work_dir)
             finally:
+                previous = None
+                index = None
                 self._update_lock.release()
 
     @property
@@ -3854,6 +3971,7 @@ class StackStacService:
             "lifecycle": self._lifecycle_state(),
             "publication_health": "degraded"
             if self._live_revision is None
+            or (self._watch is not None and self._watch.failed)
             else "current-as-of-last-reconciliation",
         }
         _strict_dumps(document)
@@ -3880,6 +3998,8 @@ class StackStacService:
         self._stopping.set()
         registration = _begin_stop(self)
         self._runtime.stop()
+        if self._watch is not None:
+            self._watch.stop()
         if self._reconciler is not None:
             self._reconciler.join(_STOP_TIMEOUT)
         terminated = self._runtime.is_terminated()
@@ -4032,9 +4152,11 @@ def start_stac_service(
         )
     sock: socket.socket | None = None
     runtime: _ServerRuntime | None = None
+    watch: _MetadataWatch | None = None
     try:
         web = _load_web()
         io = _load_io()
+        watch = _MetadataWatch.start(work_root)
         index = io.build_index(work_root)
         sock = _bind_socket(host, port)
         assigned = int(sock.getsockname()[1])
@@ -4062,13 +4184,15 @@ def start_stac_service(
             report=report,
             persist_catalog=persist_catalog,
         )
-        service._start_live()
+        service._start_live(watch)
         app[_SERVICE_KEY][0] = service
         print(  # noqa: T201
             f"FanInSAR STAC Catalog: {base_url}/catalog.json", flush=True
         )
         print(f"FanInSAR STAC API: {base_url}/api", flush=True)  # noqa: T201
     except BaseException as error:
+        if watch is not None:
+            watch.stop()
         if runtime is not None:
             runtime.stop()
         if sock is not None:
