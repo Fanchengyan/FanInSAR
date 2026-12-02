@@ -30,9 +30,9 @@ def test_comparison_panels_share_navigation_and_link_ranges() -> None:
     viewer = DatasetExplorer(FrameModel(_dataset(), variable="phase", ref_points=None))
     try:
         assert len(viewer._views) == 1
-        viewer._views[-1].add.clicks += 1
+        viewer.add_panel.clicks += 1
         viewer._views[-1].variable.value = ("phase", None)
-        viewer._views[-1].add.clicks += 1
+        viewer.add_panel.clicks += 1
         viewer._views[-1].variable.value = ("phase", None)
         assert len(viewer._views) == 3
         first, second, third = viewer._views
@@ -59,7 +59,8 @@ def test_comparison_panels_share_navigation_and_link_ranges() -> None:
         first.remove.clicks += 1
         assert viewer._views == [third]
         assert (third.figure.x_range.start, third.figure.x_range.end) == (0.5, 1.5)
-        viewer._views[-1].add.clicks += 1
+        assert not third.remove.visible
+        viewer.add_panel.clicks += 1
         viewer._views[-1].variable.value = ("coherence", None)
         assert viewer._views[1].figure.x_range is third.figure.x_range
     finally:
@@ -70,7 +71,7 @@ def test_comparison_palette_is_independent() -> None:
     """Choosing a palette for one panel does not alter its neighbor."""
     viewer = DatasetExplorer(FrameModel(_dataset(), variable="phase", ref_points=None))
     try:
-        viewer._views[-1].add.clicks += 1
+        viewer.add_panel.clicks += 1
         viewer._views[-1].variable.value = ("phase", None)
         first, second = viewer._views
         first_palette = list(first.mapper.palette)
@@ -112,7 +113,7 @@ def test_iq_preset_shares_limits_and_reuses_complex_pixels() -> None:
     )
     try:
         reads = source.reads
-        viewer._views[-1].add.clicks += 1
+        viewer.add_panel.clicks += 1
         viewer._views[-1].variable.value = ("preset", "signal", "iq")
         real, imaginary = viewer._views[-2:]
         assert real.variable.value == ("signal", "real")
@@ -149,7 +150,7 @@ def test_missing_observation_clears_only_its_panel(
     dataset = SceneDataset(_dataset())
     viewer = DatasetExplorer(FrameModel(dataset, variable="phase", ref_points=None))
     try:
-        viewer._views[-1].add.clicks += 1
+        viewer.add_panel.clicks += 1
         viewer._views[-1].variable.value = ("phase", None)
         first, second = viewer._views
         second.variable.value = ("coherence", None)
@@ -168,7 +169,7 @@ def test_duplicate_scalar_panels_have_independent_limits() -> None:
     viewer = DatasetExplorer(FrameModel(_dataset(), variable="phase", ref_points=None))
     try:
         viewer.opacity.value = 0.4
-        viewer._views[-1].add.clicks += 1
+        viewer.add_panel.clicks += 1
         viewer._views[-1].variable.value = ("phase", None)
         first, second = viewer._views
         assert second.figure.renderers[0].glyph.global_alpha == 0.4
@@ -226,7 +227,7 @@ def test_pending_panel_is_visible_and_does_not_read_until_selected() -> None:
     try:
         first = viewer._views[0]
         reads = source.reads
-        first.add.clicks += 1
+        viewer.add_panel.clicks += 1
         assert len(viewer._views) == len(viewer.comparison.panels) == 2
         blank = viewer._views[1]
         assert blank.variable.value is None
@@ -238,7 +239,7 @@ def test_pending_panel_is_visible_and_does_not_read_until_selected() -> None:
         assert viewer._views == [first]
         assert source.reads == reads
 
-        first.add.clicks += 1
+        viewer.add_panel.clicks += 1
         viewer._views[1].variable.value = ("signal", None)
         assert viewer.comparison.panels[1].frame is not None
         assert viewer._views[1].source.data["image"]
@@ -248,32 +249,32 @@ def test_pending_panel_is_visible_and_does_not_read_until_selected() -> None:
 
 def test_layout_arranges_panels_and_preserves_state_on_resize() -> None:
     """Horizontal and vertical arrangements retain their configured rasters."""
-    import panel as pn
-
     viewer = DatasetExplorer(FrameModel(_dataset(), variable="phase", ref_points=None))
     try:
-        viewer._views[0].add.clicks += 1
+        viewer.add_panel.clicks += 1
         viewer._views[1].variable.value = ("coherence", None)
         assert viewer.layout.value == "Horizontal"
         assert viewer._panel_grid.flex_direction == "row"
         assert viewer._panel_grid.flex_wrap == "nowrap"
         assert viewer._panel_grid.styles["overflow-x"] == "auto"
         for view in viewer._views:
-            assert isinstance(view.canvas[0], pn.Column)
-            assert [pane.object for pane in view.canvas[0].objects] == [
+            assert view.canvas[0] is view.controls
+            assert view.controls.objects == [view.variable, view.remove]
+            assert view.remove.visible
+            assert view.canvas[1] is view.visual
+            assert view.visual.flex_direction == "column"
+            assert [pane.object for pane in view.canvas[1].objects] == [
                 view.figure,
                 view.histogram,
             ]
-            assert view.canvas[1] is view.controls
-            assert view.controls.objects == [view.variable_controls, view.remove]
-            assert view.variable_controls.objects == [view.variable, view.add]
         viewer.width.value = 420
         assert all(view.canvas.width == 420 for view in viewer._views)
         viewer.layout.value = "Vertical"
         assert viewer._panel_grid.flex_direction == "column"
         for view in viewer._views:
-            assert isinstance(view.canvas[0], pn.Row)
-            assert [pane.object for pane in view.canvas[0].objects] == [
+            assert view.canvas[1] is view.visual
+            assert view.visual.flex_direction == "row"
+            assert [pane.object for pane in view.canvas[1].objects] == [
                 view.figure,
                 view.histogram,
             ]
@@ -301,9 +302,9 @@ def test_export_uses_selected_layout_and_omits_blank_panels(
 
     viewer = DatasetExplorer(FrameModel(_dataset(), variable="phase", ref_points=None))
     try:
-        viewer._views[0].add.clicks += 1
+        viewer.add_panel.clicks += 1
         viewer._views[1].variable.value = ("coherence", None)
-        viewer._views[1].add.clicks += 1
+        viewer.add_panel.clicks += 1
         captured = []
 
         def screenshot(layout: Any, **_kwargs: Any) -> Image.Image:
@@ -334,7 +335,7 @@ def test_removing_anchor_before_filling_blank_detaches_old_ranges() -> None:
     viewer = DatasetExplorer(FrameModel(_dataset(), variable="phase", ref_points=None))
     try:
         first = viewer._views[0]
-        first.add.clicks += 1
+        viewer.add_panel.clicks += 1
         survivor = viewer._views[1]
         old_x_range = first.figure.x_range
         old_y_range = first.figure.y_range
@@ -357,7 +358,7 @@ def test_rejected_pair_can_be_retried(monkeypatch: pytest.MonkeyPatch) -> None:
         FrameModel(dataset, variable="signal", component="real", ref_points=None)
     )
     try:
-        viewer._views[0].add.clicks += 1
+        viewer.add_panel.clicks += 1
         blank = viewer._views[1]
         set_pair = viewer.comparison.set_pair
 
@@ -401,7 +402,7 @@ def test_export_retains_configured_panel_with_unavailable_observation(
         FrameModel(SceneDataset(_dataset()), variable="phase", ref_points=None)
     )
     try:
-        viewer._views[0].add.clicks += 1
+        viewer.add_panel.clicks += 1
         viewer._views[1].variable.value = ("coherence", None)
         viewer.timeline.value = 1
         assert viewer.comparison.panels[1].frame is None
