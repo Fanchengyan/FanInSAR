@@ -1574,6 +1574,7 @@ def _produce_interferogram_pair(
     else:
         result.unwrapped_phase = np.zeros_like(wrapped, dtype=np.float32)
         result.connected_components = np.zeros_like(wrapped, dtype=np.uint8)
+        result.unwrapped_valid_mask = np.zeros_like(wrapped, dtype=bool)
         result.note("UNWRAP skipped (unwrap=False)")
     stage_write(result, output_dir)
     return result
@@ -2432,6 +2433,7 @@ def _finalize_sweep_config(
     else:
         result.unwrapped_phase = np.zeros_like(wrapped, dtype=np.float32)
         result.connected_components = np.zeros_like(wrapped, dtype=np.uint8)
+        result.unwrapped_valid_mask = np.zeros_like(wrapped, dtype=bool)
         result.note("UNWRAP skipped (unwrap=False)")
 
     config_dir = output_root / looks_dir(rg_looks, az_looks)
@@ -2643,6 +2645,7 @@ def _finalize_geo_config(
     else:
         result.unwrapped_phase = np.zeros_like(wrapped, dtype=np.float32)
         result.connected_components = np.zeros_like(wrapped, dtype=np.uint8)
+        result.unwrapped_valid_mask = np.zeros_like(wrapped, dtype=bool)
         result.note("UNWRAP skipped (unwrap=False)")
     result = _finalize_geo_products(
         result,
