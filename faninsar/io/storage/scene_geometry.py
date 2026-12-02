@@ -23,6 +23,7 @@ from pathlib import Path
 import numpy as np
 
 from faninsar.io.naming import date_token, zarr_name
+from faninsar.io.storage._locking import target_lock
 from faninsar.io.storage._zarr_stac import (
     read_zarr_array,
     write_zarr_array,
@@ -166,6 +167,17 @@ def commit_scene_geometry(
         or lacks the radar-geometry record.
 
     """
+    from faninsar.io.stac.live import ensure_session
+
+    ensure_session(Path(store.root))
+    with target_lock(Path(store.root)):
+        return _commit_scene_geometry_locked(store)
+
+
+def _commit_scene_geometry_locked(
+    store: CoregisteredSceneStore,
+) -> CoregisteredSceneStore:
+    """Materialize geometry while holding the product target lock."""
     if not store.is_reference:
         reject_invalid_state(
             "geometry layers are bound to the Stack Reference; "
@@ -206,8 +218,11 @@ def commit_scene_geometry(
         stream.write(text)
         stream.flush()
         os.fsync(stream.fileno())
-    temp_path.replace(item_path)
-    _fsync_directory(root)
+    from faninsar.io.stac.live import publication
+
+    with publication(root):
+        temp_path.replace(item_path)
+        _fsync_directory(root)
     logger.info(
         "Committed %d geometry assets on Reference scene %s",
         len(missing),

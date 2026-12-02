@@ -10,7 +10,11 @@ from __future__ import annotations
 import http.client
 import json
 import logging
+import os
+import shutil
 import socket
+import subprocess
+import sys
 import threading
 import time
 import urllib.parse
@@ -865,6 +869,7 @@ def test_repeated_start_same_workspace_and_actual_port_returns_same_handle(
             "port": first.port,
             "persist_catalog": False,
             "lifecycle": "running",
+            "publication_health": "current-as-of-last-reconciliation",
         }
     finally:
         first.stop()
@@ -1149,3 +1154,590 @@ def test_start_after_stop_begins_waits_and_returns_a_new_live_handle(
         assert not second._stopping.is_set()
     finally:
         second.stop()
+
+
+def test_separate_writer_is_adopted_by_running_http_service(tmp_path: Path) -> None:
+    """A committed product from another process is visible without refresh."""
+    root = tmp_path / "stack"
+    _publish_scene(root, "a", b"first")
+    with stac_service.start_stac_service(
+        root, port=0, persist_catalog=False
+    ) as service:
+        original = _search_ids(service.base_url)
+        script = """
+from pathlib import Path
+import sys
+from faninsar.io.storage.product import publish_product
+root = Path(sys.argv[1])
+def write(path):
+    (path / 'data.bin').write_bytes(b'second')
+    return {'data': {'href': 'data.bin', 'type': 'application/octet-stream'}}
+publish_product(root / 'scenes' / 'b', kind='scene',
+                properties={'faninsar:date': '2024-01-03', 'faninsar:domain': 'radar'},
+                write_payloads=write)
+"""
+        subprocess.run([sys.executable, "-c", script, str(root)], check=True)
+        updated = _search_ids(service.base_url)
+        assert len(original) == 1
+        assert len(updated) == 2
+        assert set(original) < set(updated)
+        assert service.report()["item_count"] == 2
+        assert not (root / "catalog.json").exists()
+
+
+def test_periodic_reconciliation_repairs_unobserved_product(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A running service discovers an unhooked commit without any request."""
+    root = tmp_path / "stack"
+    _publish_scene(root, "a", b"first")
+    monkeypatch.setattr(stac_service, "_RECONCILE_INTERVAL", 0.05)
+    with stac_service.start_stac_service(
+        root, port=0, persist_catalog=False
+    ) as service:
+        source = root / "scenes" / "a"
+        target = root / "scenes" / "b"
+        shutil.copytree(source, target)
+        item_path = target / "item.json"
+        item = json.loads(item_path.read_text())
+        item["id"] = "unobserved"
+        item["properties"]["faninsar:write_id"] = "00000000000000000000000002"
+        item_path.write_text(json.dumps(item))
+        deadline = time.monotonic() + 5
+        while (
+            len(service._state.snapshot().records) != 2 and time.monotonic() < deadline
+        ):
+            time.sleep(0.02)
+        assert len(service._state.snapshot().records) == 2
+        worker = service._reconciler
+    assert worker is not None
+    assert not worker.is_alive()
+
+
+def test_filesystem_notification_repairs_unobserved_product(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Native hints wake reconciliation before the periodic deadline."""
+    pytest.importorskip("watchfiles")
+    root = tmp_path / "stack"
+    _publish_scene(root, "a", b"first")
+    monkeypatch.setattr(stac_service, "_RECONCILE_INTERVAL", 3600.0)
+    with stac_service.start_stac_service(
+        root, port=0, persist_catalog=False
+    ) as service:
+        assert service._watch is not None
+        target = root / "scenes" / "b"
+        shutil.copytree(root / "scenes" / "a", target)
+        item_path = target / "item.json"
+        item = json.loads(item_path.read_text())
+        item["id"] = "unobserved"
+        item["properties"]["faninsar:write_id"] = "00000000000000000000000002"
+        item_path.write_text(json.dumps(item))
+        deadline = time.monotonic() + 5
+        while (
+            len(service._state.snapshot().records) != 2 and time.monotonic() < deadline
+        ):
+            time.sleep(0.02)
+        assert len(service._state.snapshot().records) == 2
+        watcher = service._watch
+    assert not watcher._thread.is_alive()
+
+
+def test_notification_overflow_triggers_reconciliation_hint(tmp_path: Path) -> None:
+    """An unrecognized native signal is treated as a lost-event hint."""
+
+    class Overflow:
+        def watch(self, *_args: Any) -> str:
+            return "overflow"
+
+        def close(self) -> None:
+            pass
+
+    watcher = stac_service._MetadataWatch(tmp_path, Overflow())
+    assert watcher.changed.wait(2)
+    assert watcher.failed
+    watcher.stop()
+    assert not watcher._thread.is_alive()
+
+
+def test_managed_append_hint_does_not_reconcile_the_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A published revision handles its native hint without a full scan."""
+    pytest.importorskip("watchfiles")
+    from faninsar.io.stac import live
+
+    root = tmp_path / "stack"
+    _publish_scene(root, "a", b"first")
+    monkeypatch.setattr(stac_service, "_RECONCILE_INTERVAL", 3600.0)
+    with stac_service.start_stac_service(
+        root, port=0, persist_catalog=False
+    ) as service:
+        time.sleep(0.4)
+        scans = []
+        original = live._discover_snapshot
+
+        def count_scans(*args: Any, **kwargs: Any) -> Any:
+            scans.append(1)
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(live, "_discover_snapshot", count_scans)
+        _publish_scene(root, "b", b"second")
+        assert len(_search_ids(service.base_url)) == 2
+        time.sleep(0.6)
+        assert not scans
+
+
+def test_reconciliation_retries_after_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed pass is retried without waiting for the normal interval."""
+    pytest.importorskip("watchfiles")
+    from faninsar.io.stac import live
+
+    root = tmp_path / "stack"
+    _publish_scene(root, "a", b"first")
+    monkeypatch.setattr(stac_service, "_RECONCILE_INTERVAL", 3600.0)
+    with stac_service.start_stac_service(
+        root, port=0, persist_catalog=False
+    ) as service:
+        assert service._watch is not None
+        original = live.reconcile
+        calls = []
+
+        def fail_once(*args: Any, **kwargs: Any) -> Any:
+            calls.append(1)
+            if len(calls) == 1:
+                raise OSError("simulated failed metadata pass")
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(live, "reconcile", fail_once)
+        service._watch.changed.set()
+        deadline = time.monotonic() + 5
+        while len(calls) < 2 and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert len(calls) >= 2
+
+
+def test_notification_filter_ignores_external_and_generated_files(
+    tmp_path: Path,
+) -> None:
+    """Watch hints never follow paths outside the managed workspace."""
+    watcher = object.__new__(stac_service._MetadataWatch)
+    watcher._root = tmp_path / "workspace"
+    assert not watcher._relevant(str(tmp_path / "external" / "item.json"))
+    assert not watcher._relevant(str(watcher._root / "stac" / "item.json"))
+    assert not watcher._relevant(str(watcher._root / ".stage-abc" / "item.json"))
+    assert watcher._relevant(str(watcher._root / "scenes" / "one" / "item.json"))
+
+
+def test_startup_uses_one_live_discovery_without_legacy_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Startup does not separately traverse the workspace for a legacy build."""
+    from faninsar.io.stac import index, live
+
+    root = tmp_path / "stack"
+    _publish_scene(root, "a", b"first")
+    original = live._discover_snapshot
+    scans = []
+
+    def discover(*args: Any, **kwargs: Any) -> Any:
+        scans.append(1)
+        return original(*args, **kwargs)
+
+    def unexpected(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("legacy startup traversal")
+
+    monkeypatch.setattr(live, "_discover_snapshot", discover)
+    monkeypatch.setattr(index, "_candidate_paths", unexpected)
+    with stac_service.start_stac_service(root, port=0, persist_catalog=False):
+        assert len(scans) == 1
+
+
+def test_startup_reuses_current_owned_export(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A current owned export is not rewritten on a second startup."""
+    from faninsar.io.stac import catalog
+
+    root = tmp_path / "stack"
+    _publish_scene(root, "a", b"first")
+    with stac_service.start_stac_service(root, port=0, persist_catalog=True):
+        pass
+
+    def unexpected(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("current catalog was rewritten")
+
+    monkeypatch.setattr(catalog, "_write_views", unexpected)
+    with stac_service.start_stac_service(root, port=0, persist_catalog=True) as service:
+        assert service.report()["persistence"]["persisted"] is True
+
+
+def test_refresh_failure_keeps_serving_previous_generation(tmp_path: Path) -> None:
+    """An injected rebuild failure leaves the prior HTTP snapshot available."""
+    from dataclasses import replace
+
+    root = tmp_path / "stack"
+    _publish_scene(root, "a", b"first")
+    with stac_service.start_stac_service(
+        root, port=0, persist_catalog=False
+    ) as service:
+        before = _search_ids(service.base_url)
+
+        def fail(_root: Path) -> Any:
+            raise RuntimeError("injected rebuild failure")
+
+        service._io = replace(service._io, build_index=fail)
+        with pytest.raises(stac_service.StacRefreshError, match="injected rebuild"):
+            service.refresh()
+        assert _search_ids(service.base_url) == before
+
+
+def test_existing_newer_export_is_not_overwritten(tmp_path: Path) -> None:
+    """A publication that raced the current index is never replaced by it."""
+    root = tmp_path / "stack"
+    _publish_scene(root, "a", b"first")
+    with stac_service.start_stac_service(root, port=0, persist_catalog=True) as service:
+        marker = root / "stac" / ".faninsar-stac.json"
+        document = json.loads(marker.read_text())
+        document["generation"] = "newer-generation"
+        marker.write_text(json.dumps(document))
+        report = stac_service._persist(
+            service._io, service._state.snapshot(), root, True, reuse_existing=True
+        )
+        assert not report.persisted
+        assert json.loads(marker.read_text())["generation"] == "newer-generation"
+
+
+def test_http_adopts_commit_while_background_scan_is_paused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A slow periodic scan cannot make the next request serve stale Items."""
+    from faninsar.io.stac import live
+
+    root = tmp_path / "stack"
+    _publish_scene(root, "a", b"first")
+    monkeypatch.setattr(stac_service, "_RECONCILE_INTERVAL", 0.05)
+    with stac_service.start_stac_service(
+        root, port=0, persist_catalog=False
+    ) as service:
+        original = live.reconcile
+        entered = threading.Event()
+        resume = threading.Event()
+
+        def paused(*args: Any, **kwargs: Any) -> Any:
+            entered.set()
+            assert resume.wait(10)
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(live, "reconcile", paused)
+        try:
+            assert entered.wait(5)
+            _publish_scene(root, "b", b"second")
+            started = time.monotonic()
+            ids = _search_ids(service.base_url)
+            assert len(ids) == 2
+            assert time.monotonic() - started < 1.0
+            assert service.report()["item_count"] == 2
+            assert all(
+                _request(service.base_url, f"/items/{item}")[0] == 200 for item in ids
+            )
+        finally:
+            resume.set()
+
+
+def test_periodic_scan_start_times_do_not_include_previous_pass_duration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The next scheduled pass is timed from its predecessor's start."""
+    from faninsar.io.stac import live
+
+    root = tmp_path / "stack"
+    _publish_scene(root, "a", b"first")
+    monkeypatch.setattr(stac_service, "_RECONCILE_INTERVAL", 0.25)
+    monkeypatch.setattr(stac_service._MetadataWatch, "start", lambda _root: None)
+    with stac_service.start_stac_service(root, port=0, persist_catalog=False):
+        original = live.reconcile
+        starts = []
+        complete = threading.Event()
+
+        def slow(*args: Any, **kwargs: Any) -> Any:
+            starts.append(time.monotonic())
+            if len(starts) >= 3:
+                complete.set()
+            result = original(*args, **kwargs)
+            time.sleep(0.15)
+            return result
+
+        monkeypatch.setattr(live, "reconcile", slow)
+        assert complete.wait(3)
+        assert starts[1] - starts[0] < 0.35
+        assert starts[2] - starts[1] < 0.35
+
+
+def test_http_adopts_commit_while_explicit_refresh_is_paused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Refresh cannot block requests or roll back a newer adopted revision."""
+    from faninsar.io.stac import live
+
+    root = tmp_path / "stack"
+    _publish_scene(root, "a", b"first")
+    with stac_service.start_stac_service(
+        root, port=0, persist_catalog=False
+    ) as service:
+        original = live.reconcile
+        entered = threading.Event()
+        resume = threading.Event()
+        failures = []
+
+        def paused(*args: Any, **kwargs: Any) -> Any:
+            entered.set()
+            assert resume.wait(10)
+            return original(*args, **kwargs)
+
+        def refresh() -> None:
+            try:
+                service.refresh()
+            except Exception as error:
+                failures.append(error)
+
+        monkeypatch.setattr(live, "reconcile", paused)
+        worker = threading.Thread(target=refresh)
+        worker.start()
+        try:
+            assert entered.wait(5)
+            _publish_scene(root, "b", b"second")
+            started = time.monotonic()
+            assert len(_search_ids(service.base_url)) == 2
+            assert time.monotonic() - started < 1.0
+        finally:
+            resume.set()
+            worker.join(10)
+        assert not worker.is_alive()
+        assert not failures
+        assert len(_search_ids(service.base_url)) == 2
+
+
+def test_frequent_hints_do_not_defer_authoritative_scan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Continuous cheap notifications cannot push the scan deadline back."""
+    pytest.importorskip("watchfiles")
+    from faninsar.io.stac import live
+
+    root = tmp_path / "stack"
+    _publish_scene(root, "a", b"first")
+    monkeypatch.setattr(stac_service, "_RECONCILE_INTERVAL", 0.3)
+    with stac_service.start_stac_service(
+        root, port=0, persist_catalog=False
+    ) as service:
+        assert service._watch is not None
+        original = live.reconcile
+        entered = threading.Event()
+
+        def record(*args: Any, **kwargs: Any) -> Any:
+            entered.set()
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(live, "reconcile", record)
+        deadline = time.monotonic() + 1.5
+        while not entered.is_set() and time.monotonic() < deadline:
+            service._last_live_change = time.monotonic()
+            service._watch.changed.set()
+            time.sleep(0.04)
+        assert entered.is_set()
+
+
+def test_cache_outage_serves_separate_writer_and_recovers_without_watcher(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A validated memory fallback exposes committed Items despite a lost cache."""
+    from faninsar.io.stac.index import build_index
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setattr(stac_service._MetadataWatch, "start", lambda _root: None)
+    monkeypatch.setattr(stac_service, "_RECONCILE_INTERVAL", 3600.0)
+    root = tmp_path / "stack"
+    _publish_scene(root, "a", b"first")
+    with stac_service.start_stac_service(root, port=0, persist_catalog=True) as service:
+        before = _search_ids(service.base_url)
+        cache = home / ".cache"
+        cache.rename(home / ".cache.saved")
+        cache.write_text("unavailable")
+        script = """
+from pathlib import Path
+import sys
+from faninsar.io.storage.product import publish_product
+root = Path(sys.argv[1]); home = Path(sys.argv[2]); Path.home = lambda: home
+def write(path):
+    (path / 'data.bin').write_bytes(b'second')
+    return {'data': {'href': 'data.bin', 'type': 'application/octet-stream'}}
+publish_product(root / 'scenes' / 'b', kind='scene',
+                properties={'faninsar:date': '2024-01-03', 'faninsar:domain': 'radar'},
+                write_payloads=write)
+"""
+        subprocess.run([sys.executable, "-c", script, str(root), str(home)], check=True)
+        expected = {record.public_id for record in build_index(root).records}
+        assert len(expected) == 2
+        assert {
+            path.stem for path in (root / "stac" / "items").glob("*.json")
+        } == expected
+        _search_ids(service.base_url)  # Detect the failure and wake the executor.
+        deadline = time.monotonic() + 8
+        ids = before
+        while set(ids) != expected and time.monotonic() < deadline:
+            time.sleep(0.05)
+            ids = _search_ids(service.base_url)
+        assert set(ids) == expected
+        assert service.report()["service"]["publication_health"] == "degraded"
+        for identity in ids:
+            assert _request(service.base_url, f"/items/{identity}")[0] == 200
+        cache.unlink()
+        (home / ".cache.saved").rename(cache)
+        deadline = time.monotonic() + 8
+        while (
+            service.report()["service"]["publication_health"]
+            != "current-as-of-last-reconciliation"
+            and time.monotonic() < deadline
+        ):
+            time.sleep(0.05)
+        assert (
+            service.report()["service"]["publication_health"]
+            == "current-as-of-last-reconciliation"
+        )
+        assert set(_search_ids(service.base_url)) == expected
+
+
+def test_cache_outage_scan_failure_retains_last_good_http_view(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Incomplete source scans cannot displace the last verified index."""
+    from faninsar.io.stac import live
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setattr(stac_service._MetadataWatch, "start", lambda _root: None)
+    root = tmp_path / "stack"
+    _publish_scene(root, "a", b"first")
+    with stac_service.start_stac_service(
+        root, port=0, persist_catalog=False
+    ) as service:
+        before = _search_ids(service.base_url)
+        (home / ".cache").rename(home / ".cache.saved")
+        (home / ".cache").write_text("unavailable")
+        attempted = threading.Event()
+
+        def fail(*_args: Any, **_kwargs: Any) -> Any:
+            attempted.set()
+            raise live._ScanError("simulated incomplete scan")
+
+        monkeypatch.setattr(live, "_discover_snapshot", fail)
+        assert _search_ids(service.base_url) == before
+        assert attempted.wait(5)
+        assert _search_ids(service.base_url) == before
+        assert service.report()["service"]["publication_health"] == "degraded"
+
+
+def test_cache_outage_publication_failure_retains_verified_view(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed owned-export repair is not adopted as a published result."""
+    from faninsar.io.stac import live
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setattr(stac_service._MetadataWatch, "start", lambda _root: None)
+    root = tmp_path / "stack"
+    _publish_scene(root, "a", b"first")
+    with stac_service.start_stac_service(root, port=0, persist_catalog=True) as service:
+        before = _search_ids(service.base_url)
+        (home / ".cache").rename(home / ".cache.saved")
+        (home / ".cache").write_text("unavailable")
+        _publish_scene(root, "b", b"second")
+        attempted = threading.Event()
+
+        def fail(*_args: Any, **_kwargs: Any) -> None:
+            attempted.set()
+            raise OSError("simulated publication failure")
+
+        monkeypatch.setattr(live, "_publish", fail)
+        assert _search_ids(service.base_url) == before
+        assert attempted.wait(5)
+        assert _search_ids(service.base_url) == before
+        assert service.report()["service"]["publication_health"] == "degraded"
+
+
+def test_stale_degraded_scan_cannot_replace_newer_http_revision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A fallback started earlier cannot roll back a later committed update."""
+    from faninsar.io.stac import live
+
+    root = tmp_path / "stack"
+    _publish_scene(root, "a", b"first")
+    monkeypatch.setattr(stac_service, "_RECONCILE_INTERVAL", 0.1)
+    monkeypatch.setattr(stac_service._MetadataWatch, "start", lambda _root: None)
+    with stac_service.start_stac_service(
+        root, port=0, persist_catalog=False
+    ) as service:
+        old = service._state.snapshot()
+        entered = threading.Event()
+        resume = threading.Event()
+
+        def stale(*_args: Any, **_kwargs: Any) -> Any:
+            entered.set()
+            assert resume.wait(10)
+            return old, None
+
+        monkeypatch.setattr(live, "reconcile", stale)
+        try:
+            assert entered.wait(5)
+            _publish_scene(root, "b", b"second")
+            assert len(_search_ids(service.base_url)) == 2
+        finally:
+            resume.set()
+        deadline = time.monotonic() + 3
+        while service._live_revision is not None and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert len(_search_ids(service.base_url)) == 2
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits are required")
+def test_read_only_database_wakes_fallback_without_changing_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read-only cache detects degradation without granting write access."""
+    from faninsar.io.stac import live
+    from faninsar.io.stac.index import build_index
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setattr(stac_service._MetadataWatch, "start", lambda _root: None)
+    monkeypatch.setattr(stac_service, "_RECONCILE_INTERVAL", 3600.0)
+    root = tmp_path / "stack"
+    _publish_scene(root, "a", b"first")
+    with stac_service.start_stac_service(root, port=0, persist_catalog=True) as service:
+        database = live._cache(root) / "index.sqlite3"
+        database.chmod(0o400)
+        try:
+            _publish_scene(root, "b", b"second")
+            expected = {record.public_id for record in build_index(root).records}
+            _search_ids(service.base_url)
+            deadline = time.monotonic() + 8
+            while (
+                set(_search_ids(service.base_url)) != expected
+                and time.monotonic() < deadline
+            ):
+                time.sleep(0.05)
+            assert set(_search_ids(service.base_url)) == expected
+            assert database.stat().st_mode & 0o777 == 0o400
+            assert service.report()["service"]["publication_health"] == "degraded"
+        finally:
+            database.chmod(0o600)

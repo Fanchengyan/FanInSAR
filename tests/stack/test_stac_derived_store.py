@@ -298,3 +298,50 @@ def test_capture_closes_product_descriptor_on_unexpected_failure(
     assert len(descriptors) == 1
     with pytest.raises(OSError):
         os.fstat(descriptors[0])
+
+
+def test_incremental_capture_preserves_ordered_inventory_limits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reused identities preserve full-capture cap charges and ordering."""
+    from dataclasses import replace
+
+    from faninsar.io.stac.index import build_index
+    from faninsar.stack import _stac_service as service
+    from tests.stack.test_stac_radar import SIZE, _add_assets, _workspace
+
+    _, _, ifg = _workspace(tmp_path)
+    _add_assets(ifg, {"valid_mask": np.ones((SIZE, SIZE), dtype=bool)})
+    source = build_index(tmp_path)
+    record = next(
+        record for record in source.records if record.write_id == ifg.write_id
+    )
+    first = replace(source, records=(record,))
+    state = service._IndexState(first, tmp_path)
+    count = state._capture_cache[record.public_id][3]
+    assert count > 0
+    monkeypatch.setattr(service, "_MAX_DERIVED_KEYS", count)
+    other = replace(record, public_id="additional")
+    appended = replace(source, generation="appended", records=(record, other))
+    original = service._snapshot_derived_asset
+    captured = []
+
+    def track(*args, **kwargs):
+        captured.append(args[1].public_id)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(service, "_snapshot_derived_asset", track)
+    state.swap(appended)
+    assert not captured
+    expected = service._IndexState(appended, tmp_path)
+    assert state._errors == expected._errors
+    assert {key: set(value) for key, value in state._assets.items()} == {
+        key: set(value) for key, value in expected._assets.items()
+    }
+    reordered = replace(source, generation="reordered", records=(other, record))
+    state.swap(reordered)
+    expected = service._IndexState(reordered, tmp_path)
+    assert state._errors == expected._errors
+    assert {key: set(value) for key, value in state._assets.items()} == {
+        key: set(value) for key, value in expected._assets.items()
+    }

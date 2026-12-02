@@ -384,27 +384,52 @@ def export_timeseries(
         Exporter-defined return value.
 
     """
+    from faninsar.io.stac.live import ensure_session, publication
+    from faninsar.io.storage._locking import target_lock
+    from faninsar.io.storage.product import (
+        _prepare_target,
+        _remove_sibling,
+        new_write_id,
+    )
+
     root = Path(path)
-    if root.exists() and not overwrite:
-        raise FileExistsError(root)
     selected = _resolve_exporter(exporter)
     if not isinstance(selected, (StacZarrExporter, StacCogExporter, NetcdfExporter)):
+        if root.exists() and not overwrite:
+            raise FileExistsError(root)
         return selected(result, root, overwrite=overwrite)
 
+    ensure_session(root)
     root.parent.mkdir(parents=True, exist_ok=True)
-    staging = root.parent / f".{root.name}.export-{uuid.uuid4().hex}"
-    try:
-        staging.mkdir()
-        selected(result, staging, overwrite=True)
-        if root.exists():
-            if root.is_dir():
-                shutil.rmtree(root)
+    with target_lock(root):
+        _prepare_target(root)
+        if root.exists() and not overwrite:
+            raise FileExistsError(root)
+        staging = root.parent / f".{root.name}.export-{uuid.uuid4().hex}"
+        aside = None
+        try:
+            staging.mkdir()
+            selected(result, staging, overwrite=True)
+            if isinstance(selected, StacZarrExporter) and root.name == "timeseries":
+                with publication(root):
+                    if root.exists():
+                        aside = root.parent / f".{root.name}.aside-{new_write_id()}"
+                        root.rename(aside)
+                    staging.replace(root)
             else:
-                root.unlink()
-        staging.replace(root)
-    except Exception:
-        shutil.rmtree(staging, ignore_errors=True)
-        raise
+                if root.exists():
+                    if root.is_dir():
+                        shutil.rmtree(root)
+                    else:
+                        root.unlink()
+                staging.replace(root)
+        except BaseException:
+            if aside is not None and aside.exists() and not root.exists():
+                aside.rename(root)
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
+        if aside is not None:
+            _remove_sibling(aside)
     return root
 
 

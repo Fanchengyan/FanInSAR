@@ -4075,6 +4075,9 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, ABC):
             stack = recovered._stack
             stack.repair_report = recovered._report
             stack.verification = verification
+            from faninsar.stack._stac_reader import attach
+
+            attach(stack, root)
             return stack
 
         mission = str(document["mission"])
@@ -4270,6 +4273,9 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, ABC):
             )
         if sources:
             stack._refresh_products()
+        from faninsar.stack._stac_reader import attach
+
+        attach(stack, root)
         return stack
 
     @classmethod
