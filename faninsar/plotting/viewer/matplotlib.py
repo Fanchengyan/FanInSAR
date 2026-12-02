@@ -83,6 +83,8 @@ class DatasetPlot:
         provided_ax = kwargs.pop("ax", None)
         figsize = kwargs.pop("figsize", None)
         dpi = kwargs.pop("dpi", None)
+        if dpi is None and provided_ax is None:
+            dpi = 300
         frames = tuple(
             getattr(model, "frames", ())
             or ((model.current,) if model.current is not None else ())
@@ -111,6 +113,7 @@ class DatasetPlot:
             else (self._notebook or not noninteractive)
         )
         self.widget = None
+        self._desktop_output_size = None
         if figsize is None and provided_ax is None:
             if self._interactive and not self._notebook and not noninteractive:
                 figsize = (10, 7)
@@ -133,7 +136,8 @@ class DatasetPlot:
         else:
             import matplotlib.pyplot as plt
 
-            self.figure, self.ax = plt.subplots(figsize=figsize, dpi=dpi)
+            self._desktop_output_size = tuple(figsize or mpl.rcParams["figure.figsize"])
+            self.figure, self.ax = plt.subplots(figsize=(10, 7), dpi=100)
         # Matplotlib may multiply figure.dpi by the backend device pixel ratio.
         # Preserve the logical DPI chosen by the caller or in the controls.
         self._export_dpi = float(dpi if dpi is not None else self.figure._original_dpi)
@@ -631,8 +635,15 @@ class DatasetPlot:
         if self._widget_backend:
             canvas = self.figure.canvas
             canvas.toolbar_visible = True
+            canvas.layout.width = "800px"
+            canvas.layout.height = "500px"
         else:
-            self._image_widget = widgets.Image(format="png")
+            self._image_widget = widgets.Image(
+                format="png",
+                layout=widgets.Layout(
+                    width="800px", height="500px", object_fit="contain"
+                ),
+            )
             canvas = self._image_widget
             self._refresh_image_widget()
 
@@ -838,9 +849,6 @@ class DatasetPlot:
             )
             self._export_dpi = float(self._dpi_widget.value)
             self.figure.set_dpi(self._export_dpi)
-            self._plot_content.layout.width = (
-                f"{self.figure.get_figwidth() * self._export_dpi:g}px"
-            )
             self.figure.canvas.draw_idle()
             self._layout_notebook_panels()
             self._refresh_image_widget()
@@ -940,7 +948,7 @@ class DatasetPlot:
         self._plot_content = widgets.VBox(
             [canvas, self._sections, self._message],
             layout=widgets.Layout(
-                width=f"{self.figure.get_figwidth() * self._export_dpi:g}px",
+                width="800px",
                 flex="0 0 auto",
             ),
         )
@@ -1059,10 +1067,9 @@ class DatasetPlot:
         """Align compact control columns to the current image axes in CSS pixels."""
         if not hasattr(self, "_panel_controls"):
             return
-        width = self.figure.get_figwidth() * self._export_dpi
+        width = 800.0
         centers = [
-            width * (ax.get_position().x0 + ax.get_position().x1) / 2
-            for ax in self.axes
+            width * (index + 0.5) / len(self.axes) for index in range(len(self.axes))
         ]
         previous_right = 0.0
         for index, center in enumerate(centers):
@@ -1285,12 +1292,16 @@ class DatasetPlot:
         width = TextBox(
             self.figure.add_axes([0.15, 0.20, 0.14, 0.045]),
             "Width (in) ",
-            initial=str(self.figure.get_figwidth()),
+            initial=str(
+                (self._desktop_output_size or self.figure.get_size_inches())[0]
+            ),
         )
         height = TextBox(
             self.figure.add_axes([0.44, 0.20, 0.14, 0.045]),
             "Height (in) ",
-            initial=str(self.figure.get_figheight()),
+            initial=str(
+                (self._desktop_output_size or self.figure.get_size_inches())[1]
+            ),
         )
         dpi = TextBox(
             self.figure.add_axes([0.72, 0.20, 0.14, 0.045]),
@@ -1437,15 +1448,24 @@ class DatasetPlot:
 
         def apply_figure(_event: Any) -> None:
             try:
-                self.figure.set_size_inches(float(width.text), float(height.text))
+                size = (float(width.text), float(height.text))
+                if any(value <= 0 for value in size) or float(dpi.text) <= 0:
+                    self._desktop_status.set_text(
+                        "Output size and DPI must be positive"
+                    )
+                    return
+                if self._desktop_output_size is None:
+                    self.figure.set_size_inches(*size)
+                    self.figure.set_dpi(float(dpi.text))
+                else:
+                    self._desktop_output_size = size
                 self._export_dpi = float(dpi.text)
-                self.figure.set_dpi(self._export_dpi)
                 self._sync_desktop_controls()
                 self.figure.canvas.draw_idle()
             except ValueError as error:
                 self._desktop_status.set_text(str(error))
 
-        self._desktop_savefig = self.figure.savefig
+        self._desktop_print_figure = self.figure.canvas.print_figure
 
         def save_plot(*args: Any, **kwargs: Any) -> Any:
             visible = [
@@ -1462,10 +1482,18 @@ class DatasetPlot:
             for artist in extra:
                 artist.set_visible(False)
             bottom = self.figure.subplotpars.bottom
+            screen_size = self.figure.get_size_inches().copy()
             try:
+                if self._desktop_output_size is not None:
+                    self.figure.set_size_inches(
+                        *self._desktop_output_size, forward=False
+                    )
+                if kwargs.get("dpi") in (None, "figure"):
+                    kwargs["dpi"] = self._export_dpi
                 self.figure.subplots_adjust(bottom=0.11)
-                return self._desktop_savefig(*args, **kwargs)
+                return self._desktop_print_figure(*args, **kwargs)
             finally:
+                self.figure.set_size_inches(*screen_size, forward=False)
                 self.figure.subplots_adjust(bottom=bottom)
                 for control, state in visible:
                     _set_control_visible(control, state)
@@ -1474,7 +1502,7 @@ class DatasetPlot:
                 self._sync_desktop_controls()
                 self.figure.canvas.draw_idle()
 
-        self.figure.savefig = save_plot
+        self.figure.canvas.print_figure = save_plot
 
         def export_figure(_event: Any) -> None:
             self.figure.savefig(path.text, dpi=self._export_dpi)
@@ -1751,8 +1779,8 @@ class DatasetPlot:
         if self._closed:
             return
         self._closed = True
-        if hasattr(self, "_desktop_savefig"):
-            self.figure.savefig = self._desktop_savefig
+        if hasattr(self, "_desktop_print_figure"):
+            self.figure.canvas.print_figure = self._desktop_print_figure
             self.figure.canvas.mpl_disconnect(self._desktop_resize_id)
             self.figure.canvas.mpl_disconnect(self._desktop_close_id)
         if getattr(self, "_observation_browser", None) is not None:
@@ -1843,9 +1871,12 @@ class ProfilePlot:
 
         ax = kwargs.pop("ax", None)
         figsize = kwargs.pop("figsize", None)
+        dpi = kwargs.pop("dpi", None)
         self._owns_figure = ax is None
         if ax is None:
-            self.figure, self.ax = plt.subplots(figsize=figsize)
+            self.figure, self.ax = plt.subplots(
+                figsize=figsize, dpi=300 if dpi is None else dpi
+            )
         else:
             self.ax = ax
             self.figure = ax.figure
