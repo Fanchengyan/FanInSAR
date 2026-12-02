@@ -922,7 +922,7 @@ class DatasetPlot:
             else:
                 self._notebook_output_size = size
                 preview = _preview_size(size)
-                self.figure.set_size_inches(*preview, forward=False)
+                self.figure.set_size_inches(*preview, forward=self._widget_backend)
                 self._preview_canvas.layout.width = f"{preview[0] * 100:g}px"
                 self._preview_canvas.layout.height = f"{preview[1] * 100:g}px"
             self._export_dpi = dpi
