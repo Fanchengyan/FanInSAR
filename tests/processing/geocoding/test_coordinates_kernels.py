@@ -111,9 +111,7 @@ def test_to_layer_frame_maps_block_centers_to_layer_indices() -> None:
         center_rg,
         np.ones(box_average.shape, dtype=bool),
     )
-    layer_frame = full_frame.to_layer_frame(
-        origin=(0, 0), looks=(rg_looks, az_looks)
-    )
+    layer_frame = full_frame.to_layer_frame(origin=(0, 0), looks=(rg_looks, az_looks))
 
     sampled, valid = sample(box_average, layer_frame, kind="continuous")
     assert valid.all()
@@ -349,7 +347,7 @@ def test_sample_continuous_is_bilinear() -> None:
     )
     sampled, valid = sample(field, coords, kind="continuous")
     assert valid.all()
-    assert sampled.dtype == np.float32
+    assert sampled.dtype == field.dtype
     expected = 3.0 * coords.az - 2.0 * coords.rg + 7.0
     np.testing.assert_allclose(sampled, expected, atol=1e-4)
 
@@ -469,6 +467,39 @@ def test_sample_label_preserves_large_integer_labels() -> None:
     assert fractional_valid.all()
     assert int(fractional_sampled[0, 0]) == 2**24 + 1
     assert int(fractional_sampled[0, 1]) == 5
+
+
+def test_sample_label_preserves_uint64_beyond_float64_integer_precision() -> None:
+    """Nearest gathering never rounds uint64 labels through a float buffer."""
+    labels = np.array([[2**53 + 1, np.iinfo(np.uint64).max], [0, 7]], dtype=np.uint64)
+    coordinates = RadarCoordinates(
+        np.array([[0.2, 0.1], [1.0, 0.9]]),
+        np.array([[0.2, 0.8], [0.0, 1.0]]),
+        np.ones((2, 2), dtype=bool),
+    )
+
+    sampled, valid = sample(labels, coordinates, kind="label")
+
+    assert sampled.dtype == np.dtype(np.uint64)
+    assert valid.all()
+    np.testing.assert_array_equal(
+        sampled,
+        [[np.uint64(2**53 + 1), np.iinfo(np.uint64).max], [0, 7]],
+    )
+
+
+def test_sample_continuous_preserves_float64_width() -> None:
+    """Bilinear sampling keeps an explicitly supplied float64 product width."""
+    values = np.arange(9, dtype=np.float64).reshape(3, 3)
+    coordinates = RadarCoordinates(
+        np.array([[0.5]]), np.array([[1.5]]), np.ones((1, 1), dtype=bool)
+    )
+
+    sampled, valid = sample(values, coordinates, kind="continuous")
+
+    assert sampled.dtype == np.dtype(np.float64)
+    assert valid.item()
+    assert sampled.item() == pytest.approx(3.0)
 
 
 def test_sample_valid_follows_coordinate_mask() -> None:

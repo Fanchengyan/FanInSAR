@@ -147,7 +147,7 @@ def invert_leaf(
 
     def solve(
         block: np.ndarray, *coherence_blocks: np.ndarray
-    ) -> tuple[np.ndarray, np.ndarray]:
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         shape = block.shape[:-1]
         observations = np.asarray(block, dtype=np.float64).reshape(-1, len(labels)).T
         coh = None
@@ -185,9 +185,11 @@ def invert_leaf(
             axis=0,
         )
         cumulative[:, ~valid] = np.nan
-        return cumulative.T.reshape(*shape, len(pairs.dates)).astype(
-            np.float32
-        ), residual.T.reshape(*shape, len(labels)).astype(np.float32)
+        return (
+            cumulative.T.reshape(*shape, len(pairs.dates)).astype(np.float32),
+            residual.T.reshape(*shape, len(labels)).astype(np.float32),
+            np.isfinite(residual).T.reshape(*shape, len(labels)),
+        )
 
     spatial_dims = [dim for dim in array.dims if dim != "pairs"]
     if spatial_dims != ["y", "x"]:
@@ -205,14 +207,14 @@ def invert_leaf(
     inputs = [masked]
     if coherence is not None:
         inputs.append(coherence.chunk(chunks).where(coherence_support.chunk(chunks)))
-    cumulative, residual = xr.apply_ufunc(
+    cumulative, residual, residual_support = xr.apply_ufunc(
         solve,
         *inputs,
         input_core_dims=[["pairs"] for _ in inputs],
-        output_core_dims=[["dates"], ["pairs"]],
+        output_core_dims=[["dates"], ["pairs"], ["pairs"]],
         exclude_dims={"pairs"},
         dask="parallelized",
-        output_dtypes=[np.float32, np.float32],
+        output_dtypes=[np.float32, np.float32, bool],
         dask_gufunc_kwargs={
             "output_sizes": {"dates": len(pairs.dates), "pairs": len(labels)}
         },
@@ -296,6 +298,7 @@ def invert_leaf(
     }
     cumulative = cumulative.transpose("dates", ...).data
     residual = residual.transpose("pairs", ...).data
+    residual_support = residual_support.transpose("pairs", ...).data
     increments = cumulative[1:] - cumulative[:-1]
     factor = None if wavelength_m is None else -float(wavelength_m) / (4 * np.pi)
     return TimeSeries(
@@ -308,6 +311,7 @@ def invert_leaf(
         displacement_cumulative_m=None if factor is None else cumulative * factor,
         spatial=spatial,
         valid_pixel_mask=np.isfinite(cumulative[0]),
+        residual_valid_mask=residual_support,
         metadata={
             **lineage,
             "temporal_reference": str(pd.Timestamp(pairs.dates[0]).strftime("%Y%m%d")),

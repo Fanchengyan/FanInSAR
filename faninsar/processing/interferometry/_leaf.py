@@ -316,6 +316,7 @@ def form_leaf(
         if raw.sizes["y"] < look.azimuth or raw.sizes["x"] < look.range:
             reject("look factors exceed selected grid", ValueError, logger=logger)
         rows = []
+        coherence_support_rows = []
         for label in labels:
             pair = Pair.from_name(label)
             try:
@@ -347,12 +348,16 @@ def form_leaf(
             p2 = powers2.coarsen(kwargs, boundary="trim").mean(skipna=True)
             count = valid.coarsen(kwargs, boundary="trim").sum()
             ok = (count > 0) & np.isfinite(cross) & (p1 > 0) & (p2 > 0)
-            coh = (abs(cross) / np.sqrt(p1 * p2)).clip(0, 1).where(ok & (count >= 2))
+            coherence = (abs(cross) / np.sqrt(p1 * p2)).clip(0, 1)
+            coherence_support = ok & (count >= 2) & np.isfinite(coherence)
+            coh = coherence.where(coherence_support)
             row = xr.Dataset(
                 {"complex": cross.where(ok), "coherence": coh, "valid_mask": ok}
             )
             rows.append(row.expand_dims(pairs=[label]))
+            coherence_support_rows.append(coherence_support.expand_dims(pairs=[label]))
         result = xr.concat(rows, dim="pairs")
+        coherence_support = xr.concat(coherence_support_rows, dim="pairs")
         result["wrapped_phase"] = xr.apply_ufunc(
             np.angle, result["complex"], dask="allowed"
         )
@@ -409,11 +414,13 @@ def form_leaf(
         result["wrapped_phase"].attrs["units"] = "rad"
         result["coherence"].attrs["units"] = "1"
         mask = result["valid_mask"]
-        leaf = InterferogramDataset.from_dataset(
-            result, supports=dict.fromkeys(result.data_vars, mask)
-        )
+        supports = dict.fromkeys(result.data_vars, mask)
+        supports["coherence"] = coherence_support
+        leaf = InterferogramDataset.from_dataset(result, supports=supports)
         indexed_mask = leaf["valid_mask"]
-        leaf._faninsar_supports = dict.fromkeys(result.data_vars, indexed_mask)
+        indexed_supports = dict.fromkeys(result.data_vars, indexed_mask)
+        indexed_supports["coherence"] = leaf["coherence"].valid_mask
+        leaf._faninsar_supports = indexed_supports
         leaves[look] = leaf
     if scalar:
         return leaves[looks[0]]
@@ -459,19 +466,31 @@ def unwrap_leaf(dataset: xr.Dataset, *, method: str = "snaphu", **kwargs: Any) -
         support = support & coh_support & np.isfinite(coh)
         coh = coh.where(support)
 
+    phase_dtype = np.dtype(
+        raw.real.dtype if np.issubdtype(raw.dtype, np.complexfloating) else raw.dtype
+    )
+    if phase_dtype.kind != "f":
+        phase_dtype = np.dtype(np.float32)
+
     def run(
         phase: np.ndarray, weights: np.ndarray, mask: np.ndarray
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Return phase, zero-based component labels, and solver support."""
         data = np.where(mask, phase, np.nan)
         result = unwrap(data, np.array(weights, copy=True), method=method, **kwargs)
-        unwrapped = result.phase.detach().cpu().numpy().astype(np.float32)
-        components = result.component_labels.detach().cpu().numpy().astype(np.int32)
+        unwrapped = result.phase.detach().cpu().numpy().astype(phase_dtype, copy=False)
+        components = result.component_labels.detach().cpu().numpy()
         effective = mask & result.valid_mask.detach().cpu().numpy()
         effective &= np.isfinite(unwrapped)
+        if np.any(components[effective] < 0):
+            reject(
+                "unwrap solver returned negative labels on supported samples",
+                ValueError,
+                logger=logger,
+            )
         return (
-            np.where(effective, unwrapped, np.nan),
-            np.where(effective, components, -1),
+            np.where(effective, unwrapped, np.nan).astype(phase_dtype, copy=False),
+            np.where(effective, components, 0).astype(np.uint32, copy=False),
             effective,
         )
 
@@ -484,7 +503,7 @@ def unwrap_leaf(dataset: xr.Dataset, *, method: str = "snaphu", **kwargs: Any) -
         output_core_dims=[["y", "x"]] * 3,
         vectorize=True,
         dask="parallelized",
-        output_dtypes=[np.float32, np.int32, bool],
+        output_dtypes=[phase_dtype, np.uint32, bool],
         dask_gufunc_kwargs={"allow_rechunk": True},
     )
     from faninsar.timeseries._leaf_lineage import unwrap_input_lineage

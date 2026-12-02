@@ -138,7 +138,9 @@ def test_product_read_window_is_local_to_the_named_asset(tmp_path: Path) -> None
         properties={"faninsar:date": REFERENCE_ID},
         write_payloads=_write_arrays({"a": payload}),
     )
-    np.testing.assert_array_equal(product.read("a", window=(1, 3, 1, 3)), payload[1:3, 1:3])
+    np.testing.assert_array_equal(
+        product.read("a", window=(1, 3, 1, 3)), payload[1:3, 1:3]
+    )
     reopened = open_product(tmp_path / "p")
     np.testing.assert_array_equal(reopened.read("a"), payload)
 
@@ -167,16 +169,17 @@ def test_scene_persists_explicit_valid_mask_and_physical_burst_id(
     np.testing.assert_array_equal(read_zarr_array(unit.valid_mask_path), valid_mask)
     np.testing.assert_array_equal(store.read_valid_mask("IW1_b0"), valid_mask)
     slc, _ = store.read("IW1_b0")
-    np.testing.assert_array_equal(slc, payload)
+    np.testing.assert_array_equal(slc[valid_mask], payload[valid_mask])
+    assert np.isnan(slc.real[~valid_mask]).all()
     item = json.loads((store.root / "item.json").read_text(encoding="utf-8"))
     assert item["assets"]["IW1_b0"]["faninsar:burst_id"] == "IW1_b0"
     assert item["assets"]["IW1_b0.valid"]["faninsar:role"] == "valid_mask"
 
 
-def test_scene_without_valid_mask_still_opens_for_no_roi_products(
+def test_scene_publishes_finite_p0078_payload_support_for_no_roi_products(
     tmp_path: Path,
 ) -> None:
-    """No-ROI products omit support metadata and still reopen."""
+    """No-ROI P0078 payloads publish finite support explicitly and reopen."""
     payload = np.ones((2, 2), dtype=np.complex64)
     store = write_scene(
         tmp_path / "scene",
@@ -185,7 +188,9 @@ def test_scene_without_valid_mask_still_opens_for_no_roi_products(
         domain="radar",
         units=_scene_units(payload),
     )
-    assert store.read_valid_mask("IW1_b0") is None
+    np.testing.assert_array_equal(
+        store.read_valid_mask("IW1_b0"), np.ones((2, 2), bool)
+    )
     slc, unit = store.read("IW1_b0")
     np.testing.assert_array_equal(slc, payload)
     assert unit.burst_id is None
@@ -194,7 +199,8 @@ def test_scene_without_valid_mask_still_opens_for_no_roi_products(
 def test_scene_read_and_phase_screen_honour_local_unit_window(tmp_path: Path) -> None:
     """Scene payload and phase-screen windows are local to the unit origin."""
     payload = (
-        np.arange(20, dtype=np.float32).reshape(4, 5) + 1.0j * np.arange(20).reshape(4, 5)
+        np.arange(20, dtype=np.float32).reshape(4, 5)
+        + 1.0j * np.arange(20).reshape(4, 5)
     ).astype(np.complex64)
     screen = np.arange(20, dtype=np.float32).reshape(4, 5)
     store = write_scene(
@@ -215,7 +221,9 @@ def test_scene_read_and_phase_screen_honour_local_unit_window(tmp_path: Path) ->
     np.testing.assert_array_equal(slc, payload[1:3, 2:4])
     assert unit.row_origin == 4
     assert unit.col_origin == 2
-    np.testing.assert_array_equal(store.read_phase_screen("IW1_b0", window=window), screen[1:3, 2:4])
+    np.testing.assert_array_equal(
+        store.read_phase_screen("IW1_b0", window=window), screen[1:3, 2:4]
+    )
 
 
 def test_supported_zero_look_is_not_erased_as_missing_support(tmp_path: Path) -> None:
@@ -229,9 +237,7 @@ def test_supported_zero_look_is_not_erased_as_missing_support(tmp_path: Path) ->
         secondary[:1],
         reference_units=[
             *_scene_units(primary[:1], tag="IW1_b0", valid_mask=support),
-            *_scene_units(
-                primary[1:], tag="IW1_b1", row_origin=1, valid_mask=support
-            ),
+            *_scene_units(primary[1:], tag="IW1_b1", row_origin=1, valid_mask=support),
         ],
         secondary_units=[
             *_scene_units(secondary[:1], tag="IW1_b0", valid_mask=support),
@@ -298,7 +304,9 @@ def test_ifg_merged_path_stays_under_ml_and_defaults_representation(
 ) -> None:
     """Default merged IFGs keep the existing ``ifg/ml_AxR/pair`` location."""
     root = ifg_artifact_dir(tmp_path / "work", (2, 3), (REFERENCE_ID, SECONDARY_ID))
-    assert root == tmp_path / "work" / "ifg" / "ml_2x3" / f"{REFERENCE_ID}_{SECONDARY_ID}"
+    assert (
+        root == tmp_path / "work" / "ifg" / "ml_2x3" / f"{REFERENCE_ID}_{SECONDARY_ID}"
+    )
     store = write_ifg_artifact(
         root,
         pair=(REFERENCE_ID, SECONDARY_ID),
@@ -433,9 +441,13 @@ def test_overlapping_units_reject_inferred_seams(tmp_path: Path) -> None:
         grid_shape=(4, 1),
     )
     assert scene_units_overlap(store)
-    with pytest.raises(InvalidProcessingStateError, match="committed physical merge_layout"):
+    with pytest.raises(
+        InvalidProcessingStateError, match="committed physical merge_layout"
+    ):
         build_scene_merge_layout(store)
-    with pytest.raises(InvalidProcessingStateError, match="committed physical merge_layout"):
+    with pytest.raises(
+        InvalidProcessingStateError, match="committed physical merge_layout"
+    ):
         form_merged_scene_interferogram(store, secondary, multilook=(1, 1))
 
 
@@ -457,9 +469,13 @@ def test_overlapping_payload_support_rejects_inferred_seams(tmp_path: Path) -> N
         grid_shape=(4, 1),
     )
     assert scene_units_overlap(store)
-    with pytest.raises(InvalidProcessingStateError, match="committed physical merge_layout"):
+    with pytest.raises(
+        InvalidProcessingStateError, match="committed physical merge_layout"
+    ):
         build_scene_merge_layout(store)
-    with pytest.raises(InvalidProcessingStateError, match="committed physical merge_layout"):
+    with pytest.raises(
+        InvalidProcessingStateError, match="committed physical merge_layout"
+    ):
         form_merged_scene_interferogram(store, secondary, multilook=(1, 1))
 
 
@@ -487,9 +503,7 @@ def test_overlapping_windows_with_disjoint_valid_support_need_no_layout(
             left_payload,
             left_payload,
             reference_units=[
-                *_scene_units(
-                    left_payload, tag="IW1_b0", valid_mask=left_valid
-                ),
+                *_scene_units(left_payload, tag="IW1_b0", valid_mask=left_valid),
                 *_scene_units(
                     right_payload,
                     tag="IW1_b1",
@@ -531,9 +545,7 @@ def test_radar_overlap_follows_explicit_azimuth_seam(tmp_path: Path) -> None:
         ones,
         ones,
         reference_units=[
-            *_scene_units(
-                ones, tag="IW1_b0", valid_mask=support, burst_id="IW1-anx0"
-            ),
+            *_scene_units(ones, tag="IW1_b0", valid_mask=support, burst_id="IW1-anx0"),
             *_scene_units(
                 ones,
                 tag="IW1_b1",
@@ -543,9 +555,7 @@ def test_radar_overlap_follows_explicit_azimuth_seam(tmp_path: Path) -> None:
             ),
         ],
         secondary_units=[
-            *_scene_units(
-                ones, tag="IW1_b0", valid_mask=support, burst_id="IW1-anx0"
-            ),
+            *_scene_units(ones, tag="IW1_b0", valid_mask=support, burst_id="IW1-anx0"),
             *_scene_units(
                 later_secondary,
                 tag="IW1_b1",
@@ -584,7 +594,9 @@ def test_radar_overlap_follows_explicit_azimuth_seam(tmp_path: Path) -> None:
         layout=layout,
         native_tile=1,
     )
-    expected = np.array([[1.0 + 0.0j], [1.0 + 0.0j], [-1.0j], [-1.0j]], dtype=np.complex64)
+    expected = np.array(
+        [[1.0 + 0.0j], [1.0 + 0.0j], [-1.0j], [-1.0j]], dtype=np.complex64
+    )
     np.testing.assert_allclose(product.complex, expected, atol=1e-6)
     assert product.valid_mask is not None
     assert bool(product.valid_mask.all())
@@ -737,7 +749,9 @@ def test_bounded_tiles_match_full_frame_across_seam_and_roi_hole(
         native_tile=512,
     )
     np.testing.assert_allclose(small.complex, large.complex, atol=1e-5)
-    np.testing.assert_allclose(small.coherence, large.coherence, atol=1e-5, equal_nan=True)
+    np.testing.assert_allclose(
+        small.coherence, large.coherence, atol=1e-5, equal_nan=True
+    )
     np.testing.assert_array_equal(small.valid_mask, large.valid_mask)
     assert small.valid_mask is not None
     assert not bool(small.valid_mask[4, 4])
@@ -748,7 +762,7 @@ def test_native_tiles_keep_selected_fields_inside_tile_plus_halo(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """``merge_bursts`` sees cropped native windows, not the parent canvas."""
-    import faninsar.io.storage.scene_store as scene_store
+    from faninsar.io.storage import scene_store
 
     rows, cols = 384, 192
     native_tile = 64

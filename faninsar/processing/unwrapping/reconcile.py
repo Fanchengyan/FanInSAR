@@ -36,6 +36,7 @@ def align_components_to_reference(
     unwrapped_phase: np.ndarray,
     connected_components: np.ndarray,
     *,
+    valid_mask: np.ndarray | None = None,
     reference_component: int | None = None,
     min_pixels: int = 16,
 ) -> tuple[np.ndarray, tuple[ComponentCorrection, ...]]:
@@ -46,7 +47,11 @@ def align_components_to_reference(
     unwrapped_phase : numpy.ndarray
         Unwrapped phase in radians.
     connected_components : numpy.ndarray
-        Integer labels; 0 is treated as invalid/background.
+        Integer labels. Zero is a valid component label; ``valid_mask`` is
+        the sole validity authority.
+    valid_mask : numpy.ndarray, optional
+        Boolean support for phase and labels. When omitted, finite phase is
+        used for compatibility with legacy callers.
     reference_component : int, optional
         Component used as the absolute reference. Defaults to the largest.
     min_pixels : int, optional
@@ -59,15 +64,25 @@ def align_components_to_reference(
 
     """
     phase = np.asarray(unwrapped_phase, dtype=np.float64)
-    labels = np.asarray(connected_components, dtype=np.int32)
+    labels = np.asarray(connected_components)
+    if labels.dtype.kind not in "iu" or labels.dtype.kind == "b":
+        reject_invalid_state("connected_components must have an integer dtype")
     if phase.shape != labels.shape:
         reject_invalid_state("phase and components must share a shape")
+    if valid_mask is None:
+        support = np.isfinite(phase)
+    else:
+        support = np.asarray(valid_mask)
+        if support.dtype != np.bool_ or support.shape != phase.shape:
+            reject_invalid_state("valid_mask must be boolean and match phase shape")
 
-    unique = sorted(int(v) for v in np.unique(labels) if int(v) > 0)
-    if not unique:
+    unique = np.unique(labels[support])
+    if unique.size == 0:
         return phase.astype(np.float32), ()
 
-    sizes = {cid: int(np.count_nonzero(labels == cid)) for cid in unique}
+    sizes = {
+        int(cid): int(np.count_nonzero(support & (labels == cid))) for cid in unique
+    }
     if reference_component is None:
         reference_component = max(sizes, key=sizes.get)
     if reference_component not in sizes:
@@ -75,15 +90,16 @@ def align_components_to_reference(
             f"reference component {reference_component} is not present"
         )
 
-    ref_mask = labels == reference_component
+    ref_mask = support & (labels == reference_component)
     ref_median = float(np.median(phase[ref_mask]))
     corrected = phase.copy()
     corrections: list[ComponentCorrection] = []
 
-    for cid in unique:
+    for raw_component_id in unique:
+        cid = int(raw_component_id)
         if cid == reference_component or sizes[cid] < min_pixels:
             continue
-        mask = labels == cid
+        mask = support & (labels == cid)
         median = float(np.median(phase[mask]))
         delta = ref_median - median
         cycles = int(np.rint(delta / (2.0 * np.pi)))
@@ -156,6 +172,7 @@ def reconcile_components(
     unwrapped_phase: np.ndarray,
     connected_components: np.ndarray,
     *,
+    valid_mask: np.ndarray | None = None,
     pair_phases_for_closure: dict[str, np.ndarray] | None = None,
     loop: tuple[str, str, str] | None = None,
     confidence_threshold: float = 0.05,
@@ -166,6 +183,8 @@ def reconcile_components(
     ----------
     unwrapped_phase, connected_components : numpy.ndarray
         Single-pair unwrap product.
+    valid_mask : numpy.ndarray, optional
+        Boolean support for phase and labels.
     pair_phases_for_closure : dict, optional
         Optional multi-pair phases for closure diagnostics.
     loop : tuple, optional
@@ -182,6 +201,7 @@ def reconcile_components(
     corrected, corrections = align_components_to_reference(
         unwrapped_phase,
         connected_components,
+        valid_mask=valid_mask,
     )
     kept = tuple(c for c in corrections if c.confidence >= confidence_threshold)
     if len(kept) != len(corrections):
@@ -192,12 +212,16 @@ def reconcile_components(
         )
         # filter by rebuilding from original with only kept cycles
         phase = np.asarray(unwrapped_phase, dtype=np.float64)
-        labels = np.asarray(connected_components, dtype=np.int32)
+        labels = np.asarray(connected_components)
+        support = (
+            np.isfinite(phase)
+            if valid_mask is None
+            else np.asarray(valid_mask, dtype=bool)
+        )
         corrected = phase.copy()
         for item in kept:
-            corrected[labels == item.component_id] = (
-                phase[labels == item.component_id] + item.cycles * 2.0 * np.pi
-            )
+            mask = support & (labels == item.component_id)
+            corrected[mask] = phase[mask] + item.cycles * 2.0 * np.pi
         corrected = corrected.astype(np.float32)
 
     before = float("nan")

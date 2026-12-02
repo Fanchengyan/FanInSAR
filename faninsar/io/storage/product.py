@@ -265,10 +265,30 @@ class Product:
             Selected samples.
 
         """
+        self._require_current_write_identity()
         path = self.asset_path(name)
         if window is None:
-            return read_zarr_array(path)
-        return read_zarr_array(path, window=window)
+            array = read_zarr_array(path)
+        else:
+            array = read_zarr_array(path, window=window)
+        self._require_current_write_identity()
+        return array
+
+    def _require_current_write_identity(self) -> None:
+        """Reject a handle whose canonical product was replaced in place."""
+        _, current_item = _read_product_item(self.path)
+        current_properties = current_item["properties"]
+        current_write_id = current_properties.get("faninsar:write_id")
+        if current_write_id != self.write_id:
+            logger.error(
+                "product handle write identity changed at %s: expected %s, found %s",
+                self.path,
+                self.write_id,
+                current_write_id,
+            )
+            reject_invalid_state(
+                "product was replaced while reading; reopen it before reading assets"
+            )
 
     def stale_inputs(self, current: Mapping[str, Product | str]) -> list[str]:
         """Return input names whose recorded write id differs from ``current``.

@@ -1260,11 +1260,7 @@ def prepare_s1_reference(
                         slc=np.asarray(payload, dtype=np.complex64),
                         row_origin=row_origin,
                         col_origin=col_origin,
-                        valid=(
-                            None
-                            if published is None
-                            else np.asarray(published, dtype=bool)
-                        ),
+                        valid=np.asarray(published, dtype=bool),
                         burst_id=burst_id,
                         absolute_burst_id=absolute_burst_id,
                         scientific_lineage=lineage,
@@ -2161,11 +2157,7 @@ def coregister_s1_secondary(
                             slc=np.asarray(payload, dtype=np.complex64),
                             row_origin=placed.row_origin,
                             col_origin=placed.col_origin,
-                            valid=(
-                                None
-                                if published is None
-                                else np.asarray(published, dtype=bool)
-                            ),
+                            valid=np.asarray(published, dtype=bool),
                             burst_id=placed.burst_id,
                             absolute_burst_id=absolute_burst_id,
                             scientific_lineage=state.scientific_lineage,
@@ -2558,14 +2550,14 @@ def _stage_scene_unit(
     payload: np.ndarray,
     row_origin: int,
     col_origin: int,
-    valid_mask: np.ndarray | None,
+    valid_mask: np.ndarray,
     burst_id: str,
     scientific_lineage: Sequence[Mapping[str, str]] | None = None,
     phase_state: Mapping[str, object] | None = None,
     absolute_burst_id: int | None = None,
 ) -> None:
     """Publish one unit with declared ``valid_mask`` and physical ``burst_id``."""
-    mask = None if valid_mask is None else np.asarray(valid_mask, dtype=bool)
+    mask = np.asarray(valid_mask, dtype=bool)
     writer.add_unit(
         tag=tag,
         payload=payload,

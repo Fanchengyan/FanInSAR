@@ -122,8 +122,9 @@ def test_selected_unwrap_preserves_zero_phase_and_component(
     np.testing.assert_array_equal(unwrapped.valid_mask, expected)
     np.testing.assert_allclose(unwrapped.unwrapped_phase.values[expected], 0, atol=1e-6)
     assert np.isnan(unwrapped.unwrapped_phase.values[~expected]).all()
+    assert unwrapped.connected_components.dtype == np.dtype(np.uint32)
     np.testing.assert_array_equal(unwrapped.connected_components.values[expected], 0)
-    np.testing.assert_array_equal(unwrapped.connected_components.values[~expected], -1)
+    np.testing.assert_array_equal(unwrapped.connected_components.values[~expected], 0)
 
 
 def test_detached_phase_needs_amplitude_and_matching_units() -> None:
@@ -211,7 +212,7 @@ def test_pair_convention_is_not_a_scene_convention(convention: str) -> None:
     """Do not silently reinterpret an IFG sign as scene phase orientation."""
     scene = scenes()
     scene.phase_corrected.attrs["faninsar:phase_convention"] = convention
-    with pytest.raises(ValueError, match="scene.*phase convention"):
+    with pytest.raises(ValueError, match=r"scene.*phase convention"):
         scene.phase_corrected.form_interferograms(amplitude=scene.amplitude)
 
 
@@ -275,6 +276,9 @@ def test_formation_look_inventory_and_selected_support() -> None:
     assert np.isfinite(coarse.coherence.compute()).all()
     assert not fine.valid_mask.compute().values[0, 0, 0]
     assert coarse.valid_mask.compute().values[0, 0, 0]
+    assert fine.complex.valid_mask.compute().values[0, 0, 1]
+    assert not fine.coherence.valid_mask.compute().values.any()
+    assert coarse.coherence.valid_mask.compute().values.all()
     cropped = fine.isel(y=slice(1, 4), x=slice(1, 4))
     np.testing.assert_allclose(cropped.complex.compute(), 6 * np.exp(-0.4j), atol=1e-6)
     assert cropped.valid_mask.compute().values.all()
@@ -285,7 +289,9 @@ def test_bound_and_pinned_plan_survive_selection_and_reopen(tmp_path: object) ->
     from pathlib import Path
 
     from faninsar.stack.product_groups import ProductGroup
-    from tests.interferograms.test_stack_reader_baseline import _stack_with_scene_baselines
+    from tests.interferograms.test_stack_reader_baseline import (
+        _stack_with_scene_baselines,
+    )
 
     stack = _stack_with_scene_baselines(Path(tmp_path))
     stack.set_plan(pairs=["20240101_20240125", "20240113_20240125"])

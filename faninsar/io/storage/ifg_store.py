@@ -25,8 +25,14 @@ import numpy as np
 
 from faninsar.core.sar_tools import Look, coerce_looks
 from faninsar.io.naming import date_token, zarr_name
+from faninsar.io.storage._validity import (
+    STORAGE_PROFILE,
+    STORAGE_PROFILE_KEY,
+    compact_labels,
+    prepare_raster,
+    validate_raster,
+)
 from faninsar.io.storage._zarr_stac import (
-    read_zarr_array,
     require_basename,
     validate_spatial_metadata,
     write_zarr_array,
@@ -55,8 +61,8 @@ UNWRAP_ION_KIND = "unwrap_ion"
 MERGED_REPRESENTATION = "merged"
 BURST_REPRESENTATION = "burst"
 #: Persisted IFG layers; ``wrapped_phase`` and ``amplitude`` are virtual.
-_IFG_LAYERS = ("complex", "coherence", "valid_mask")
-_REQUIRED_IFG_LAYERS = ("complex",)
+_IFG_LAYERS = ("complex", "coherence", "valid_mask", "coherence_valid_mask")
+_REQUIRED_IFG_LAYERS = ("complex", "valid_mask")
 #: Virtual layers derived from the canonical ``complex_ifg``.
 _VIRTUAL_IFG_LAYERS = ("wrapped_phase", "amplitude")
 _UNWRAP_LAYERS = ("unwrapped_phase", "connected_components")
@@ -71,6 +77,7 @@ _LAYER_SPECS: dict[str, tuple[str, str, str]] = {
     "amplitude": ("ifg", "complex", "abs"),
     "coherence": ("ifg", "coherence", "identity"),
     "valid_mask": ("ifg", "valid_mask", "identity"),
+    "coherence_valid_mask": ("ifg", "coherence_valid_mask", "identity"),
     "unwrapped": ("unwrap", "unwrapped_phase", "identity"),
     "unw_phase": ("unwrap", "unwrapped_phase", "identity"),
     "unwrapped_phase": ("unwrap", "unwrapped_phase", "identity"),
@@ -389,6 +396,14 @@ def _validate_phase_screen_digests(value: object) -> dict[str, dict[str, str]]:
     return result
 
 
+def _require_explicit_mask_profile(product: Product, *, kind: str) -> None:
+    """Require the native explicit-mask profile before exposing a product."""
+    if product.properties.get(STORAGE_PROFILE_KEY) != STORAGE_PROFILE:
+        reject_invalid_state(
+            f"{kind} product storage profile is incompatible; regenerate the product"
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class InterferogramArtifact:
     """Layers of one interferogram product.
@@ -404,6 +419,9 @@ class InterferogramArtifact:
         Optional coherence layer.
     valid_mask : numpy.ndarray or None
         Optional authoritative support mask.
+    coherence_valid_mask : numpy.ndarray or None
+        Optional support specific to coherence, when it differs from IFG
+        complex support.
 
     """
 
@@ -412,6 +430,7 @@ class InterferogramArtifact:
     wrapped_phase: np.ndarray
     amplitude: np.ndarray
     valid_mask: np.ndarray | None = None
+    coherence_valid_mask: np.ndarray | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -421,7 +440,9 @@ class UnwrappedArtifact:
     Attributes
     ----------
     unwrapped_phase, connected_components : numpy.ndarray
-        Unwrap result layers.
+        Zero-filled unwrap result layers.
+    valid_mask : numpy.ndarray
+        Authoritative support shared by phase and connected components.
     method : str
         Unwrapping method name.
     method_parameters : dict[str, object]
@@ -435,6 +456,7 @@ class UnwrappedArtifact:
 
     unwrapped_phase: np.ndarray
     connected_components: np.ndarray
+    valid_mask: np.ndarray
     method: str
     method_parameters: dict[str, Any]
     ifg_manifest_digest: str
@@ -468,6 +490,7 @@ class InterferogramArtifactStore:
     """
 
     root: Path
+    _product: Product = field(repr=False)
     pair: tuple[str, str]
     domain: str
     wavelength_m: float | None
@@ -545,6 +568,10 @@ class InterferogramArtifactStore:
                 f"expected {IFG_KIND!r}"
             )
         p = product.properties
+        if p.get(STORAGE_PROFILE_KEY) != STORAGE_PROFILE:
+            reject_invalid_state(
+                "IFG product storage profile is incompatible; regenerate the product"
+            )
         raw_pair = p.get("faninsar:pair")
         if (
             not isinstance(raw_pair, list)
@@ -603,6 +630,16 @@ class InterferogramArtifactStore:
         missing = [name for name in _REQUIRED_IFG_LAYERS if name not in payloads]
         if missing:
             reject_invalid_state(f"IFG product is missing layers: {missing}")
+        if "coherence_valid_mask" in payloads and "coherence" not in payloads:
+            reject_invalid_state("IFG coherence support has no coherence layer")
+        if "coherence" in payloads:
+            expected_support = (
+                "coherence_valid_mask"
+                if "coherence_valid_mask" in payloads
+                else "valid_mask"
+            )
+            if payloads["coherence"].get("faninsar:valid_mask") != expected_support:
+                reject_invalid_state("IFG coherence support binding is invalid")
         raw_wavelength = p.get("faninsar:wavelength_m")
         representation = str(p.get("faninsar:representation", MERGED_REPRESENTATION))
         if representation not in {MERGED_REPRESENTATION, BURST_REPRESENTATION}:
@@ -628,6 +665,7 @@ class InterferogramArtifactStore:
         )
         return cls(
             root=product.path,
+            _product=product,
             pair=(raw_pair[0], raw_pair[1]),
             domain=str(domain),
             wavelength_m=None if raw_wavelength is None else float(raw_wavelength),
@@ -673,14 +711,8 @@ class InterferogramArtifactStore:
     def _layer(
         self, name: str, window: tuple[int, int, int, int] | None = None
     ) -> np.ndarray:
-        href = require_basename(self._payloads[name].get("href"), f"IFG {name} href")
-        path = self.root / href
         try:
-            array = (
-                read_zarr_array(path)
-                if window is None
-                else read_zarr_array(path, window=window)
-            )
+            array = self._product.read(name, window=window)
         except (OSError, ValueError, EOFError) as error:
             reject_invalid_state(f"IFG layer {name} cannot be loaded: {error}")
         expected = (
@@ -698,7 +730,7 @@ class InterferogramArtifactStore:
             reject_invalid_state("artifact IFG layer dtypes are incompatible")
         if name == "coherence" and array.dtype.kind != "f":
             reject_invalid_state("artifact IFG layer dtypes are incompatible")
-        if name == "valid_mask" and array.dtype != np.bool_:
+        if name in {"valid_mask", "coherence_valid_mask"} and array.dtype != np.bool_:
             reject_invalid_state("artifact IFG valid_mask dtype is incompatible")
 
     def _read_persisted_layer(
@@ -764,7 +796,7 @@ class InterferogramArtifactStore:
             reject_invalid_state(
                 f"{resolved.branch} product has no layer {resolved.real_asset!r}"
             )
-        array = read_zarr_array(product.asset_path(resolved.real_asset), window=window)
+        array = product.read(resolved.real_asset, window=window)
         expected = (
             self.shape
             if window is None
@@ -862,6 +894,7 @@ class InterferogramArtifactStore:
         if not (root / "item.json").is_file():
             reject_invalid_state(f"IFG product {self.root} has no unwrap_ion sibling")
         product = open_product(root, kind=UNWRAP_ION_KIND)
+        _require_explicit_mask_profile(product, kind=UNWRAP_ION_KIND)
         if product.inputs.get("ifg") != self.write_id:
             reject_invalid_state("unwrap_ion is bound to a different IFG")
         complex_ion = self._require_complex_ion()
@@ -900,19 +933,27 @@ class InterferogramArtifactStore:
             if "coherence" in self._payloads
             else None
         )
-        valid_mask = (
-            self._read_persisted_layer("valid_mask", window=window)
-            if "valid_mask" in self._payloads
-            else None
-        )
+        valid_mask = self._read_persisted_layer("valid_mask", window=window)
+        coherence_valid_mask = valid_mask
+        if coherence is not None and "coherence_valid_mask" in self._payloads:
+            coherence_valid_mask = self._read_persisted_layer(
+                "coherence_valid_mask", window=window
+            )
+        coherence_view = None
+        if coherence is not None:
+            coherence_view = np.array(coherence, copy=True)
+            coherence_view[~coherence_valid_mask] = np.nan
         return InterferogramArtifact(
             complex=complex_ifg,
-            coherence=coherence,
+            coherence=coherence_view,
             wrapped_phase=_derive_virtual_layer(
                 "wrapped_phase", complex_ifg, valid_mask
             ),
             amplitude=_derive_virtual_layer("amplitude", complex_ifg, valid_mask),
             valid_mask=valid_mask,
+            coherence_valid_mask=coherence_valid_mask
+            if coherence is not None
+            else None,
         )
 
     @property
@@ -942,6 +983,8 @@ class InterferogramArtifactStore:
         if not item.is_file():
             return None
         product = open_product(self.unwrap_root, kind=UNWRAP_KIND)
+        if product.properties.get(STORAGE_PROFILE_KEY) != STORAGE_PROFILE:
+            return None
         return product if product.inputs.get("ifg") == self.write_id else None
 
     def has_unwrap_ion(self) -> bool:
@@ -970,6 +1013,7 @@ class InterferogramArtifactStore:
 
         """
         product = open_product(self.unwrap_root, kind=UNWRAP_KIND)
+        _require_explicit_mask_profile(product, kind=UNWRAP_KIND)
         if product.inputs.get("ifg") != self.write_id:
             reject_invalid_state("unwrap artifact is bound to a different IFG")
         return product
@@ -989,7 +1033,7 @@ class InterferogramArtifactStore:
         )
         if name not in product.assets:
             reject_invalid_state(f"unwrap product has no layer {name!r}")
-        return read_zarr_array(product.asset_path(name))
+        return product.read(name)
 
     def read_unwrapped(self, *, source: str = "complex") -> UnwrappedArtifact:
         """Read the unwrap product bound to this exact IFG.
@@ -1014,16 +1058,17 @@ class InterferogramArtifactStore:
             self.unwrap_product() if source == "complex" else self._require_unwrap_ion()
         )
         arrays: dict[str, np.ndarray] = {}
-        for name in _UNWRAP_LAYERS:
+        for name in (*_UNWRAP_LAYERS, "valid_mask"):
             if name not in product.assets:
                 reject_invalid_state(f"unwrap product is missing layer {name}")
-            array = read_zarr_array(product.asset_path(name))
+            array = product.read(name)
             if array.shape != self.shape:
                 reject_invalid_state("unwrap artifact shape differs from its IFG")
             arrays[name] = array
         if (
             arrays["unwrapped_phase"].dtype.kind != "f"
             or arrays["connected_components"].dtype.kind not in "iu"
+            or arrays["valid_mask"].dtype != np.bool_
         ):
             reject_invalid_state("unwrap artifact layer dtypes are incompatible")
         method = product.properties.get("faninsar:method")
@@ -1032,6 +1077,7 @@ class InterferogramArtifactStore:
         return UnwrappedArtifact(
             unwrapped_phase=arrays["unwrapped_phase"],
             connected_components=arrays["connected_components"],
+            valid_mask=arrays["valid_mask"],
             method=str(method["name"]),
             method_parameters=_canonical_parameters(
                 method.get("parameters", {}), "unwrap method parameters"
@@ -1064,6 +1110,7 @@ def write_ifg_artifact(
     complex_ifg: np.ndarray,
     coherence: np.ndarray | None = None,
     valid_mask: np.ndarray | None = None,
+    coherence_valid_mask: np.ndarray | None = None,
     replace_existing: bool = False,
     representation: str = MERGED_REPRESENTATION,
     burst_id: str | None = None,
@@ -1114,9 +1161,12 @@ def write_ifg_artifact(
     complex_ifg : numpy.ndarray
         Required canonical complex layer.
     coherence, valid_mask : numpy.ndarray, optional
-        Optional layers. ``wrapped_phase`` and ``amplitude`` are virtual
-        layers derived from ``complex_ifg`` at read time and are never
-        persisted.
+        Optional coherence and IFG support. ``wrapped_phase`` and
+        ``amplitude`` are virtual layers derived from ``complex_ifg`` at read
+        time and are never persisted.
+    coherence_valid_mask : numpy.ndarray of bool, optional
+        Independent coherence support. It must be a subset of ``valid_mask``;
+        when omitted, finite coherence intersected with IFG support is used.
     replace_existing : bool, optional
         Replace an existing product.
     representation : {"merged", "burst"}, optional
@@ -1141,11 +1191,34 @@ def write_ifg_artifact(
 
     """
     looks = coerce_looks(looks)
-    arrays: dict[str, np.ndarray] = {"complex": np.asarray(complex_ifg)}
+    complex_values = np.asarray(complex_ifg)
+    complex_payload, support = prepare_raster(
+        complex_values, valid_mask, name="IFG complex"
+    )
+    arrays: dict[str, np.ndarray] = {
+        "complex": complex_payload,
+        "valid_mask": support,
+    }
     if coherence is not None:
-        arrays["coherence"] = np.asarray(coherence)
-    if valid_mask is not None:
-        arrays["valid_mask"] = np.asarray(valid_mask)
+        coherence_values = np.asarray(coherence)
+        if coherence_valid_mask is None:
+            coherence_support = support & validate_raster(
+                coherence_values, None, name="IFG coherence"
+            )
+        else:
+            coherence_support = validate_raster(
+                coherence_values, coherence_valid_mask, name="IFG coherence"
+            )
+            if bool(np.any(coherence_support & ~support)):
+                reject_invalid_state("IFG coherence support cannot exceed IFG support")
+        coherence_payload, _ = prepare_raster(
+            coherence_values, coherence_support, name="IFG coherence"
+        )
+        arrays["coherence"] = coherence_payload
+        if not np.array_equal(coherence_support, support):
+            arrays["coherence_valid_mask"] = coherence_support
+    elif coherence_valid_mask is not None:
+        reject_invalid_state("IFG coherence support requires a coherence layer")
     shapes = {array.shape for array in arrays.values()}
     if len(shapes) != 1:
         reject_invalid_state("IFG artifact layers must share one shape")
@@ -1156,8 +1229,6 @@ def write_ifg_artifact(
         coherence is not None and arrays["coherence"].dtype.kind != "f"
     ):
         reject_invalid_state("IFG artifact layer dtypes are incompatible")
-    if valid_mask is not None and arrays["valid_mask"].dtype != np.bool_:
-        reject_invalid_state("IFG artifact valid_mask must be boolean")
     if (
         len(pair) != 2
         or any(not isinstance(value, str) or not value for value in pair)
@@ -1238,6 +1309,7 @@ def write_ifg_artifact(
         inputs["layout"] = str(layout_id)
     runtime = {name: value for name, value in sources.items() if name not in inputs}
     properties: dict[str, object] = {
+        STORAGE_PROFILE_KEY: STORAGE_PROFILE,
         "faninsar:pair": list(pair),
         "faninsar:range_looks": looks.range,
         "faninsar:azimuth_looks": looks.azimuth,
@@ -1285,7 +1357,17 @@ def write_ifg_artifact(
                     unit=unit,
                 )
                 write_zarr_array(staging / href, arrays[name])
-                assets[name] = {"href": href}
+                asset: dict[str, Any] = {
+                    "href": href,
+                    "faninsar:dtype": str(arrays[name].dtype),
+                }
+                if name == "coherence":
+                    asset["faninsar:valid_mask"] = (
+                        "coherence_valid_mask"
+                        if "coherence_valid_mask" in arrays
+                        else "valid_mask"
+                    )
+                assets[name] = asset
         return assets
 
     product = publish_product(
@@ -1366,6 +1448,7 @@ def write_complex_ion_artifact(
     mask = None if valid_mask is None else np.asarray(valid_mask)
     if mask is not None and (mask.shape != store.shape or mask.dtype != np.bool_):
         reject_invalid_state("complex_ion valid_mask must match the IFG as a boolean")
+    payload, support = prepare_raster(array, mask, name="complex_ion")
     if interpolation != _MASKED_BILINEAR:
         reject_invalid_state(
             "complex_ion interpolation must be 'masked_bilinear_unwrapped'"
@@ -1373,6 +1456,7 @@ def write_complex_ion_artifact(
     if not _is_source_identity(ion_write_id):
         reject_invalid_state("complex_ion ion binding is invalid")
     item_properties: dict[str, object] = {
+        STORAGE_PROFILE_KEY: STORAGE_PROFILE,
         "faninsar:pair": list(store.pair),
         "faninsar:range_looks": store.looks.range,
         "faninsar:azimuth_looks": store.looks.azimuth,
@@ -1405,18 +1489,19 @@ def write_complex_ion_artifact(
             looks=store.looks,
             kind=COMPLEX_ION_KIND,
         )
-        write_zarr_array(staging / href, array)
-        assets: dict[str, dict[str, Any]] = {"complex": {"href": href}}
-        if mask is not None:
-            mask_href = _raster_zarr_name(
-                asset_key="valid_mask",
-                pair=store.pair,
-                domain=store.domain,
-                looks=store.looks,
-                kind=COMPLEX_ION_KIND,
-            )
-            write_zarr_array(staging / mask_href, mask)
-            assets["valid_mask"] = {"href": mask_href}
+        write_zarr_array(staging / href, payload)
+        mask_href = _raster_zarr_name(
+            asset_key="valid_mask",
+            pair=store.pair,
+            domain=store.domain,
+            looks=store.looks,
+            kind=COMPLEX_ION_KIND,
+        )
+        write_zarr_array(staging / mask_href, support)
+        assets: dict[str, dict[str, Any]] = {
+            "complex": {"href": href, "faninsar:dtype": str(payload.dtype)},
+            "valid_mask": {"href": mask_href, "faninsar:dtype": str(support.dtype)},
+        }
         return assets
 
     product = publish_product(
@@ -1500,7 +1585,43 @@ def write_unwrapped_artifact(
         reject_invalid_state("unwrap layers must match the IFG shape and dtypes")
     if not isinstance(method, str) or not method:
         reject_invalid_state("unwrap method must not be empty")
+    extras = {
+        name: np.asarray(value) for name, value in dict(extra_layers or {}).items()
+    }
+    explicit_mask = extras.pop("valid_mask", None)
+    if source == "complex":
+        target = store.unwrap_root
+        kind = UNWRAP_KIND
+        inputs: dict[str, str] = {"ifg": store.write_id}
+        source_support = store._read_persisted_layer("valid_mask")
+    else:
+        complex_ion = store._require_complex_ion()
+        target = unwrap_ion_root(store.root)
+        kind = UNWRAP_ION_KIND
+        inputs = {
+            "ifg": store.write_id,
+            "complex_ion": complex_ion.write_id,
+            "ion": str(complex_ion.inputs["ion"]),
+        }
+        source_support = (
+            complex_ion.read("valid_mask")
+            if "valid_mask" in complex_ion.assets
+            else store._read_persisted_layer("valid_mask")
+        )
+    source_support = np.asarray(source_support)
+    if source_support.dtype != np.bool_ or source_support.shape != store.shape:
+        reject_invalid_state("unwrap source valid_mask must match the IFG as boolean")
+    phase_support = validate_raster(phase, None, name="unwrapped_phase")
+    if explicit_mask is None:
+        support = phase_support & source_support
+    else:
+        support = validate_raster(phase, explicit_mask, name="unwrapped_phase")
+        if bool(np.any(support & ~source_support)):
+            reject_invalid_state("unwrap valid_mask cannot exceed source support")
+    phase, support = prepare_raster(phase, support, name="unwrapped_phase")
+    components, _ = compact_labels(components, support)
     item_properties: dict[str, object] = {
+        STORAGE_PROFILE_KEY: STORAGE_PROFILE,
         "faninsar:pair": list(store.pair),
         "faninsar:range_looks": store.looks.range,
         "faninsar:azimuth_looks": store.looks.azimuth,
@@ -1515,9 +1636,6 @@ def write_unwrapped_artifact(
             ),
         },
     }
-    extras = {
-        name: np.asarray(value) for name, value in dict(extra_layers or {}).items()
-    }
     for name in extras:
         if name in _UNWRAP_LAYERS or not name.isidentifier():
             reject_invalid_state(f"unwrap extra layer name is invalid: {name!r}")
@@ -1525,24 +1643,12 @@ def write_unwrapped_artifact(
     if store.crs is not None:
         item_properties["proj:code"] = store.crs
         item_properties["proj:transform"] = list(store.transform or ())
-    if source == "complex":
-        target = store.unwrap_root
-        kind = UNWRAP_KIND
-        inputs: dict[str, str] = {"ifg": store.write_id}
-    else:
-        complex_ion = store._require_complex_ion()
-        target = unwrap_ion_root(store.root)
-        kind = UNWRAP_ION_KIND
-        inputs = {
-            "ifg": store.write_id,
-            "complex_ion": complex_ion.write_id,
-            "ion": str(complex_ion.inputs["ion"]),
-        }
 
     def write(staging: Path) -> dict[str, dict[str, Any]]:
         layers = {
             "unwrapped_phase": phase,
             "connected_components": components,
+            "valid_mask": support,
             **extras,
         }
         assets: dict[str, dict[str, Any]] = {}
@@ -1558,7 +1664,7 @@ def write_unwrapped_artifact(
             else:
                 href = f"{name}.zarr"
             write_zarr_array(staging / href, array)
-            assets[name] = {"href": href}
+            assets[name] = {"href": href, "faninsar:dtype": str(array.dtype)}
         return assets
 
     target.parent.mkdir(parents=True, exist_ok=True)

@@ -162,6 +162,8 @@ def _arrays(result: TimeSeries) -> dict[str, np.ndarray]:
         )
     if result.valid_pixel_mask is not None:
         arrays["valid_pixel_mask"] = np.asarray(result.valid_pixel_mask)
+    if result.residual_valid_mask is not None:
+        arrays["residual_valid_mask"] = np.asarray(result.residual_valid_mask)
     return arrays
 
 
@@ -246,6 +248,7 @@ def _write_stac_cog(result: TimeSeries, root: Path, *, overwrite: bool) -> Path:
         "displacement_increments_m": list(result.dates[1:]),
         "displacement_cumulative_m": list(result.dates),
         "valid_pixel_mask": ["valid_pixel_mask"],
+        "residual_valid_mask": list(result.pair_ids),
     }
     for name, array in arrays.items():
         filename = f"{name}.tif"
@@ -257,7 +260,9 @@ def _write_stac_cog(result: TimeSeries, root: Path, *, overwrite: bool) -> Path:
             labels=labels_by_name[name],
             units="m"
             if name.startswith("displacement_")
-            else ("1" if name == "valid_pixel_mask" else "rad"),
+            else (
+                "1" if name in {"valid_pixel_mask", "residual_valid_mask"} else "rad"
+            ),
         )
         assets[name] = (
             filename,
@@ -290,6 +295,11 @@ def _write_netcdf(result: TimeSeries, root: Path, *, overwrite: bool) -> Path:
         )
     if "valid_pixel_mask" in arrays:
         data_vars["valid_pixel_mask"] = (("y", "x"), arrays["valid_pixel_mask"])
+    if "residual_valid_mask" in arrays:
+        data_vars["residual_valid_mask"] = (
+            ("pair", "y", "x"),
+            arrays["residual_valid_mask"],
+        )
     dataset = xr.Dataset(
         data_vars,
         coords={
@@ -304,7 +314,7 @@ def _write_netcdf(result: TimeSeries, root: Path, *, overwrite: bool) -> Path:
             "m"
             if name.startswith("displacement_")
             else "1"
-            if name == "valid_pixel_mask"
+            if name in {"valid_pixel_mask", "residual_valid_mask"}
             else "rad"
         )
     dataset.to_netcdf(root / "timeseries.nc")

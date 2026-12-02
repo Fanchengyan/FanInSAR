@@ -98,11 +98,89 @@ def _source_attributes(array: xr.DataArray) -> dict[str, Any]:
     return {key: value for key, value in evidence.items() if value is not None}
 
 
-def _with_supports(dataset: xr.Dataset) -> xr.Dataset:
-    """Capture proven per-variable support as independent immutable assets."""
+def _shares_physical_support(  # noqa: PLR0911
+    left: xr.DataArray, right: xr.DataArray
+) -> bool:
+    """Return whether two canonical arrays select the same support layers."""
+    left_support = getattr(left, "_faninsar_support", None)
+    right_support = getattr(right, "_faninsar_support", None)
+    if (
+        left_support is None
+        or right_support is None
+        or left_support.dtype.kind != "b"
+        or right_support.dtype.kind != "b"
+        or left.dims != right.dims
+    ):
+        return False
+    try:
+        xr.align(left, left_support, right, right_support, join="exact")
+    except ValueError:
+        return False
+    left_source = getattr(left, "_faninsar_source", None)
+    right_source = getattr(right, "_faninsar_source", None)
+    if left_source is None or right_source is None:
+        return False
+    left_sources = getattr(left_source, "_sources", None)
+    right_sources = getattr(right_source, "_sources", None)
+    left_observations = (
+        left_sources.get(left.name) if isinstance(left_sources, dict) else None
+    )
+    right_observations = (
+        right_sources.get(right.name) if isinstance(right_sources, dict) else None
+    )
+    if not isinstance(left_observations, dict) or not isinstance(
+        right_observations, dict
+    ):
+        return False
+    if left_observations.keys() != right_observations.keys() or not left_observations:
+        return False
+    if not all(
+        getattr(left_observations[key], "support_layer", None) is not None
+        and getattr(left_observations[key], "support_layer", None)
+        is getattr(right_observations[key], "support_layer", None)
+        for key in left_observations
+    ):
+        return False
+    return left_support.variable.identical(right_support.variable)
+
+
+def _with_supports(dataset: xr.Dataset) -> tuple[xr.Dataset, dict[str, str]]:
+    """Capture proven support and bindings between arrays that share it.
+
+    Returns
+    -------
+    tuple[xarray.Dataset, dict[str, str]]
+        Immutable storage assets and bindings from dependent variable names to
+        their one shared support asset.
+
+    """
     from faninsar.timeseries.dataset import TimeSeriesDataset
 
     result = xr.Dataset(dataset, attrs=dict(dataset.attrs))
+    native_mask = dataset.get("valid_mask")
+    candidates = [
+        name
+        for name in dataset.data_vars
+        if not name.startswith("__faninsar_")
+        and getattr(dataset[name], "_faninsar_support", None) is not None
+    ]
+    aliases: dict[str, str] = {}
+    remaining = set(candidates)
+    while remaining:
+        name = remaining.pop()
+        group = [name]
+        for other in tuple(remaining):
+            if _shares_physical_support(dataset[name], dataset[other]):
+                remaining.remove(other)
+                group.append(other)
+        if len(group) > 1:
+            anchor = "valid_mask" if "valid_mask" in group else min(group)
+            support_asset = (
+                anchor if anchor == "valid_mask" else _SUPPORT_PREFIX + anchor
+            )
+            aliases.update(
+                {variable: support_asset for variable in group if variable != anchor}
+            )
     for name in dataset.data_vars:
         if name.startswith("__faninsar_"):
             _fail("Reserved internal asset name")
@@ -111,13 +189,23 @@ def _with_supports(dataset: xr.Dataset) -> xr.Dataset:
         if evidence:
             result[name].attrs = {**array.attrs, **evidence}
         support = getattr(array, "_faninsar_support", None)
-        if support is None:
+        if support is None or name == "valid_mask" or name in aliases:
             continue
         if (
-            isinstance(dataset, TimeSeriesDataset)
+            native_mask is not None
             and support.dtype.kind == "b"
-            and support.variable is dataset._variables.get("valid_mask")
-            and set(support.dims).issubset(array.dims)
+            and support.variable is native_mask.variable
+            and (
+                (
+                    support.dims == array.dims
+                    and array.attrs.get("faninsar:role")
+                    in {"unwrapped_phase", "labels"}
+                )
+                or (
+                    isinstance(dataset, TimeSeriesDataset)
+                    and set(support.dims).issubset(array.dims)
+                )
+            )
         ):
             # The native coordinate already stores this exact shared support.
             continue
@@ -128,10 +216,12 @@ def _with_supports(dataset: xr.Dataset) -> xr.Dataset:
         except ValueError:
             _fail(f"Physical support coordinates do not match {name}")
         result[_SUPPORT_PREFIX + name] = aligned
-    return result
+    return result, aliases
 
 
-def _unpack_supports(dataset: xr.Dataset) -> tuple[xr.Dataset, dict[str, xr.DataArray]]:
+def _unpack_supports(
+    dataset: xr.Dataset, aliases: dict[str, str] | None = None
+) -> tuple[xr.Dataset, dict[str, xr.DataArray]]:
     """Separate validated stored support assets from public variables."""
     names = [name for name in dataset.data_vars if name.startswith(_SUPPORT_PREFIX)]
     supports = {}
@@ -148,7 +238,43 @@ def _unpack_supports(dataset: xr.Dataset) -> tuple[xr.Dataset, dict[str, xr.Data
         ):
             _fail(f"Invalid stored physical support for {name}")
         supports[name] = support
-    return dataset.drop_vars(names), supports
+    visible = dataset.drop_vars(names)
+    for name, support_key in (aliases or {}).items():
+        if not isinstance(name, str) or not isinstance(support_key, str):
+            _fail("Invalid physical support binding")
+        if name not in visible.data_vars:
+            _fail(f"Physical support binding has no dependent variable: {name}")
+        support = (
+            visible.get(support_key)
+            if support_key == "valid_mask"
+            else dataset.get(support_key)
+        )
+        if support is None:
+            _fail(f"Physical support binding target is missing: {support_key}")
+        value = visible[name]
+        if (
+            support.dtype.kind != "b"
+            or support.dims != value.dims
+            or support.shape != value.shape
+        ):
+            _fail(f"Invalid physical support binding for {name}")
+        try:
+            _, support = xr.align(value, support, join="exact")
+        except ValueError:
+            _fail(f"Physical support coordinates do not match {name}")
+        supports[name] = support
+    native_mask = visible.get("valid_mask")
+    if native_mask is not None and native_mask.dtype.kind == "b":
+        for name, value in visible.data_vars.items():
+            role = value.attrs.get("faninsar:role")
+            if (
+                name != "valid_mask"
+                and role in {"unwrapped_phase", "labels"}
+                and value.dims == native_mask.dims
+                and value.shape == native_mask.shape
+            ):
+                supports.setdefault(name, native_mask)
+    return visible, supports
 
 
 def _manual_restore(
@@ -360,6 +486,7 @@ def _manual_product(
     if mask is not None and mask.dtype.kind != "b":
         _fail("valid_mask must be boolean")
     support_keys = {}
+    unwrap = output.get("unwrapped_phase")
     for variable_name in science:
         value = output[variable_name]
         if mask is None:
@@ -368,8 +495,15 @@ def _manual_product(
                 output[key] = xr.zeros_like(value, dtype=bool)
                 support_keys[variable_name] = key
             continue
+        shared_unwrap_domain = (
+            value.attrs.get("faninsar:role") in {"unwrapped_phase", "labels"}
+            and unwrap is not None
+            and unwrap.attrs.get("faninsar:role") == "unwrapped_phase"
+            and value.dims == unwrap.dims
+            and value.shape == unwrap.shape
+        )
         if (
-            variable_name == primary
+            (variable_name == primary or shared_unwrap_domain)
             and value.dims == mask.dims
             and value.shape == mask.shape
         ):
@@ -385,24 +519,31 @@ def _manual_product(
     return _ManualProductWriter(writer, assets, optional, support_keys)
 
 
-def _pack_inventory(data: xr.Dataset) -> tuple[xr.Dataset, list[dict[str, Any]]]:
+def _pack_inventory(
+    data: xr.Dataset,
+) -> tuple[xr.Dataset, list[dict[str, Any]], dict[str, str]]:
     """Pack selected independent grids into one atomic product version."""
     from faninsar.interferograms.readers._indexed import selected_look_leaves
     from faninsar.interferograms.readers._product_indexes import encode_product_indexes
 
     pieces = []
     specs = []
+    aliases = {}
     for index, (look, leaf) in enumerate(selected_look_leaves(data).items()):
         from faninsar.interferograms.readers._pinned_physical import capture
 
         assets, physical = capture(leaf)
-        persisted = _with_supports(leaf).assign(assets)
+        persisted, leaf_aliases = _with_supports(leaf)
+        persisted = persisted.assign(assets)
         encoded = encode_product_indexes(persisted)
         prefix = f"grid{index}_"
         names = set(encoded.variables) | set(encoded.dims)
         mapping = {name: prefix + name for name in names}
         renamed = encoded.rename(mapping)
         pieces.append(renamed)
+        aliases.update(
+            {mapping[name]: mapping[support] for name, support in leaf_aliases.items()}
+        )
         specs.append(
             {
                 "range": look.range,
@@ -411,9 +552,14 @@ def _pack_inventory(data: xr.Dataset) -> tuple[xr.Dataset, list[dict[str, Any]]]
                 "names": sorted(names),
                 "attrs": dict(encoded.attrs),
                 "physical": physical,
+                "support_aliases": leaf_aliases,
             }
         )
-    return xr.merge(pieces, compat="no_conflicts") if pieces else xr.Dataset(), specs
+    return (
+        xr.merge(pieces, compat="no_conflicts") if pieces else xr.Dataset(),
+        specs,
+        aliases,
+    )
 
 
 def _unpack_inventory(dataset: xr.Dataset, specs: list[dict[str, Any]]) -> xr.Dataset:
@@ -451,7 +597,7 @@ def _unpack_inventory(dataset: xr.Dataset, specs: list[dict[str, Any]]) -> xr.Da
             restore,
         )
 
-        visible, supports = _unpack_supports(decoded)
+        visible, supports = _unpack_supports(decoded, spec.get("support_aliases"))
         visible = visible.drop_vars(
             [
                 key
@@ -493,7 +639,10 @@ def _typed(snapshot: ProductSnapshot, family: str) -> xr.Dataset:
     from faninsar.interferograms.readers._pinned_physical import OWNER, SUPPORT, restore
 
     raw = snapshot.dataset
-    dataset, supports = _unpack_supports(raw)
+    aliases = snapshot.metadata.get("support_aliases", {})
+    if not isinstance(aliases, dict):
+        _fail("Invalid physical support bindings")
+    dataset, supports = _unpack_supports(raw, aliases)
     dataset, supports = _manual_restore(dataset, supports, snapshot.metadata)
     dataset = dataset.drop_vars(
         [
@@ -603,7 +752,7 @@ def add_variable(
             leaf.coords[coord_name]
         ):
             _fail(f"Variable coordinate does not match product: {coord_name}")
-    additions = _with_supports(xr.Dataset({name: template}))
+    additions, _ = _with_supports(xr.Dataset({name: template}))
     # xr.Dataset construction drops the typed array's private support slot.
     support = original_support
     if support is not None:
@@ -620,8 +769,11 @@ def add_variable(
         from faninsar.interferograms.readers._pinned_physical import capture
 
         assets, physical = capture(leaf)
-        combined = _with_supports(leaf).assign(assets)
+        combined, aliases = _with_supports(leaf)
+        combined = combined.assign(assets)
         metadata = {"family": family, "physical": physical}
+        if aliases:
+            metadata["support_aliases"] = aliases
         if family in {"scenes", "interferograms"}:
             metadata["derived_proof"] = sorted(_proven_derived_names(leaf))
         combined[name] = template
@@ -856,8 +1008,10 @@ class ProductGroup:
             self._family == "interferograms"
             and getattr(data, "_faninsar_look_leaves", None) is not None
         ):
-            packed, specs = _pack_inventory(data)
+            packed, specs, aliases = _pack_inventory(data)
             metadata["look_inventory"] = specs
+            if aliases:
+                metadata["support_aliases"] = aliases
             if "pairs" in data.coords and "pairs" not in data.dims:
                 metadata["look_inventory_scalar_pair"] = str(
                     data.coords["pairs"].item()
@@ -869,7 +1023,9 @@ class ProductGroup:
         metadata["physical"] = physical
         if self._family in {"scenes", "interferograms"}:
             metadata["derived_proof"] = sorted(_proven_derived_names(data))
+        persisted, aliases = _with_supports(data)
+        if aliases:
+            metadata["support_aliases"] = aliases
         return _typed(
-            store.add(name, _with_supports(data).assign(assets), metadata=metadata),
-            self._family,
+            store.add(name, persisted.assign(assets), metadata=metadata), self._family
         )

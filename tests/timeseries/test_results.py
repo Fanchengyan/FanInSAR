@@ -11,6 +11,8 @@ import zarr
 if TYPE_CHECKING:
     from pathlib import Path
 
+from faninsar.io.storage._validity import STORAGE_PROFILE, STORAGE_PROFILE_KEY
+from faninsar.io.storage.product import open_product
 from faninsar.processing.errors import InvalidProcessingStateError
 from faninsar.timeseries import TimeSeries, invert_unwrapped_pairs
 from faninsar.timeseries.io import read_timeseries, write_timeseries_product
@@ -55,6 +57,46 @@ def test_invert_three_pair_network_and_write_zarr(tmp_path: Path) -> None:
     )
     np.testing.assert_array_equal(
         reopened.residual_phase_pairs_rad, result.residual_phase_pairs_rad
+    )
+
+
+def test_timeseries_roundtrip_preserves_solution_and_residual_support(
+    tmp_path: Path,
+) -> None:
+    """Solution and residual support retain valid zero-valued observations."""
+    from dataclasses import replace
+
+    result = _result_for_write()
+    solution_support = np.array([[True, False], [True, True]], dtype=bool)
+    residual_support = np.broadcast_to(
+        solution_support,
+        result.residual_phase_pairs_rad.shape,
+    ).copy()
+    residual_support[0, 1, 0] = False
+    result = replace(
+        result,
+        phase_increments_rad=np.zeros_like(result.phase_increments_rad),
+        phase_cumulative_rad=np.zeros_like(result.phase_cumulative_rad),
+        residual_phase_pairs_rad=np.zeros_like(result.residual_phase_pairs_rad),
+        valid_pixel_mask=solution_support,
+        residual_valid_mask=residual_support,
+    )
+
+    path = write_timeseries_product(result, tmp_path / "timeseries")
+    reopened = read_timeseries(path)
+
+    assert open_product(path, kind="timeseries").properties[STORAGE_PROFILE_KEY] == (
+        STORAGE_PROFILE
+    )
+    np.testing.assert_array_equal(reopened.valid_pixel_mask, solution_support)
+    np.testing.assert_array_equal(reopened.residual_valid_mask, residual_support)
+    assert reopened.phase_cumulative_rad[0, 0, 0] == 0.0
+    assert np.isnan(reopened.phase_cumulative_rad[:, 0, 1]).all()
+    assert reopened.residual_phase_pairs_rad[1, 0, 0] == 0.0
+    assert np.isnan(reopened.residual_phase_pairs_rad[0, 1, 0])
+    np.testing.assert_array_equal(
+        reopened.to_dataset().residual_phase.valid_mask,
+        residual_support,
     )
 
 

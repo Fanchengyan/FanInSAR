@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING
 
 import numpy as np
 
 from faninsar.io.storage.scene_store import (
+    CoregisteredSceneStore,
     form_burst_scene_interferogram,
     write_scene,
 )
+from faninsar.processing.errors import InvalidProcessingStateError
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -41,7 +44,7 @@ def _write_date(
     hole: tuple[int, int],
     *,
     reference_write_id: str | None = None,
-):
+) -> CoregisteredSceneStore:
     """Persist one scene product with an explicit valid_mask."""
     payload, valid = _payload(hole)
     inputs = None if reference_write_id is None else {"reference": reference_write_id}
@@ -76,6 +79,68 @@ def test_reopened_scene_mask_matches_nan_payload(tmp_path: Path) -> None:
     assert bool(mask[4, 4])
     assert np.isnan(payload.real[~mask]).all()
     assert payload[4, 4] == np.complex64(0.0)
+
+
+def test_scene_writer_adapts_p0078_nan_support_to_an_explicit_mask(
+    tmp_path: Path,
+) -> None:
+    """A known P0078 NaN work buffer publishes an explicit support plane."""
+    samples = np.ones(SHAPE, dtype=np.complex64)
+    samples[1, 2] = COMPLEX_NAN
+    store = write_scene(
+        tmp_path / "maskless",
+        date_id=REFERENCE_ID,
+        reference_id=REFERENCE_ID,
+        domain="radar",
+        units=[
+            {
+                "tag": TAG,
+                "payload": samples,
+                "row_origin": 0,
+                "col_origin": 0,
+            }
+        ],
+    )
+    mask = store.read_valid_mask(TAG)
+    assert mask is not None
+    assert not mask[1, 2]
+
+
+def test_scene_writer_preserves_p0078_nan_for_declared_unsupported_sample(
+    tmp_path: Path,
+) -> None:
+    """A supplied false mask replaces an unsupported numeric SLC sample with NaN."""
+    samples = np.ones(SHAPE, dtype=np.complex64)
+    support = np.ones(SHAPE, dtype=bool)
+    support[1, 2] = False
+    store = write_scene(
+        tmp_path / "declared",
+        date_id=REFERENCE_ID,
+        reference_id=REFERENCE_ID,
+        domain="radar",
+        units=[
+            {
+                "tag": TAG,
+                "payload": samples,
+                "row_origin": 0,
+                "col_origin": 0,
+                "valid_mask": support,
+            }
+        ],
+    )
+    payload, _ = store.read(TAG)
+    assert np.isnan(payload.real[1, 2])
+
+
+def test_scene_open_rejects_a_missing_storage_profile(tmp_path: Path) -> None:
+    """Pre-profile scene artifacts direct callers to authoritative regeneration."""
+    store = _write_date(tmp_path, REFERENCE_ID, _REF_HOLE)
+    item_path = store.root / "item.json"
+    item = json.loads(item_path.read_text(encoding="utf-8"))
+    del item["properties"]["faninsar:storage_profile"]
+    item_path.write_text(json.dumps(item), encoding="utf-8")
+    with np.testing.assert_raises_regex(InvalidProcessingStateError, "overwrite=True"):
+        CoregisteredSceneStore.open(store.root)
 
 
 def test_ifg_intersects_actual_endpoint_masks_not_reference_only(

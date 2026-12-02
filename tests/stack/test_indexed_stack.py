@@ -126,6 +126,23 @@ def test_stack_interferograms_is_an_indexed_dataset(tmp_path: Path) -> None:
     )
 
 
+def test_stack_interferogram_rejects_corrupt_integer_support(tmp_path: Path) -> None:
+    """Public indexed reads reject a native support asset with integer dtype."""
+    from faninsar.io.storage._zarr_stac import write_zarr_array
+    from faninsar.io.storage.product import open_product
+    from faninsar.processing.errors import InvalidProcessingStateError
+
+    stack = _stack_with_ifg(tmp_path)
+    root = stack.config.work_dir / "ifg" / "ml_1x1" / "20240101_20240113"
+    product = open_product(root, kind="ifg")
+    write_zarr_array(product.asset_path("valid_mask"), np.ones(SHAPE, np.uint8))
+
+    with pytest.raises(
+        InvalidProcessingStateError, match="support layer must have boolean dtype"
+    ):
+        stack.interferograms.default.isel(pairs=0, y=0, x=0).complex.compute()
+
+
 def test_stack_interferogram_native_selection_and_export(tmp_path: Path) -> None:
     """Scalar pair selection and double-bracket export stay same-family."""
     stack = _stack_with_ifg(tmp_path)

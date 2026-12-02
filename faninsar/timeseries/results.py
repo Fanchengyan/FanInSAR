@@ -111,6 +111,10 @@ class TimeSeries:
     valid_pixel_mask : numpy.ndarray, optional
         Authoritative per-pixel solver support, when available in memory.
         Persisted when available; legacy products may omit this mask.
+    residual_valid_mask : numpy.ndarray, optional
+        Authoritative per-pair residual-observation support. This differs
+        from ``valid_pixel_mask`` whenever a connected solution uses only a
+        subset of the available pair observations.
 
     """
 
@@ -125,6 +129,7 @@ class TimeSeries:
     spatial: SpatialMetadata | None = None
     canonical_path: Path | None = None
     valid_pixel_mask: np.ndarray | None = None
+    residual_valid_mask: np.ndarray | None = None
 
     def __post_init__(self) -> None:
         """Validate the optional persisted product path."""
@@ -387,4 +392,5 @@ def invert_unwrapped_pairs(
         displacement_increments_m=displacement_increments,
         displacement_cumulative_m=displacement_cumulative,
         valid_pixel_mask=valid_pixels.reshape(height, width),
+        residual_valid_mask=np.isfinite(residual),
     )

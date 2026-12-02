@@ -152,10 +152,12 @@ def test_reference_and_secondary_products_hold_one_payload_each(
     assert reference_store.is_reference
     assert secondary_store.role == "secondary"
     assert sorted(path.name for path in first.glob("*.zarr")) == [
-        "slc_20240101_IW1_b0_radar.zarr"
+        "slc_20240101_IW1_b0_radar.zarr",
+        "valid_20240101_IW1_b0_radar.zarr",
     ]
     assert sorted(path.name for path in second.glob("*.zarr")) == [
-        "slc_20240113_IW1_b0_radar.zarr"
+        "slc_20240113_IW1_b0_radar.zarr",
+        "valid_20240113_IW1_b0_radar.zarr",
     ]
     payload, _ = secondary_store.read("IW1_b0")
     np.testing.assert_array_equal(payload, secondary)
@@ -298,6 +300,7 @@ def test_scene_product_publishes_zarr_assets_in_one_stac_item(tmp_path: Path) ->
     assert sorted(path.name for path in root.iterdir()) == [
         "item.json",
         "slc_20240113_IW1_b0_radar.zarr",
+        "valid_20240113_IW1_b0_radar.zarr",
     ]
     item = json.loads((root / "item.json").read_text())
     assert item["type"] == "Feature"
@@ -310,6 +313,7 @@ def test_scene_product_publishes_zarr_assets_in_one_stac_item(tmp_path: Path) ->
     asset = item["assets"]["IW1_b0"]
     assert asset["href"] == "slc_20240113_IW1_b0_radar.zarr"
     assert asset["faninsar:role"] == "slc"
+    assert item["assets"]["IW1_b0.valid"]["faninsar:role"] == "valid_mask"
     assert not list(root.rglob("*.npy"))
     assert CoregisteredSceneStore.open(root).domain == "radar"
 

@@ -186,6 +186,10 @@ def test_displacement_export_units_are_metres(tmp_path: Path) -> None:
         displacement_cumulative_m=values,
         displacement_increments_m=values[1:],
         valid_pixel_mask=np.array([[True, False, True], [True, True, False]]),
+        residual_valid_mask=np.ones_like(
+            _result().residual_phase_pairs_rad,
+            dtype=bool,
+        ),
     )
     np.testing.assert_allclose(result.los_displacement.values, values * 1000)
     cog = tmp_path / "cog"
@@ -196,6 +200,9 @@ def test_displacement_export_units_are_metres(tmp_path: Path) -> None:
     with rasterio.open(cog / "valid_pixel_mask.tif") as dataset:
         np.testing.assert_array_equal(dataset.read(1), result.valid_pixel_mask)
         assert dataset.tags()["units"] == "1"
+    with rasterio.open(cog / "residual_valid_mask.tif") as dataset:
+        np.testing.assert_array_equal(dataset.read(), result.residual_valid_mask)
+        assert dataset.tags()["units"] == "1"
     netcdf = tmp_path / "netcdf"
     result.export(netcdf, exporter="netcdf")
     with xr.open_dataset(netcdf / "timeseries.nc") as dataset:
@@ -203,3 +210,8 @@ def test_displacement_export_units_are_metres(tmp_path: Path) -> None:
         assert dataset.displacement_cumulative_m.attrs["units"] == "m"
         np.testing.assert_array_equal(dataset.valid_pixel_mask, result.valid_pixel_mask)
         assert dataset.valid_pixel_mask.attrs["units"] == "1"
+        np.testing.assert_array_equal(
+            dataset.residual_valid_mask,
+            result.residual_valid_mask,
+        )
+        assert dataset.residual_valid_mask.attrs["units"] == "1"

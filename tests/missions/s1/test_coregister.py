@@ -396,8 +396,11 @@ def test_committed_scene_unit_is_replayed_without_recomputation(
     )
 
     assert first.write_id != second.write_id
+    with pytest.raises(InvalidProcessingStateError, match="reopen"):
+        first.read("f0_IW1_b0")
+    reopened = CoregisteredSceneStore.open(output)
     np.testing.assert_array_equal(
-        first.read("f0_IW1_b0")[0], second.read("f0_IW1_b0")[0]
+        reopened.read("f0_IW1_b0")[0], second.read("f0_IW1_b0")[0]
     )
     committed = list(checkpoint_root.glob("20200113*_IW1_b0_*"))
     assert len(committed) == 1
