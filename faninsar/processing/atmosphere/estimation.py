@@ -94,6 +94,7 @@ def solve_guided_split(
     phi_sub_high: torch.Tensor,
     coherence: torch.Tensor,
     config: IonosphereEstimationConfig,
+    valid_mask: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Solve dispersive/non-dispersive phase with surface-guided split-spectrum.
 
@@ -149,6 +150,9 @@ def solve_guided_split(
         ``config.cor_order_adj``.
     config : IonosphereEstimationConfig
         Frequency roles and ``cor_order_adj`` (default 20).
+    valid_mask : torch.Tensor, optional
+        Explicit support of the two unwrapped subband phases. When omitted,
+        finite phase values define support at this compute boundary.
 
     Returns
     -------
@@ -165,6 +169,13 @@ def solve_guided_split(
     low = phi_sub_low.to(torch.float64)
     high = phi_sub_high.to(torch.float64)
     wgt = coherence.to(torch.float64).clamp(min=0.0) ** cor_order
+    if valid_mask is None:
+        valid_mask = torch.isfinite(low) & torch.isfinite(high)
+    else:
+        valid_mask = valid_mask.to(device=low.device, dtype=torch.bool)
+        if valid_mask.shape != low.shape:
+            message = "valid_mask shape must match the subband phases"
+            reject(message, ValueError)
 
     diff = low - high
     rows, cols = low.shape[-2], low.shape[-1]
@@ -177,22 +188,24 @@ def solve_guided_split(
 
     # The coherence weight gates only the surface fit (alosStack
     # ``polyfit_2d(lowerUnw - upperUnw, cor**corOrderAdj, 2)``).  The
-    # per-pixel integer-cycle adjustment of the upper band applies to ALL
-    # unwrapped lower-band pixels (alosStack ``flag2 = (lowerUnw != 0)``),
-    # independent of the coherence threshold; restricting it to the weight
-    # mask leaves wrong cycles in low-coherence land pixels.
-    fit_valid = torch.isfinite(diff) & (wgt > 0.0)
+    # Per-pixel integer-cycle adjustment applies to every supported lower-band
+    # phase, including a scientifically valid zero. Coherence gates only the
+    # surface fit; restricting cycle adjustment to the fit mask leaves wrong
+    # cycles in low-coherence supported pixels.
+    fit_valid = valid_mask & torch.isfinite(diff) & (wgt > 0.0)
     filled = torch.where(fit_valid, diff, torch.zeros_like(diff))
     weights = torch.where(fit_valid, wgt, torch.zeros_like(wgt))
     fit = _weighted_polyfit2d(filled, coords, weights, degree=2)
 
-    adj_mask = torch.isfinite(low) & (low != 0.0)
+    adj_mask = valid_mask & torch.isfinite(low) & torch.isfinite(high)
     residual_cycles = torch.round((diff - fit) / _TWO_PI)
     high_adj = torch.where(adj_mask, high + _TWO_PI * residual_cycles, high)
 
     det = fh**2 - fl**2
     dispersive = fl * fh * (low * fh - high_adj * fl) / f0 / det
     non_dispersive = f0 * (high_adj * fh - low * fl) / det
+    dispersive = torch.where(valid_mask, dispersive, torch.nan)
+    non_dispersive = torch.where(valid_mask, non_dispersive, torch.nan)
 
     out_dtype = phi_sub_low.dtype
     return (dispersive.to(out_dtype), non_dispersive.to(out_dtype))
@@ -340,7 +353,11 @@ def estimate_disp_nondisp(
             message = "coherence shape must match the subband phases"
             reject(message, ValueError)
         dispersive, non_dispersive = solve_guided_split(
-            low, high, coherence.to(low.device), config
+            low,
+            high,
+            coherence.to(low.device),
+            config,
+            valid_mask=work_mask,
         )
     else:
         aligned_low, aligned_high = align_absolute_jumps(

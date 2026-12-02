@@ -19,13 +19,14 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 
 from faninsar.io.naming import date_token, zarr_name
 from faninsar.io.storage._locking import target_lock
+from faninsar.io.storage._validity import prepare_raster
 from faninsar.io.storage._zarr_stac import (
-    read_zarr_array,
     write_zarr_array,
 )
 from faninsar.io.storage.product import ITEM_NAME, open_product
@@ -35,6 +36,9 @@ from faninsar.io.storage.scene_store import (
 )
 from faninsar.logging import setup_logger
 from faninsar.processing.errors import reject_invalid_state
+
+if TYPE_CHECKING:
+    from faninsar.io.storage.product import Product
 
 logger = setup_logger(__name__)
 
@@ -47,6 +51,11 @@ SCENE_GEOMETRY_ASSETS: tuple[str, ...] = (
     "azimuth",
     "geom_flags",
 )
+
+#: Shared authoritative support for every committed geometry field.  Geometry
+#: values and diagnostics have distinct semantics, but this plane records the
+#: common solved-coordinate domain and keeps valid zero-valued flags intact.
+SCENE_GEOMETRY_VALID_MASK_ASSET = "geometry.valid"
 
 #: Virtual LOS layers derived at read time from ``incidence``/``azimuth``;
 #: they carry no asset and persist nothing.
@@ -105,6 +114,28 @@ def _geometry_field_map(store: CoregisteredSceneStore) -> dict[str, np.ndarray]:
         "azimuth": np.asarray(result.look_azimuth_deg, dtype=np.float64),
         "geom_flags": np.asarray(result.geom_flags, dtype=np.uint8),
     }
+
+
+def _geometry_valid_mask(fields: dict[str, np.ndarray]) -> np.ndarray:
+    """Return shared finite support for one solved geometry field collection.
+
+    The geometry solver emits NaN for unsolved coordinate lanes.  This
+    adapter converts that solver result into the single persisted support
+    plane; it does not derive support at read time from a stored payload.
+    """
+    floating = tuple(name for name in SCENE_GEOMETRY_ASSETS if name != "geom_flags")
+    try:
+        masks = [np.isfinite(np.asarray(fields[name])) for name in floating]
+    except KeyError as error:
+        reject_invalid_state(f"geometry solver omitted required field: {error}")
+    support = np.asarray(masks[0], dtype=bool)
+    if support.ndim != 2:
+        reject_invalid_state("geometry support must be a two-dimensional array")
+    for mask in masks[1:]:
+        if mask.shape != support.shape:
+            reject_invalid_state("geometry fields have inconsistent shapes")
+        support &= mask
+    return support
 
 
 def _geometry_dem_for(store: CoregisteredSceneStore) -> object:
@@ -190,6 +221,7 @@ def _commit_scene_geometry_locked(
     if not missing:
         return store
     fields = _geometry_field_map(store)
+    valid_mask = _geometry_valid_mask(fields)
 
     root = Path(store.root)
     token = date_token(date=store.date_id)
@@ -201,7 +233,12 @@ def _commit_scene_geometry_locked(
     # before the rewrite leaves orphaned (unreferenced) zarr dirs, never a
     # product that names missing assets.
     for name, href in hrefs.items():
-        write_zarr_array(root / href, fields[name])
+        payload, shared_mask = prepare_raster(
+            fields[name], valid_mask, name=f"scene geometry {name}"
+        )
+        write_zarr_array(root / href, payload)
+    valid_href = zarr_name(label="geometry_valid", token=token, domain=store.domain)
+    write_zarr_array(root / valid_href, shared_mask)
 
     item_path = root / ITEM_NAME
     item = json.loads(item_path.read_text(encoding="utf-8"))
@@ -210,7 +247,13 @@ def _commit_scene_geometry_locked(
         assets[name] = {
             "href": href,
             "roles": ["data"],
+            "faninsar:valid_mask": SCENE_GEOMETRY_VALID_MASK_ASSET,
         }
+    assets[SCENE_GEOMETRY_VALID_MASK_ASSET] = {
+        "href": valid_href,
+        "roles": ["data"],
+        "faninsar:role": "valid_mask",
+    }
     item["assets"] = assets
     text = json.dumps(item, sort_keys=True, separators=(",", ":"))
     temp_path = root / f".{ITEM_NAME}.tmp"
@@ -242,8 +285,36 @@ def read_scene_geometry(store: CoregisteredSceneStore, name: str) -> np.ndarray:
         reject_invalid_state(f"unknown scene geometry layer {name!r}")
     if name not in _committed_assets(store):
         store = commit_scene_geometry(store)
+    product = _current_geometry_product(store)
+    return product.read(name)
+
+
+def read_scene_geometry_valid_mask(store: CoregisteredSceneStore) -> np.ndarray:
+    """Read the shared authoritative support for committed geometry fields."""
+    if missing_geometry_assets(store):
+        store = commit_scene_geometry(store)
+    product = _current_geometry_product(store)
+    asset = product.assets.get(SCENE_GEOMETRY_VALID_MASK_ASSET)
+    if not isinstance(asset, dict) or asset.get("faninsar:role") != "valid_mask":
+        reject_invalid_state(
+            "scene geometry lacks authoritative valid_mask; "
+            "regenerate with overwrite=True"
+        )
+    mask = product.read(SCENE_GEOMETRY_VALID_MASK_ASSET)
+    if mask.shape != store.grid_shape or mask.dtype != np.bool_:
+        reject_invalid_state("scene geometry valid_mask shape or dtype is invalid")
+    return np.asarray(mask, dtype=bool)
+
+
+def _current_geometry_product(store: CoregisteredSceneStore) -> Product:
+    """Open a geometry product only while its scene write identity is current."""
     product = open_product(store.root, kind=SCENE_KIND)
-    return read_zarr_array(product.asset_path(name))
+    if product.write_id != store.write_id:
+        reject_invalid_state(
+            "scene geometry product was replaced while reading; reopen it before "
+            "reading assets"
+        )
+    return product
 
 
 def los_unit_vector(store: CoregisteredSceneStore, name: str) -> np.ndarray:
@@ -268,9 +339,11 @@ def los_unit_vector(store: CoregisteredSceneStore, name: str) -> np.ndarray:
 
 __all__ = [
     "SCENE_GEOMETRY_ASSETS",
+    "SCENE_GEOMETRY_VALID_MASK_ASSET",
     "VIRTUAL_LOS_LAYERS",
     "commit_scene_geometry",
     "los_unit_vector",
     "missing_geometry_assets",
     "read_scene_geometry",
+    "read_scene_geometry_valid_mask",
 ]

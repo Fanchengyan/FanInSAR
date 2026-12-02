@@ -17,6 +17,11 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from faninsar.io.storage._validity import (
+    STORAGE_PROFILE,
+    STORAGE_PROFILE_KEY,
+    prepare_raster,
+)
 from faninsar.io.storage.product import open_product, publish_product
 from faninsar.logging import setup_logger
 from faninsar.processing.errors import reject_invalid_state
@@ -36,7 +41,15 @@ _ARRAY_FIELDS = {
     "displacement_increments_m": "displacement_increments_m",
     "displacement_cumulative_m": "displacement_cumulative_m",
     "valid_pixel_mask": "valid_pixel_mask",
+    "residual_valid_mask": "residual_valid_mask",
 }
+
+_SOLUTION_ARRAYS = (
+    "increments",
+    "cumulative",
+    "displacement_increments_m",
+    "displacement_cumulative_m",
+)
 
 
 def _json_safe_metadata(value: Any) -> Any:
@@ -285,6 +298,8 @@ def invert_unwrapped_pairs(
         },
         displacement_increments_m=displacement_increments,
         displacement_cumulative_m=displacement_cumulative,
+        valid_pixel_mask=valid_pixels.reshape(height, width),
+        residual_valid_mask=np.isfinite(residual),
     )
 
 
@@ -324,11 +339,50 @@ def write_timeseries_product(
     """
     import zarr
 
-    arrays = {
+    source_arrays = {
         name: np.asarray(getattr(result, field))
         for name, field in _ARRAY_FIELDS.items()
-        if getattr(result, field) is not None
+        if name not in {"valid_pixel_mask", "residual_valid_mask"}
+        and getattr(result, field) is not None
     }
+    cumulative = source_arrays.get("cumulative")
+    residual = source_arrays.get("residual_pairs")
+    if cumulative is None or residual is None:
+        reject_invalid_state("time-series result is missing phase or residual arrays")
+    if cumulative.ndim < 2 or residual.ndim != cumulative.ndim:
+        reject_invalid_state("time-series arrays must have temporal and spatial axes")
+    spatial_shape = cumulative.shape[1:]
+    if any(array.shape[1:] != spatial_shape for array in source_arrays.values()):
+        reject_invalid_state("time-series arrays must share one spatial shape")
+    if result.valid_pixel_mask is None:
+        solution_support = np.all(np.isfinite(cumulative), axis=0)
+    else:
+        solution_support = np.asarray(result.valid_pixel_mask)
+    if solution_support.shape != spatial_shape or solution_support.dtype.kind != "b":
+        reject_invalid_state("time-series valid_pixel_mask shape or dtype is invalid")
+    if result.residual_valid_mask is None or (
+        result.valid_pixel_mask is None
+        and np.asarray(result.residual_valid_mask).shape != residual.shape
+    ):
+        residual_support = np.isfinite(residual)
+    else:
+        residual_support = np.asarray(result.residual_valid_mask)
+    if residual_support.shape != residual.shape or residual_support.dtype.kind != "b":
+        reject_invalid_state(
+            "time-series residual_valid_mask shape or dtype is invalid"
+        )
+    arrays: dict[str, np.ndarray] = {
+        "valid_pixel_mask": solution_support,
+        "residual_valid_mask": residual_support,
+    }
+    for name, values in source_arrays.items():
+        support = residual_support if name == "residual_pairs" else solution_support
+        prepared_values, _ = prepare_raster(
+            values,
+            np.broadcast_to(support, values.shape),
+            name=f"timeseries {name}",
+        )
+        arrays[name] = prepared_values
     metadata = dict(result.metadata)
     if (
         result.displacement_cumulative_m is not None
@@ -359,7 +413,11 @@ def write_timeseries_product(
     product = publish_product(
         path,
         kind=TIMESERIES_KIND,
-        properties={**timeseries_properties(result), **dict(properties or {})},
+        properties={
+            **timeseries_properties(result),
+            **dict(properties or {}),
+            STORAGE_PROFILE_KEY: STORAGE_PROFILE,
+        },
         write_payloads=write,
         inputs=dict(inputs or {}),
         overwrite=overwrite,
@@ -640,6 +698,8 @@ def _read_timeseries(
 
     item_identity = _metadata_identity(Path(path), "item.json") if lazy else None
     product = open_product(path, kind=TIMESERIES_KIND)
+    if product.properties.get(STORAGE_PROFILE_KEY) != STORAGE_PROFILE:
+        reject_invalid_state("time-series product has an incompatible storage profile")
     asset = product.asset_path("timeseries")
     metadata_identities = _pin_metadata_identities(asset) if lazy else {}
     store = ContainedLocalStore(asset) if lazy else str(asset)
@@ -696,6 +756,49 @@ def _read_timeseries(
     ]
     if missing:
         reject_invalid_state(f"time-series product is missing arrays: {missing}")
+    solution_support = values.get("valid_pixel_mask")
+    residual_support = values.get("residual_valid_mask")
+    if (
+        solution_support is None
+        or solution_support.dtype.kind != "b"
+        or solution_support.shape != values["phase_cumulative_rad"].shape[1:]
+    ):
+        reject_invalid_state("time-series solution support shape or dtype is invalid")
+    if (
+        residual_support is None
+        or residual_support.dtype.kind != "b"
+        or residual_support.shape != values["residual_phase_pairs_rad"].shape
+    ):
+        reject_invalid_state("time-series residual support shape or dtype is invalid")
+    for name in _SOLUTION_ARRAYS:
+        field = _ARRAY_FIELDS[name]
+        if field in values:
+            if values[field].shape[1:] != solution_support.shape:
+                reject_invalid_state("time-series solution array shape is incompatible")
+            if lazy:
+                import dask.array as da
+
+                support = solution_support.rechunk(values[field].chunks[1:])
+                values[field] = da.where(support, values[field], np.nan)
+            else:
+                values[field] = np.where(solution_support, values[field], np.nan)
+    if lazy:
+        import dask.array as da
+
+        residual_support = residual_support.rechunk(
+            values["residual_phase_pairs_rad"].chunks
+        )
+        values["residual_phase_pairs_rad"] = da.where(
+            residual_support,
+            values["residual_phase_pairs_rad"],
+            np.nan,
+        )
+    else:
+        values["residual_phase_pairs_rad"] = np.where(
+            residual_support,
+            values["residual_phase_pairs_rad"],
+            np.nan,
+        )
     metadata = dict(attrs.get("metadata", {}))
     unit = metadata.get("displacement_unit")
     has_displacement = any(
@@ -709,6 +812,8 @@ def _read_timeseries(
     if has_displacement and unit not in (None, "m", "metre", "meter"):
         reject_invalid_state("canonical displacement _m arrays have conflicting units")
     spatial = attrs.get("spatial")
+    if not lazy:
+        product._require_current_write_identity()
     return TimeSeries(
         pair_ids=tuple(str(value) for value in attrs.get("pair_ids", [])),
         dates=tuple(str(value) for value in attrs.get("dates", [])),

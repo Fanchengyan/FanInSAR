@@ -276,6 +276,28 @@ def test_residual_screen_uses_largest_conncomp_and_rejects_runaway() -> None:
     np.testing.assert_allclose(np.angle(z_c), np.angle(np.exp(1j * unw)), atol=1e-5)
 
 
+def test_residual_screen_selects_zero_label_with_explicit_support() -> None:
+    """A valid zero label wins without narrowing a uint64 companion label."""
+    from faninsar.processing.interferometry.flatten import (
+        estimate_residual_phase_screen_from_unwrapped,
+    )
+
+    height, width = 24, 24
+    xx = np.arange(width, dtype=np.float32)[None, :]
+    phase = np.broadcast_to(0.1 * xx, (height, width)).copy()
+    labels = np.zeros((height, width), dtype=np.uint64)
+    labels[:, -4:] = np.uint64(2**63 + 1)
+    support = np.ones((height, width), dtype=bool)
+    screen = estimate_residual_phase_screen_from_unwrapped(
+        phase,
+        connected_components=labels,
+        valid_mask=support,
+        range_degree=1,
+        azimuth_degree=0,
+    )
+    assert float(np.ptp(screen[:, :-4])) > 1.0
+
+
 def test_estimate_tiled_residual_height_screen_removes_local_height_residual() -> None:
     """Tiled residual recovers a constant height residual within each range band."""
     from faninsar.processing.interferometry.flatten import (

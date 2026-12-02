@@ -727,6 +727,7 @@ class ProductionPairState:
     wrapped_phase: np.ndarray | None = None
     unwrapped_phase: np.ndarray | None = None
     connected_components: np.ndarray | None = None
+    unwrapped_valid_mask: np.ndarray | None = None
     baseline: BaselineComponents | None = None
     geocoded: dict[str, np.ndarray] | None = None
     geo2rdr_lut: Geo2RdrLUT | None = None
@@ -2697,6 +2698,7 @@ def stage_unwrap(
     )
     state.unwrapped_phase = result.phase.detach().cpu().numpy()
     state.connected_components = result.component_labels.detach().cpu().numpy()
+    state.unwrapped_valid_mask = result.valid_mask.detach().cpu().numpy()
     state.unwrap_method = method
     state.note(
         f"UNWRAP method={method} converged={result.converged} "
@@ -2714,11 +2716,7 @@ def stage_unwrap(
     flat_src = (
         state.complex_ifg_flat if state.complex_ifg_flat is not None else state.complex
     )
-    # The screen fitter uses zero as background and positive component labels;
-    # spatial unwrap results instead use -1 for invalid and zero-based labels.
-    screen_components = np.where(
-        result.valid_mask.detach().cpu().numpy(), state.connected_components + 1, 0
-    )
+    unwrap_support = result.valid_mask.detach().cpu().numpy()
     unw_corr, z_corr, _screen, span, applied = apply_residual_phase_screen_to_products(
         unwrapped_phase=state.unwrapped_phase,
         complex_ifg=flat_src,
@@ -2727,7 +2725,8 @@ def stage_unwrap(
         azimuth_degree=1,
         min_span_rad=1.0,
         max_span_rad=40.0,
-        connected_components=screen_components,
+        connected_components=state.connected_components,
+        valid_mask=unwrap_support,
     )
     if applied:
         state.unwrapped_phase = np.asarray(unw_corr, dtype=np.float32)
@@ -2790,6 +2789,7 @@ def stage_write(
         or state.wrapped_phase is None
         or state.unwrapped_phase is None
         or state.connected_components is None
+        or state.unwrapped_valid_mask is None
     ):
         reject_invalid_state("write requires completed products")
 
@@ -2846,6 +2846,7 @@ def stage_write(
         wrapped_phase=state.wrapped_phase,
         unwrapped_phase=state.unwrapped_phase,
         connected_components=state.connected_components,
+        valid_mask=state.unwrapped_valid_mask,
         metadata=meta,
     )
     out = Path(output_dir)

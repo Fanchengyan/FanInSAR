@@ -13,8 +13,12 @@ import numpy as np
 
 from faninsar.core.sar_tools import Look, coerce_looks
 from faninsar.io.naming import date_token, zarr_name
+from faninsar.io.storage._validity import (
+    STORAGE_PROFILE,
+    STORAGE_PROFILE_KEY,
+    prepare_raster,
+)
 from faninsar.io.storage._zarr_stac import (
-    read_zarr_array,
     require_basename,
     validate_spatial_metadata,
     write_zarr_array,
@@ -402,6 +406,11 @@ class CoregisteredSceneStore:
         """
         product = open_product(root, kind=SCENE_KIND)
         properties = dict(product.properties)
+        if properties.get(STORAGE_PROFILE_KEY) != STORAGE_PROFILE:
+            reject_invalid_state(
+                "scene product lacks the explicit-mask-v1 storage profile; "
+                "recoregister with overwrite=True to regenerate authoritative support"
+            )
         date_id = str(properties["faninsar:date"])
         reference_id = str(properties["faninsar:reference"])
         role = properties.get("faninsar:role")
@@ -429,6 +438,15 @@ class CoregisteredSceneStore:
                 asset.get("faninsar:absolute_burst_id")
             )
             valid_name = f"{name}.valid"
+            valid_asset = product.assets.get(valid_name)
+            if (
+                not isinstance(valid_asset, dict)
+                or valid_asset.get("faninsar:role") != "valid_mask"
+            ):
+                reject_invalid_state(
+                    f"scene unit {name!r} lacks authoritative valid_mask; "
+                    "recoregister with overwrite=True"
+                )
             unit = SceneUnit(
                 tag=str(name),
                 payload_path=product.asset_path(name),
@@ -449,11 +467,7 @@ class CoregisteredSceneStore:
                     product.asset_path(str(phase_name)) if phase_name else None
                 ),
                 burst_id=burst_id,
-                valid_mask_path=(
-                    product.asset_path(valid_name)
-                    if valid_name in product.assets
-                    else None
-                ),
+                valid_mask_path=product.asset_path(valid_name),
                 absolute_burst_id=absolute_burst_id,
             )
             if (
@@ -615,11 +629,9 @@ class CoregisteredSceneStore:
             reject_invalid_state(f"scene unit {tag!r} is not in the product")
         if unit.phase_screen_path is None:
             return None
-        screen = (
-            read_zarr_array(unit.phase_screen_path)
-            if window is None
-            else read_zarr_array(unit.phase_screen_path, window=window)
-        )
+        product = self._current_product()
+        phase_name = f"{tag}.phase"
+        screen = product.read(phase_name, window=window)
         expected = _payload_window_shape(unit.shape, window)
         if screen.shape != expected or screen.dtype != np.float32:
             reject_invalid_state(f"scene phase screen shape mismatch for {tag!r}")
@@ -630,19 +642,17 @@ class CoregisteredSceneStore:
     ) -> np.ndarray | None:
         """Read one unit's explicit boolean support, if persisted.
 
-        No-ROI products omit this asset; callers then keep the legacy
-        amplitude-inferred support used by NISAR non-overlap checks.
+        Native scene products always carry this profile-owned support plane.
         """
         unit = self.unit_map().get(tag)
         if unit is None:
             reject_invalid_state(f"scene unit {tag!r} is not in the product")
         if unit.valid_mask_path is None:
-            return None
-        mask = (
-            read_zarr_array(unit.valid_mask_path)
-            if window is None
-            else read_zarr_array(unit.valid_mask_path, window=window)
-        )
+            reject_invalid_state(
+                f"scene unit {tag!r} lacks authoritative valid_mask; "
+                "recoregister with overwrite=True"
+            )
+        mask = self._current_product().read(f"{tag}.valid", window=window)
         expected = _payload_window_shape(unit.shape, window)
         if mask.shape != expected or mask.dtype != np.bool_:
             reject_invalid_state(f"scene valid_mask shape mismatch for {tag!r}")
@@ -679,17 +689,23 @@ class CoregisteredSceneStore:
         unit = self.unit_map().get(tag)
         if unit is None:
             reject_invalid_state(f"scene unit {tag!r} is not in the product")
-        payload = (
-            read_zarr_array(unit.payload_path)
-            if window is None
-            else read_zarr_array(unit.payload_path, window=window)
-        )
+        payload = self._current_product().read(tag, window=window)
         expected = _payload_window_shape(unit.shape, window)
         if payload.shape != expected:
             reject_invalid_state(f"scene unit {tag!r} shape mismatch")
         if payload.dtype != np.complex64:
             reject_invalid_state(f"scene unit {tag!r} dtype mismatch")
         return payload, unit
+
+    def _current_product(self) -> Product:
+        """Open this store's still-current product before reading an asset."""
+        product = open_product(self.root, kind=SCENE_KIND)
+        if product.write_id != self.write_id:
+            reject_invalid_state(
+                "scene product was replaced while reading; reopen it before reading "
+                "assets"
+            )
+        return product
 
 
 @dataclass(slots=True)
@@ -859,14 +875,7 @@ class SceneWriter:
             or not np.all(np.isfinite(phase_screen))
         ):
             reject_invalid_state("phase screen must be finite matching float32 array")
-        if valid_mask is not None and (
-            valid_mask.ndim != 2
-            or valid_mask.shape != payload.shape
-            or valid_mask.dtype != np.bool_
-        ):
-            reject_invalid_state(
-                "scene valid_mask must be a boolean array matching payload"
-            )
+        _, support = prepare_raster(payload, valid_mask, name=f"scene unit {tag!r}")
         resolved_burst_id = (
             require_basename(burst_id, "scene burst_id")
             if burst_id is not None
@@ -874,11 +883,16 @@ class SceneWriter:
         )
         resolved_absolute_burst_id = _coerce_absolute_burst_id(absolute_burst_id)
         slc_href, phase_href, valid_href = self._unit_hrefs(tag)
-        write_zarr_array(self.staging / slc_href, payload)
         if phase_screen is not None:
             write_zarr_array(self.staging / phase_href, phase_screen)
-        if valid_mask is not None:
-            write_zarr_array(self.staging / valid_href, np.asarray(valid_mask))
+        # P0078 keeps unsupported SLC samples as complex NaN until its full
+        # reader chain is independently qualified.  ``prepare_raster`` above
+        # validates the support but its zero-filled payload is intentionally
+        # not used for this role.
+        prepared_payload = np.array(payload, copy=True)
+        prepared_payload[~support] = np.complex64(np.nan + 1j * np.nan)
+        write_zarr_array(self.staging / slc_href, prepared_payload)
+        write_zarr_array(self.staging / valid_href, support)
         self._units[tag] = _PendingUnit(
             tag=tag,
             rows=int(payload.shape[0]),
@@ -892,7 +906,7 @@ class SceneWriter:
             phase_href=phase_href,
             valid_href=valid_href,
             burst_id=resolved_burst_id,
-            valid_mask=valid_mask is not None,
+            valid_mask=True,
             absolute_burst_id=resolved_absolute_burst_id,
         )
 
@@ -985,6 +999,7 @@ class SceneWriter:
                 )
             self._writer.add_asset(tag, unit.slc_href, **fields)
         header: dict[str, object] = {
+            STORAGE_PROFILE_KEY: STORAGE_PROFILE,
             "faninsar:date": self.date_id,
             "faninsar:reference": self.reference_id,
             "faninsar:role": _scene_role(self.date_id, self.reference_id),

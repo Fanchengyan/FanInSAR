@@ -64,6 +64,33 @@ def test_old_lazy_handle_rejects_replaced_product(tmp_path: Path) -> None:
         old.compute()
 
 
+def test_eager_read_rejects_replacement_during_array_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An eager read cannot combine an old payload and a replacement mask."""
+    from zarr.core.array import Array
+
+    path = write_timeseries_product(_result(), tmp_path / "timeseries")
+    original_getitem = Array.__getitem__
+    replaced = False
+
+    def replace_after_first_read(array: Array, key: object) -> object:
+        nonlocal replaced
+        values = original_getitem(array, key)
+        if not replaced:
+            replaced = True
+            replacement = replace(
+                _result(),
+                phase_cumulative_rad=np.full((3, 2, 3), 7.0, dtype=np.float32),
+            )
+            write_timeseries_product(replacement, path, overwrite=True)
+        return values
+
+    monkeypatch.setattr(Array, "__getitem__", replace_after_first_read)
+    with pytest.raises(Exception, match=r"write.id|replaced|changed"):
+        read_timeseries(path)
+
+
 def test_writer_chunks_and_lazy_one_frame_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -149,8 +176,18 @@ def test_large_legacy_chunk_is_contained_and_decoded_as_whole(tmp_path: Path) ->
     assert chunk.stat().st_size > MAX_CHUNK_BYTES
     lazy = read_timeseries_lazy(path).to_dataset().cumulative_phase
     assert lazy.data.chunks == ((3,), (1200,), (1200,))
-    np.testing.assert_array_equal(lazy.isel(dates=1).compute(), values[1])
-    np.testing.assert_array_equal(read_timeseries(path).phase_cumulative_rad, values)
+    solution_support = np.all(np.isfinite(values), axis=0)
+    expected = np.where(solution_support, values, np.nan)
+    np.testing.assert_allclose(
+        lazy.isel(dates=1).compute(), expected[1], rtol=0.0, atol=0.0, equal_nan=True
+    )
+    np.testing.assert_allclose(
+        read_timeseries(path).phase_cumulative_rad,
+        expected,
+        rtol=0.0,
+        atol=0.0,
+        equal_nan=True,
+    )
     foreign = tmp_path / "outside-chunk"
     chunk.rename(foreign)
     chunk.symlink_to(foreign)
@@ -189,7 +226,14 @@ def test_preexisting_sparse_chunk_remains_fill(tmp_path: Path) -> None:
     chunk = path / "timeseries.zarr/cumulative/c/1/0/0"
     chunk.unlink()
     lazy = read_timeseries_lazy(path).phase_cumulative_rad
-    np.testing.assert_array_equal(lazy[1].compute(scheduler="single-threaded"), 0)
+    expected = np.where(_result().valid_pixel_mask, 0.0, np.nan)
+    np.testing.assert_allclose(
+        lazy[1].compute(scheduler="single-threaded"),
+        expected,
+        rtol=0.0,
+        atol=0.0,
+        equal_nan=True,
+    )
 
 
 @pytest.mark.parametrize("metadata_key", ["zarr.json", "cumulative/zarr.json"])

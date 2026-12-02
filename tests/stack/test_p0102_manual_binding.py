@@ -79,6 +79,43 @@ def test_manual_schema_unwrapped_uses_written_mask(tmp_path):
     )
 
 
+def test_manual_unwrap_labels_share_native_support_and_zero_fill(tmp_path):
+    """Named unwrap values and labels use one mask without narrowing labels."""
+    stack = _scene_stack(tmp_path)
+    phase = xr.DataArray(
+        np.array([[[1.0, 9.0], [2.0, 3.0]]], dtype=np.float32),
+        dims=("pairs", "y", "x"),
+        coords={"pairs": ["20240101_20240113"], "y": [0, 1], "x": [0, 1]},
+        attrs={"faninsar:role": "unwrapped_phase", "units": "rad"},
+    )
+    labels = xr.DataArray(
+        np.array([[[0, 2**31], [2, 3]]], dtype=np.uint64),
+        dims=phase.dims,
+        coords=phase.coords,
+        attrs={"faninsar:role": "labels"},
+    )
+    mask = xr.DataArray(
+        np.array([[[True, False], [True, True]]]),
+        dims=phase.dims,
+        coords=phase.coords,
+        attrs={"faninsar:role": "mask"},
+    )
+    with stack.add_interferograms(
+        "masked", schema=xr.Dataset(
+            {"unwrapped_phase": phase, "connected_components": labels, "valid_mask": mask}
+        )
+    ) as writer:
+        _fill(writer, "unwrapped_phase", phase.values)
+        _fill(writer, "connected_components", labels.values)
+        _fill(writer, "valid_mask", mask.values)
+    saved = stack.interferograms.masked
+    assert saved.connected_components.dtype == np.dtype("uint64")
+    assert int(saved.connected_components.values[0, 0, 0]) == 0
+    assert int(saved.connected_components.values[0, 0, 1]) == 0
+    assert float(saved.unwrapped_phase.values[0, 0, 1]) == 0.0
+    np.testing.assert_array_equal(saved.connected_components.valid_mask, mask)
+
+
 def test_manual_independent_variable_has_its_own_support(tmp_path):
     """An explicitly written phase cannot silently inherit the SLC mask."""
     stack = _scene_stack(tmp_path)

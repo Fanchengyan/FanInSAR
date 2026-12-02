@@ -354,7 +354,7 @@ def _sample_bilinear(
     coords: RadarCoordinates,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Bilinear (``map_coordinates`` order 1) sampling for smooth fields."""
-    values = np.full(coords.shape, np.nan, dtype=np.float32)
+    values = np.full(coords.shape, np.nan, dtype=layer.dtype)
     valid = _admissible(layer.shape, coords)
     if not np.any(valid):
         return values, valid
@@ -363,13 +363,13 @@ def _sample_bilinear(
         dtype=np.float64,
     )
     sampled = map_coordinates(
-        np.asarray(layer, dtype=np.float32),
+        layer,
         coordinates,
         order=1,
         mode="constant",
         cval=0.0,
     )
-    values[valid] = sampled.astype(np.float32)
+    values[valid] = sampled.astype(layer.dtype, copy=False)
     return values, valid
 
 
@@ -377,29 +377,19 @@ def _sample_nearest(
     layer: np.ndarray,
     coords: RadarCoordinates,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Nearest (``map_coordinates`` order 0) sampling for hard labels.
+    """Nearest-gather hard labels without a floating value conversion.
 
-    The layer is passed to SciPy in its own integer/boolean dtype: a
-    ``float32`` round trip would silently round label magnitudes above
-    ``2**24`` (SciPy keeps integer dtypes exactly up to the ``float64``
-    integer range).
+    Coordinates are floating point, but values never enter a floating SciPy
+    buffer: labels wider than the exact ``float64`` integer range remain
+    exact.  Nearest neighbour is the required geocode kernel for hard labels.
     """
     values = np.zeros(coords.shape, dtype=layer.dtype)
     valid = _admissible(layer.shape, coords)
     if not np.any(valid):
         return values, valid
-    coordinates = np.array(
-        [np.asarray(coords.az)[valid], np.asarray(coords.rg)[valid]],
-        dtype=np.float64,
-    )
-    sampled = map_coordinates(
-        np.asarray(layer),
-        coordinates,
-        order=0,
-        mode="constant",
-        cval=0,
-    )
-    values[valid] = sampled.astype(layer.dtype, copy=False)
+    rows = np.floor(np.asarray(coords.az)[valid] + 0.5).astype(np.intp)
+    columns = np.floor(np.asarray(coords.rg)[valid] + 0.5).astype(np.intp)
+    values[valid] = layer[rows, columns]
     return values, valid
 
 

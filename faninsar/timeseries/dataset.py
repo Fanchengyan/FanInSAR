@@ -51,10 +51,13 @@ class TimeSeriesDataset(DatasetViewerMixin, FanInSARDisplayMixin, xr.Dataset):
         ):
             from faninsar.interferograms.readers._indexed import InSARDataArray
 
+            support = result.coords.get("valid_mask")
+            if key == "residual_phase" and "residual_valid_mask" in self:
+                support = super().__getitem__("residual_valid_mask")
+            elif key == "residual_valid_mask":
+                support = None
             return bind_array(
-                InSARDataArray.from_array(
-                    result, support=result.coords.get("valid_mask")
-                ),
+                InSARDataArray.from_array(result, support=support),
                 self,
                 key,
             )
@@ -250,6 +253,21 @@ def result_to_dataset(result: TimeSeries) -> TimeSeriesDataset:
         residual.reshape((len(result.pair_ids), *shape)),
         {"units": "rad"},
     )
+    if result.residual_valid_mask is not None:
+        residual_mask = result.residual_valid_mask
+        if residual_mask.dtype.kind != "b" or residual_mask.shape != residual.shape:
+            if result.valid_pixel_mask is not None:
+                reject(
+                    "time-series residual validity mask shape or dtype is invalid",
+                    ValueError,
+                    logger=logger,
+                )
+        else:
+            data_vars["residual_valid_mask"] = (
+                ("pairs", *spatial_dims),
+                residual_mask.reshape((len(result.pair_ids), *shape)),
+                {"units": "1"},
+            )
     if result.valid_pixel_mask is not None:
         mask = result.valid_pixel_mask
         if mask.dtype.kind != "b" or (

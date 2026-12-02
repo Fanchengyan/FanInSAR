@@ -30,10 +30,17 @@ DeviceName = Literal["auto", "cpu", "cuda", "mps"]
 
 @dataclass(frozen=True, slots=True)
 class IRLSUnwrapResult:
-    """Unwrapped phase and quality diagnostics from the IRLS solver."""
+    """Unwrapped phase, explicit support, and quality diagnostics.
+
+    The directly callable NumPy wrapper is retained for compatibility.  Its
+    component labels are zero-based on ``valid_mask`` and use ``-1`` only in
+    unsupported working samples; consumers must use ``valid_mask`` rather
+    than a label value to determine validity.
+    """
 
     unwrapped_phase: np.ndarray
     connected_components: np.ndarray
+    valid_mask: np.ndarray
     rewrap_residual: np.ndarray
     iterations: int
     converged: bool
@@ -92,8 +99,13 @@ def _resolve_device(device: DeviceName) -> str:
 def _size_ordered_components(
     valid: np.ndarray,
     minimum_size: int,
-) -> np.ndarray:
-    """Label valid components by descending pixel count."""
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return zero-based component labels and retained boolean support.
+
+    ``scipy.ndimage.label`` reserves zero for its private background label.
+    That convention does not escape this adapter: retained components are
+    numbered from zero, and an explicit boolean array records their support.
+    """
     labels, count = ndimage.label(valid)
     sizes = np.bincount(labels.ravel(), minlength=count + 1)
     ordered = sorted(
@@ -101,24 +113,28 @@ def _size_ordered_components(
         key=lambda label: int(sizes[label]),
         reverse=True,
     )
-    output = np.zeros(labels.shape, dtype=np.int32)
-    for output_label, input_label in enumerate(ordered, start=1):
+    output = np.full(labels.shape, -1, dtype=np.int32)
+    support = np.zeros(labels.shape, dtype=bool)
+    for output_label, input_label in enumerate(ordered):
         output[labels == input_label] = output_label
-    return output
+        support[labels == input_label] = True
+    return output, support
 
 
 def _align_component_offsets(
     unwrapped: np.ndarray,
     wrapped: np.ndarray,
     components: np.ndarray,
+    valid_mask: np.ndarray,
 ) -> np.ndarray:
-    """Align each disconnected solution to its wrapped circular mean."""
+    """Align supported components to their wrapped circular means."""
     aligned = unwrapped.copy()
-    for label in range(1, int(components.max(initial=0)) + 1):
-        mask = components == label
+    for raw_label in np.unique(components[valid_mask]):
+        label = int(raw_label)
+        mask = valid_mask & (components == label)
         offset = np.angle(np.mean(np.exp(1j * (wrapped[mask] - aligned[mask]))))
         aligned[mask] += float(offset)
-    aligned[components == 0] = np.nan
+    aligned[~valid_mask] = np.nan
     return aligned
 
 
@@ -345,9 +361,8 @@ def irls_unwrap(
         quality = np.clip(quality, 0.0, 1.0)
 
     valid = np.isfinite(phase) & np.isfinite(quality)
-    components = _size_ordered_components(valid, conncomp_size)
-    valid = components > 0
-    if not np.any(valid):
+    components, retained_support = _size_ordered_components(valid, conncomp_size)
+    if not np.any(retained_support):
         logger.error(
             "IRLS input has no valid component with at least %s pixels",
             conncomp_size,
@@ -359,13 +374,13 @@ def irls_unwrap(
         "IRLS device=%s shape=%s valid=%s components=%s",
         resolved_device,
         phase.shape,
-        int(np.count_nonzero(valid)),
-        int(components.max()),
+        int(np.count_nonzero(retained_support)),
+        int(np.unique(components[retained_support]).size),
     )
     solution, iterations, converged = _torch_irls(
         phase,
         quality,
-        valid,
+        retained_support,
         device=resolved_device,
         max_iter=max_iter,
         tol=tol,
@@ -373,12 +388,13 @@ def irls_unwrap(
         cg_tol=cg_tol,
         epsilon=epsilon,
     )
-    solution = _align_component_offsets(solution, phase, components)
+    solution = _align_component_offsets(solution, phase, components, retained_support)
     residual = wrap_phase(solution - phase)
-    residual[~valid] = np.nan
+    residual[~retained_support] = np.nan
     return IRLSUnwrapResult(
         unwrapped_phase=solution.astype(np.float32),
         connected_components=components,
+        valid_mask=retained_support,
         rewrap_residual=residual.astype(np.float32),
         iterations=iterations,
         converged=converged,

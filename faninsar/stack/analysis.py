@@ -434,6 +434,7 @@ def estimate_ionosphere(
             ionosphere_phase=screen_np,
             nondispersive_phase=nondisp_np,
             weight=weight_np,
+            valid_mask=cleaned.cpu().numpy(),
             native_origin=(0, 0),
             replace_existing=overwrite,
         )

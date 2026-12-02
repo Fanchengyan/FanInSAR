@@ -19,7 +19,12 @@ from typing import TYPE_CHECKING, Any, Self
 import numpy as np
 
 from faninsar.core.sar_tools import Look, coerce_looks
-from faninsar.io.storage._zarr_stac import read_zarr_array, write_zarr_array
+from faninsar.io.storage._validity import (
+    STORAGE_PROFILE,
+    STORAGE_PROFILE_KEY,
+    prepare_raster,
+)
+from faninsar.io.storage._zarr_stac import write_zarr_array
 from faninsar.io.storage.ifg_store import (
     _canonical_parameters,
     _is_sha256,
@@ -37,6 +42,7 @@ logger = setup_logger(__name__)
 ION_KIND = "ion"
 ION_CORRECTED_KIND = "ion_corrected"
 _ION_LAYERS = ("ionosphere_phase", "nondispersive_phase", "weight")
+_ION_VALID_MASK = "valid_mask"
 
 
 def _read_placement_pair(value: object, name: str) -> tuple[float, float]:
@@ -72,13 +78,17 @@ class IonosphereArtifact:
         Non-dispersive component retained as a diagnostic layer.
     weight : numpy.ndarray
         Final per-pixel inverse-variance weights in ``[0, 1]``; larger is
-        more confident. NaN marks unconstrained pixels.
+        more confident. Zero is a valid numerical weight.
+    valid_mask : numpy.ndarray
+        Authoritative shared support for the three ion layers. Unsupported
+        samples are restored as NaN in floating compute buffers.
 
     """
 
     ionosphere_phase: np.ndarray
     nondispersive_phase: np.ndarray
     weight: np.ndarray
+    valid_mask: np.ndarray
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,6 +166,8 @@ class IonosphereArtifactStore:
         """
         product = open_product(root, kind=ION_KIND)
         p = product.properties
+        if p.get(STORAGE_PROFILE_KEY) != STORAGE_PROFILE:
+            reject_invalid_state("ion artifact has an incompatible storage profile")
         raw_pair = p.get("faninsar:pair")
         if (
             not isinstance(raw_pair, list)
@@ -194,7 +206,11 @@ class IonosphereArtifactStore:
         degraded = p.get("faninsar:degraded")
         if not isinstance(degraded, dict) or not isinstance(degraded.get("flag"), bool):
             reject_invalid_state("ion artifact degraded metadata is invalid")
-        missing = [name for name in _ION_LAYERS if name not in product.assets]
+        missing = [
+            name
+            for name in (*_ION_LAYERS, _ION_VALID_MASK)
+            if name not in product.assets
+        ]
         if missing:
             reject_invalid_state(f"ion product is missing layers: {missing}")
         raw_wavelength = p.get("faninsar:wavelength_m")
@@ -240,17 +256,29 @@ class IonosphereArtifactStore:
         """Release nothing."""
 
     def read(self) -> IonosphereArtifact:
-        """Read all ionosphere layers after validating shapes and dtypes."""
+        """Read ion layers and restore masked samples for computation."""
         product = open_product(self.root, kind=ION_KIND)
-        arrays = {
-            name: read_zarr_array(product.asset_path(name)) for name in _ION_LAYERS
-        }
+        if product.write_id != self.write_id:
+            reject_invalid_state(
+                "ion artifact was replaced after opening; reopen it before reading"
+            )
+        arrays = {name: product.read(name) for name in _ION_LAYERS}
         if any(
             array.shape != self.shape or array.dtype.kind != "f"
             for array in arrays.values()
         ):
             reject_invalid_state("ion artifact layer shapes or dtypes are incompatible")
-        return IonosphereArtifact(**arrays)
+        valid_mask = product.read(_ION_VALID_MASK)
+        if valid_mask.shape != self.shape or valid_mask.dtype.kind != "b":
+            reject_invalid_state(
+                "ion artifact validity mask shape or dtype is incompatible"
+            )
+        product._require_current_write_identity()
+        restored = {
+            name: np.where(valid_mask, values, np.nan).astype(values.dtype, copy=False)
+            for name, values in arrays.items()
+        }
+        return IonosphereArtifact(**restored, valid_mask=valid_mask)
 
 
 def write_ionosphere_artifact(
@@ -271,6 +299,7 @@ def write_ionosphere_artifact(
     ionosphere_phase: np.ndarray,
     nondispersive_phase: np.ndarray,
     weight: np.ndarray,
+    valid_mask: np.ndarray | None = None,
     native_origin: Sequence[int | float] = (0, 0),
     replace_existing: bool = False,
 ) -> IonosphereArtifactStore:
@@ -307,6 +336,9 @@ def write_ionosphere_artifact(
         Upstream scene write ids, recorded as Item inputs.
     ionosphere_phase, nondispersive_phase, weight : numpy.ndarray
         Matching two-dimensional float layers.
+    valid_mask : numpy.ndarray, optional
+        Authoritative shared support of the ion layers. When omitted, finite
+        values in every layer define support at this writer boundary.
     native_origin : sequence of int or float, optional
         Native-pixel index ``(azimuth, range)`` of the first contributing
         sample of the first block. Full-scene estimates pass ``(0, 0)``
@@ -335,6 +367,20 @@ def write_ionosphere_artifact(
         reject_invalid_state("ion artifact layers must be non-empty 2-D arrays")
     if any(array.dtype.kind != "f" for array in arrays.values()):
         reject_invalid_state("ion artifact layer dtypes must be floating point")
+    if valid_mask is None:
+        support = np.logical_and.reduce(
+            [np.isfinite(array) for array in arrays.values()]
+        )
+    else:
+        support = np.asarray(valid_mask)
+    if support.shape != shape or support.dtype.kind != "b":
+        reject_invalid_state("ion artifact valid_mask must be a matching boolean array")
+    prepared = {
+        name: prepare_raster(array, support, name=f"ion {name}")
+        for name, array in arrays.items()
+    }
+    prepared_values = {name: value for name, (value, _) in prepared.items()}
+    prepared_mask = next(iter(prepared.values()))[1]
     devices_tuple = tuple(str(value) for value in devices)
     if (
         len(pair) != 2
@@ -390,12 +436,17 @@ def write_ionosphere_artifact(
         "faninsar:degraded": {"flag": bool(degraded), "reason": degradation_reason},
         "faninsar:runtime_fingerprint": runtime_fingerprint,
         "faninsar:devices": list(devices_tuple),
+        STORAGE_PROFILE_KEY: STORAGE_PROFILE,
     }
 
     def write(staging: Path) -> dict[str, dict[str, Any]]:
-        for name, array in arrays.items():
+        for name, array in prepared_values.items():
             write_zarr_array(staging / f"{name}.zarr", array)
-        return {name: {"href": f"{name}.zarr"} for name in arrays}
+        write_zarr_array(staging / f"{_ION_VALID_MASK}.zarr", prepared_mask)
+        return {
+            **{name: {"href": f"{name}.zarr"} for name in prepared_values},
+            _ION_VALID_MASK: {"href": f"{_ION_VALID_MASK}.zarr"},
+        }
 
     product = publish_product(
         root,

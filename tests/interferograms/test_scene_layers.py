@@ -196,7 +196,7 @@ def test_valid_mask_computed(tmp_path: Path) -> None:
     )
     mask = store.layers.slc.valid_mask
     assert mask.dtype == np.bool_
-    assert not mask[0, 0]
+    assert mask[0, 0]
     assert mask[1, 1]
 
 

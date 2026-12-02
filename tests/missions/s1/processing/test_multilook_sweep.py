@@ -323,6 +323,10 @@ def test_finalize_sweep_config_writes_subtree_and_manifest(tmp_path: Path) -> No
     assert manifest["looks"] == [4, 2]
     root = zarr.open_group(str(outcome.zarr_path), mode="r")
     assert tuple(np.asarray(root["wrapped_phase"]).shape) == (4, 4)
+    np.testing.assert_array_equal(
+        np.asarray(root["valid_mask"]), state.unwrapped_valid_mask
+    )
+    assert not state.unwrapped_valid_mask.any()
     assert outcome.metadata["multilook"] == [4, 2]
     assert outcome.metadata["multilook_sweep"] == [[4, 2]]
     assert outcome.metadata["wavelength_m"] == pytest.approx(WAVELENGTH_M)
@@ -402,6 +406,10 @@ def test_geo_merge_and_finalize_produce_geocoded_product(tmp_path: Path) -> None
     )
     root = zarr.open_group(str(outcome.zarr_path), mode="r")
     assert "geocoded" in root
+    np.testing.assert_array_equal(
+        np.asarray(root["valid_mask"]), state.unwrapped_valid_mask
+    )
+    assert not state.unwrapped_valid_mask.any()
     geo = root["geocoded"]
     for name in (
         "unwrapped_phase",
@@ -622,6 +630,7 @@ def test_snaphu_config_nlooks_overridden_per_config_radar(
         captured["nlooks"] = config.nlooks
         state.unwrapped_phase = np.zeros_like(state.wrapped_phase, dtype=np.float32)
         state.connected_components = np.zeros_like(state.wrapped_phase, dtype=np.uint8)
+        state.unwrapped_valid_mask = np.ones_like(state.wrapped_phase, dtype=bool)
         return state
 
     monkeypatch.setattr(production_mod, "stage_unwrap", _fake_stage_unwrap)
@@ -672,6 +681,7 @@ def test_snaphu_config_nlooks_overridden_per_config_geo(
         captured["nlooks"] = config.nlooks
         state.unwrapped_phase = np.zeros_like(state.wrapped_phase, dtype=np.float32)
         state.connected_components = np.zeros_like(state.wrapped_phase, dtype=np.uint8)
+        state.unwrapped_valid_mask = np.ones_like(state.wrapped_phase, dtype=bool)
         return state
 
     monkeypatch.setattr(production_mod, "stage_unwrap", _fake_stage_unwrap)

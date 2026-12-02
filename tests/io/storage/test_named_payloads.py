@@ -161,11 +161,22 @@ def _geometry_fields() -> dict[str, np.ndarray]:
 def test_ifg_write_records_self_describing_hrefs_and_reopens(
     tmp_path: Path,
 ) -> None:
-    """New IFG rasters keep logical keys and the exact generated hrefs."""
+    """Native coherence stores zero while its computed view honours support."""
     arrays = _ifg_arrays()
-    store = _write_ifg(tmp_path)
+    arrays["valid_mask"] = np.ones((2, 3), dtype=bool)
+    arrays["coherence"][-1, -1] = np.nan
+    store = _write_ifg(
+        tmp_path,
+        coherence=arrays["coherence"],
+        valid_mask=arrays["valid_mask"],
+    )
     product = open_product(store.root, kind="ifg")
-    assert set(product.assets) == {"complex", "coherence", "valid_mask"}
+    assert set(product.assets) == {
+        "complex",
+        "coherence",
+        "valid_mask",
+        "coherence_valid_mask",
+    }
     assert product.assets["complex"]["href"] == (
         "complex_ml4x2_20170110-20170122_radar.zarr"
     )
@@ -175,11 +186,24 @@ def test_ifg_write_records_self_describing_hrefs_and_reopens(
     assert product.assets["valid_mask"]["href"] == (
         "valid_mask_ml4x2_20170110-20170122_radar.zarr"
     )
+    assert product.assets["coherence_valid_mask"]["href"] == (
+        "coherence_valid_mask_ml4x2_20170110-20170122_radar.zarr"
+    )
+    assert product.assets["coherence"]["faninsar:valid_mask"] == (
+        "coherence_valid_mask"
+    )
     assert (store.root / "complex.zarr").exists() is False
     reopened = InterferogramArtifactStore.open(store.root).read()
-    np.testing.assert_array_equal(reopened.complex, arrays["complex"])
-    np.testing.assert_array_equal(reopened.coherence, arrays["coherence"])
+    expected_complex = arrays["complex"].copy()
+    expected_complex[~arrays["valid_mask"]] = 0
+    np.testing.assert_array_equal(reopened.complex, expected_complex)
+    raw_coherence = product.read("coherence")
+    assert raw_coherence[-1, -1] == 0.0
     np.testing.assert_array_equal(reopened.valid_mask, arrays["valid_mask"])
+    assert reopened.coherence is not None
+    assert np.isnan(reopened.coherence[-1, -1])
+    assert reopened.coherence_valid_mask is not None
+    assert not reopened.coherence_valid_mask[-1, -1]
     wrapped = InterferogramArtifactStore.open(store.root).read_layer("wrapped_phase")
     expected = np.angle(arrays["complex"])
     expected[~arrays["valid_mask"]] = np.nan
@@ -220,7 +244,9 @@ def test_legacy_short_hrefs_still_reopen(tmp_path: Path) -> None:
     assert product.write_id == write_id
     assert product.assets["complex"]["href"] == "complex.zarr"
     reopened = InterferogramArtifactStore.open(store.root).read()
-    np.testing.assert_array_equal(reopened.complex, arrays["complex"])
+    expected_complex = arrays["complex"].copy()
+    expected_complex[~arrays["valid_mask"]] = 0
+    np.testing.assert_array_equal(reopened.complex, expected_complex)
     np.testing.assert_array_equal(reopened.valid_mask, arrays["valid_mask"])
     wrapped = reopened.wrapped_phase
     expected = np.angle(arrays["complex"])
@@ -246,7 +272,7 @@ def test_unwrap_and_ion_branches_use_branch_labels(tmp_path: Path) -> None:
     """Ordinary and ion rasters keep stable keys and branch-aware filenames."""
     store = _write_ifg(tmp_path)
     ion = _write_ion(tmp_path / "work")
-    extra = np.ones(store.shape, dtype=bool)
+    extra = store.read().valid_mask.copy()
     extra[0, 0] = False
     write_unwrapped_artifact(
         store.root,
@@ -275,7 +301,7 @@ def test_unwrap_and_ion_branches_use_branch_labels(tmp_path: Path) -> None:
     np.testing.assert_array_equal(unwrap.read("valid_mask"), extra)
 
     corrected = store.read().complex * np.exp(-1j * 0.1)
-    ion_mask = np.ones(store.shape, dtype=bool)
+    ion_mask = np.array([[True, False, True], [True, True, True]], dtype=bool)
     ion_product = write_complex_ion_artifact(
         store.root,
         complex_ifg=corrected,
@@ -295,10 +321,16 @@ def test_unwrap_and_ion_branches_use_branch_labels(tmp_path: Path) -> None:
     assert ion_product.assets["valid_mask"]["href"] == (
         "valid_mask_ion_ml4x2_20170110-20170122_radar.zarr"
     )
-    np.testing.assert_array_equal(ion_product.read("complex"), corrected)
+    expected_corrected = corrected.copy()
+    expected_corrected[~ion_mask] = 0
+    np.testing.assert_array_equal(ion_product.read("complex"), expected_corrected)
     np.testing.assert_array_equal(ion_product.read("valid_mask"), ion_mask)
     wrapped_ion = InterferogramArtifactStore.open(store.root).read_layer("wrapped_ion")
-    np.testing.assert_allclose(wrapped_ion, np.angle(corrected), atol=1e-6)
+    expected_wrapped_ion = np.angle(corrected)
+    expected_wrapped_ion[~ion_mask] = np.nan
+    np.testing.assert_allclose(
+        wrapped_ion, expected_wrapped_ion, atol=1e-6, equal_nan=True
+    )
 
     write_unwrapped_artifact(
         store.root,
@@ -323,8 +355,15 @@ def test_unwrap_and_ion_branches_use_branch_labels(tmp_path: Path) -> None:
     artifact = InterferogramArtifactStore.open(store.root).read_unwrapped(
         source="complex_ion"
     )
+    np.testing.assert_array_equal(artifact.valid_mask, ion_mask)
+    assert not np.array_equal(extra, ion_mask)
     np.testing.assert_array_equal(
-        artifact.unwrapped_phase, np.full(store.shape, 0.4, dtype=np.float32)
+        unwrap.read("connected_components"),
+        np.where(extra, 1, 0).astype(np.int32),
+    )
+    np.testing.assert_array_equal(
+        artifact.connected_components,
+        np.where(ion_mask, 7, 0).astype(np.int32),
     )
 
 

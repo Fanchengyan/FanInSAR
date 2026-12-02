@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from faninsar.io.storage._validity import compact_labels, prepare_raster
 from faninsar.logging import setup_logger
 from faninsar.processing.errors import reject_grid_mismatch, reject_invalid_state
 from faninsar.processing.geometry.coordinates import (
@@ -156,6 +157,7 @@ class PairProductArrays:
     wrapped_phase: np.ndarray
     unwrapped_phase: np.ndarray
     connected_components: np.ndarray
+    valid_mask: np.ndarray
     metadata: dict[str, Any]
 
 
@@ -187,12 +189,19 @@ def write_pair_zarr(
         shutil.rmtree(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     root = zarr.open_group(str(path), mode="w")
+    phase, support = prepare_raster(
+        product.unwrapped_phase, product.valid_mask, name="unwrapped_phase"
+    )
+    labels, _ = compact_labels(product.connected_components, support)
     layers = {
-        "complex": product.complex,
-        "coherence": product.coherence,
-        "wrapped_phase": product.wrapped_phase,
-        "unwrapped_phase": product.unwrapped_phase,
-        "connected_components": product.connected_components,
+        "complex": prepare_raster(product.complex, support, name="complex")[0],
+        "coherence": prepare_raster(product.coherence, support, name="coherence")[0],
+        "wrapped_phase": prepare_raster(
+            product.wrapped_phase, support, name="wrapped_phase"
+        )[0],
+        "unwrapped_phase": phase,
+        "connected_components": labels,
+        "valid_mask": support,
     }
     for name, array in layers.items():
         root.create_array(name, data=np.asarray(array), overwrite=True)

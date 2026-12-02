@@ -172,6 +172,29 @@ class TestEndToEndRecovery:
 
 
 class TestSolveGuidedSplit:
+    def test_cycle_adjustment_keeps_supported_zero_phase(
+        self, fine_mode_config: IonosphereEstimationConfig
+    ) -> None:
+        """A valid zero lower-band phase must not suppress cycle adjustment."""
+        shape = (12, 12)
+        true_disp = torch.full(shape, 0.5, dtype=torch.float64)
+        true_nondisp = torch.full(shape, -0.25, dtype=torch.float64)
+        true_disp[0, 0] = 0.0
+        true_nondisp[0, 0] = 0.0
+        low, high = _forward_model(true_disp, true_nondisp, fine_mode_config)
+        high[0, 0] += _TWO_PI
+
+        recovered, _ = solve_guided_split(
+            low,
+            high,
+            torch.ones(shape, dtype=torch.float64),
+            fine_mode_config,
+            valid_mask=torch.ones(shape, dtype=torch.bool),
+        )
+
+        assert low[0, 0] == 0.0
+        assert float(recovered[0, 0]) == pytest.approx(0.0, abs=1e-8)
+
     def test_roundtrip_is_exact_with_uniform_coherence(
         self, fine_mode_config: IonosphereEstimationConfig
     ) -> None:

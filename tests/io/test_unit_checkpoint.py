@@ -538,7 +538,10 @@ def test_checkpoint_replays_into_a_scene_manifest(tmp_path: Path) -> None:
     assert unit.absolute_burst_id == 12
     assert unit.scientific_lineage == record.scientific_lineage
     assert unit.phase_state == dict(record.phase_state or {})
-    np.testing.assert_array_equal(payload, record.read_slc())
+    valid = record.read_valid()
+    np.testing.assert_array_equal(payload[valid], record.read_slc()[valid])
+    np.testing.assert_array_equal(np.isnan(payload.real), ~valid)
+    np.testing.assert_array_equal(np.isnan(payload.imag), ~valid)
     np.testing.assert_array_equal(
         scene.read_phase_screen("f0_IW1_b0"), record.read_phase()
     )

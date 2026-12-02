@@ -8,6 +8,8 @@ import numpy as np
 import pytest
 
 from faninsar.core.sar_tools import Look
+from faninsar.io.storage._validity import STORAGE_PROFILE, STORAGE_PROFILE_KEY
+from faninsar.io.storage._zarr_stac import read_zarr_array
 from faninsar.io.storage.ifg_store import (
     InterferogramArtifactStore,
     write_ifg_artifact,
@@ -101,10 +103,64 @@ def test_ion_artifact_roundtrip(tmp_path) -> None:
     np.testing.assert_allclose(artifact.weight, 1.0)
     item = json.loads((root / "item.json").read_text())
     assert item["properties"]["faninsar:kind"] == "ion"
+    assert item["properties"][STORAGE_PROFILE_KEY] == STORAGE_PROFILE
     assert item["properties"]["faninsar:sample_center_anchor"] == [0.0, 0.0]
     assert item["properties"]["faninsar:sample_spacing"] == [1.0, 1.0]
     with pytest.raises(InvalidProcessingStateError, match="already exists"):
         _write(root)
+
+
+def test_ion_artifact_masks_zero_filled_payload_without_losing_valid_zero(
+    tmp_path,
+) -> None:
+    """Native ion payloads retain an explicit mask instead of a zero sentinel."""
+    root = ion_dir(tmp_path, _PAIR, (1, 1))
+    valid = np.array(
+        [[True, False], [True, True]],
+        dtype=bool,
+    )
+    store = write_ionosphere_artifact(
+        root,
+        pair=("20240101", "20240113"),
+        looks=(1, 1),
+        domain="radar",
+        wavelength_m=0.236,
+        grid_identity=_DIGEST,
+        method_name="ionosphere_split_spectrum",
+        method_parameters={"f0_hz": 1257.5e6, "looks": [1, 1]},
+        degraded=False,
+        degradation_reason=None,
+        runtime_fingerprint=_DIGEST,
+        devices=("cpu",),
+        source_manifest_digests={"primary": _DIGEST, "secondary": _DIGEST},
+        ionosphere_phase=np.array([[0.0, np.nan], [1.0, -1.0]], dtype=np.float32),
+        nondispersive_phase=np.array([[0.0, np.nan], [2.0, -2.0]], dtype=np.float32),
+        weight=np.array([[0.0, np.nan], [0.25, 1.0]], dtype=np.float32),
+        valid_mask=valid,
+    )
+
+    artifact = store.read()
+    np.testing.assert_array_equal(artifact.valid_mask, valid)
+    assert artifact.ionosphere_phase[0, 0] == 0.0
+    assert artifact.weight[0, 0] == 0.0
+    assert np.isnan(artifact.ionosphere_phase[0, 1])
+    assert np.isnan(artifact.weight[0, 1])
+    product = open_product(root, kind="ion")
+    np.testing.assert_array_equal(
+        read_zarr_array(product.asset_path("valid_mask")), valid
+    )
+    assert read_zarr_array(product.asset_path("ionosphere_phase"))[0, 1] == 0.0
+    assert read_zarr_array(product.asset_path("weight"))[0, 1] == 0.0
+
+
+def test_open_ion_store_rejects_replacement_before_read(tmp_path) -> None:
+    """An open store cannot combine assets from a replacement write."""
+    root = ion_dir(tmp_path, _PAIR, (1, 1))
+    stale = _write(root)
+    _write(root, replace_existing=True)
+
+    with pytest.raises(InvalidProcessingStateError, match="replaced after opening"):
+        stale.read()
 
 
 def test_degraded_metadata_contract(tmp_path) -> None:
