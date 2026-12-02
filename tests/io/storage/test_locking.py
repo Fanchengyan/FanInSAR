@@ -120,3 +120,61 @@ def test_windows_handle_checks_reject_reparse_points(
     with pytest.raises(OSError, match="untrusted lock"):
         with _locking.file_lock(path):
             pytest.fail("a reparse point must not be accepted")
+
+
+def _measure_target_overlap(
+    target: Path, start: object, active: object, maximum: object
+) -> None:
+    """Record concurrent entries in three separate target writers."""
+    import time
+
+    start.wait(30)
+    with _locking.target_lock(target):
+        with active.get_lock():
+            active.value += 1
+            maximum.value = max(maximum.value, active.value)
+        time.sleep(0.2)
+        with active.get_lock():
+            active.value -= 1
+
+
+def test_three_processes_remain_serialized_after_lock_cleanup(tmp_path: Path) -> None:
+    """Waiters that opened an unlinked inode retry against the current lock."""
+    import multiprocessing
+
+    context = multiprocessing.get_context("spawn")
+    start = context.Event()
+    active = context.Value("i", 0)
+    maximum = context.Value("i", 0)
+    target = tmp_path / "target"
+    processes = [
+        context.Process(
+            target=_measure_target_overlap, args=(target, start, active, maximum)
+        )
+        for _ in range(3)
+    ]
+    try:
+        for process in processes:
+            process.start()
+        start.set()
+        for process in processes:
+            process.join(30)
+        assert [process.exitcode for process in processes] == [0, 0, 0]
+        assert maximum.value == 1
+        assert list(tmp_path.iterdir()) == []
+    finally:
+        for process in processes:
+            if process.is_alive():
+                process.kill()
+                process.join()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX target-lock replacement")
+def test_lock_cleanup_preserves_replaced_entry(tmp_path: Path) -> None:
+    """Cleanup leaves another owner's replacement directory entry untouched."""
+    target = tmp_path / "target"
+    with _locking.target_lock(target):
+        path = next(tmp_path.iterdir())
+        path.unlink()
+        path.write_text("replacement", encoding="utf-8")
+    assert path.read_text(encoding="utf-8") == "replacement"

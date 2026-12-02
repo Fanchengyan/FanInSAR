@@ -413,7 +413,7 @@ def _concurrent_writer(target: Path, entered: object, release: object) -> None:
     """Hold a real writer open until the parent permits its commit."""
     with ProductWriter(target, kind="x", overwrite=True) as writer:
         entered.set()
-        release.wait(10)
+        release.wait(60)
         writer.commit({})
 
 
@@ -441,6 +441,9 @@ def test_same_target_writers_serialize_across_processes(
     """A second writer cannot remove the first writer's active staging tree."""
     import multiprocessing
 
+    import matplotlib
+
+    monkeypatch.setenv("MPLCONFIGDIR", matplotlib.get_cachedir())
     home = tmp_path / "home"
     home.mkdir()
     (home / ".cache").write_text("unavailable", encoding="utf-8")
@@ -459,11 +462,11 @@ def test_same_target_writers_serialize_across_processes(
     )
     try:
         first.start()
-        assert first_entered.wait(20)
+        assert first_entered.wait(60)
         second.start()
         assert not second_entered.wait(0.5)
         first_release.set()
-        assert second_entered.wait(20)
+        assert second_entered.wait(60)
         second_release.set()
         first.join(20)
         second.join(20)
@@ -484,6 +487,9 @@ def test_recovery_after_process_killed_mid_switch(
 
     from faninsar.io.storage.product import recover_interrupted_products
 
+    import matplotlib
+
+    monkeypatch.setenv("MPLCONFIGDIR", matplotlib.get_cachedir())
     home = tmp_path / "home"
     home.mkdir()
     (home / ".cache").write_text("unavailable", encoding="utf-8")
@@ -496,7 +502,7 @@ def test_recovery_after_process_killed_mid_switch(
     process = context.Process(target=_killed_switch_writer, args=(target, switched))
     try:
         process.start()
-        assert switched.wait(20)
+        assert switched.wait(60)
         process.kill()
         process.join(20)
         assert not target.exists()
@@ -533,6 +539,9 @@ def test_real_scene_commits_when_home_cache_is_unavailable(
     """A broken derived cache does not prevent a real scene write."""
     from faninsar.io.storage.scene_store import write_scene
 
+    import matplotlib
+
+    monkeypatch.setenv("MPLCONFIGDIR", matplotlib.get_cachedir())
     home = tmp_path / "home"
     home.mkdir()
     (home / ".cache").write_text("unavailable", encoding="utf-8")
