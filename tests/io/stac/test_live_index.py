@@ -44,7 +44,10 @@ def test_incremental_append_matches_full_scan(
     monkeypatch.setattr(live.Path, "home", lambda: tmp_path / "home")
     root = tmp_path / "workspace"
     root.mkdir()
-    (root / "stack.json").write_text("{}", encoding="utf-8")
+    (root / "stack.json").write_text(
+        json.dumps({"schema": "faninsar.stack.v1", "mission": "test", "science": {}}),
+        encoding="utf-8",
+    )
     _scene(root, "first", 1)
     baseline, revision = live.reconcile(root, _recover=False)
     assert revision is not None
@@ -70,7 +73,10 @@ def test_publication_failure_does_not_fail_write(
     """An unavailable cache never turns a successful science write into a failure."""
     root = tmp_path / "workspace"
     root.mkdir()
-    (root / "stack.json").write_text("{}", encoding="utf-8")
+    (root / "stack.json").write_text(
+        json.dumps({"schema": "faninsar.stack.v1", "mission": "test", "science": {}}),
+        encoding="utf-8",
+    )
     monkeypatch.setattr(live.Path, "home", lambda: tmp_path / "home")
     live.reconcile(root, _recover=False)
 
@@ -107,7 +113,10 @@ def test_append_does_not_discover_tree(
     monkeypatch.setattr(live.Path, "home", lambda: tmp_path / "home")
     root = tmp_path / "workspace"
     root.mkdir()
-    (root / "stack.json").write_text("{}", encoding="utf-8")
+    (root / "stack.json").write_text(
+        json.dumps({"schema": "faninsar.stack.v1", "mission": "test", "science": {}}),
+        encoding="utf-8",
+    )
     _scene(root, "first", 1)
     baseline, revision = live.reconcile(root, _recover=False)
     assert revision is not None
@@ -132,7 +141,10 @@ def test_same_identity_rewrite_and_collision_rebuild(
     monkeypatch.setattr(live.Path, "home", lambda: tmp_path / "home")
     root = tmp_path / "workspace"
     root.mkdir()
-    (root / "stack.json").write_text("{}", encoding="utf-8")
+    (root / "stack.json").write_text(
+        json.dumps({"schema": "faninsar.stack.v1", "mission": "test", "science": {}}),
+        encoding="utf-8",
+    )
     _scene(root, "first", 1)
     baseline, revision = live.reconcile(root, _recover=False)
     item_path = root / "first" / "item.json"
@@ -169,3 +181,22 @@ def test_unchanged_reconcile_preserves_revision(
     second, next_revision = live.reconcile(root, _recover=False)
     assert next_revision == revision
     assert second is first
+
+
+def test_root_discovery_rejects_unrelated_and_staging(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only valid Stack roots are selected; nested tracks use the outer root."""
+    monkeypatch.setattr(live.Path, "home", lambda: tmp_path / "home")
+    root = tmp_path / "workspace"
+    track = root / "tracks" / "track"
+    track.mkdir(parents=True)
+    marker = {"schema": "faninsar.stack.v1", "mission": "test", "science": {}}
+    (root / "stack.json").write_text(json.dumps(marker), encoding="utf-8")
+    (track / "stack.json").write_text(json.dumps(marker), encoding="utf-8")
+    assert live._root(track / "scene") == root
+    assert live._root(track / ".stage" / "scene") is None
+    unrelated = tmp_path / "unrelated"
+    unrelated.mkdir()
+    (unrelated / "stack.json").write_text("{}", encoding="utf-8")
+    assert live._root(unrelated / "scene") is None

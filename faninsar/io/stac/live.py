@@ -421,32 +421,71 @@ def register(
 
 
 def _root(target: Path) -> Path | None:
-    """Locate an actual Stack or an explicitly registered service ancestor."""
+    """Locate the outermost Stack identity or an explicitly registered root."""
+    from faninsar.io.stac.catalog import _has_owner_marker
+
     target = target.absolute()
     if target.name.startswith("."):
         return None
+    stack_root = None
+    registered_root = None
     for parent in (target, *target.parents):
         marker = parent / "stack.json"
-        if marker.is_file() and not marker.is_symlink():
-            return parent.resolve()
-        from faninsar.io.stac.catalog import _has_owner_marker
-
-        catalog = parent / "catalog.json"
-        if (
-            catalog.is_file()
-            and not catalog.is_symlink()
-            and _has_owner_marker(catalog)
-        ):
-            return parent.resolve()
         try:
-            key = hashlib.sha256(os.fsencode(str(parent.resolve()))).hexdigest()
-            registered = (
-                Path.home() / ".cache" / "faninsar" / "stac-live" / key / "registered"
-            )
-            if registered.is_file() and not registered.is_symlink():
-                return parent.resolve()
-        except OSError:
-            return None
+            if (
+                marker.is_file()
+                and not marker.is_symlink()
+                and marker.stat().st_size <= 4 * 1024 * 1024
+            ):
+                document = json.loads(marker.read_text(encoding="utf-8"))
+                if (
+                    isinstance(document, dict)
+                    and document.get("schema") == "faninsar.stack.v1"
+                    and "mission" in document
+                    and "science" in document
+                ):
+                    stack_root = parent.resolve()
+            if registered_root is None:
+                catalog = parent / "catalog.json"
+                if (
+                    catalog.is_file()
+                    and not catalog.is_symlink()
+                    and _has_owner_marker(catalog)
+                ):
+                    registered_root = parent.resolve()
+                key = hashlib.sha256(os.fsencode(str(parent.resolve()))).hexdigest()
+                registered = (
+                    Path.home()
+                    / ".cache"
+                    / "faninsar"
+                    / "stac-live"
+                    / key
+                    / "registered"
+                )
+                if registered.is_file() and not registered.is_symlink():
+                    registered_root = parent.resolve()
+        except (OSError, ValueError, UnicodeDecodeError):
+            continue
+    root = stack_root or registered_root
+    if root is not None and any(
+        part.startswith(".") for part in target.relative_to(root).parts
+    ):
+        return None
+    return root
+
+
+def reconcile_if_initialized(root: Path) -> tuple[StacIndex, int | None] | None:
+    """Reconcile an existing local index or owned portable catalog, if present."""
+    from faninsar.io.stac.catalog import _has_owner_marker
+
+    root = Path(root).expanduser().resolve()
+    key = hashlib.sha256(os.fsencode(str(root))).hexdigest()
+    database = Path.home() / ".cache" / "faninsar" / "stac-live" / key / "index.sqlite3"
+    catalog = root / "catalog.json"
+    if (database.is_file() and not database.is_symlink()) or (
+        catalog.is_file() and not catalog.is_symlink() and _has_owner_marker(catalog)
+    ):
+        return reconcile(root)
     return None
 
 
