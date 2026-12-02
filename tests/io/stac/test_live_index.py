@@ -250,3 +250,86 @@ def test_idle_reconcile_and_read_skip_rebuild(
         observed, observed_revision = live.read_changes(root, first, revision)
     assert observed is first
     assert observed_revision == revision
+
+
+def test_owned_export_updates_when_host_cache_is_unavailable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cache failure still publishes to the already-owned portable catalog."""
+    from faninsar.io.stac.catalog import write_portable_catalog
+
+    root = tmp_path / "workspace"
+    root.mkdir()
+    (root / "stack.json").write_text(
+        json.dumps({"schema": "faninsar.stack.v1", "mission": "test", "science": {}}),
+        encoding="utf-8",
+    )
+    _scene(root, "first", 1)
+    report = write_portable_catalog(build_index(root), work_dir=root)
+    assert report.persisted
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".cache").write_text("unavailable", encoding="utf-8")
+    monkeypatch.setattr(live.Path, "home", lambda: home)
+    with live.publication(root / "second"):
+        _scene(root, "second", 2)
+    expected = build_index(root)
+    published = {path.stem for path in (root / "stac" / "items").glob("*.json")}
+    assert published == {record.public_id for record in expected.records}
+
+
+def test_nested_zarr_metadata_change_triggers_refresh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nested group metadata changes are observed without reading chunks."""
+    monkeypatch.setattr(live.Path, "home", lambda: tmp_path / "home")
+    root = tmp_path / "workspace"
+    root.mkdir()
+    _scene(root, "first", 1)
+    item_path = root / "first" / "item.json"
+    item = json.loads(item_path.read_text(encoding="utf-8"))
+    item["assets"]["data"] = {"href": "data.zarr"}
+    item_path.write_text(json.dumps(item), encoding="utf-8")
+    store = root / "first" / "data.zarr"
+    child = store / "nested"
+    child.mkdir(parents=True)
+    (store / ".zgroup").write_text('{"zarr_format": 2}', encoding="utf-8")
+    metadata = child / ".zarray"
+    metadata.write_text('{"zarr_format": 2}', encoding="utf-8")
+    first, revision = live.reconcile(root, _recover=False)
+    metadata.write_text('{"zarr_format": 2, "shape": [1]}', encoding="utf-8")
+    _, current = live.reconcile(root, _recover=False)
+    updated, observed = live.read_changes(root, first, revision)
+    assert current == observed
+    assert updated.generation == first.generation
+    assert updated.records[0] is not first.records[0]
+
+
+def test_reconcile_restores_aside_before_discovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Recovery restores a committed aside before building the generation."""
+    monkeypatch.setattr(live.Path, "home", lambda: tmp_path / "home")
+    root = tmp_path / "workspace"
+    root.mkdir()
+    _scene(root, "first", 1)
+    (root / "first").rename(root / ".first.aside-00000000000000000000000001")
+    index, revision = live.reconcile(root)
+    assert revision is not None
+    assert (root / "first" / "item.json").is_file()
+    assert index.generation == build_index(root).generation
+
+
+def test_reconcile_retries_when_export_changes_during_scan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An intervening portable publication invalidates an older scan."""
+    monkeypatch.setattr(live.Path, "home", lambda: tmp_path / "home")
+    root = tmp_path / "workspace"
+    root.mkdir()
+    _scene(root, "first", 1)
+    tokens = iter(((None,), ((1, 1, 1),), ((1, 1, 1),), ((1, 1, 1),)))
+    monkeypatch.setattr(live, "_export_token", lambda _root: next(tokens))
+    result, revision = live.reconcile(root, _recover=False)
+    assert revision is not None
+    assert result.generation == build_index(root).generation

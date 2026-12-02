@@ -10,7 +10,7 @@ import os
 import sqlite3
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -71,19 +71,62 @@ def _cache(root: Path) -> Path:
     return directory
 
 
+def _owned_export(root: Path) -> bool:
+    """Identify a complete owned export before taking its workspace lock."""
+    from faninsar.io.stac.catalog import _has_owner_marker
+
+    catalog = root / "catalog.json"
+    stac = root / "stac"
+    marker = stac / ".faninsar-stac.json"
+    return (
+        not catalog.is_symlink()
+        and catalog.is_file()
+        and not stac.is_symlink()
+        and stac.is_dir()
+        and not marker.is_symlink()
+        and marker.is_file()
+        and _has_owner_marker(catalog)
+        and _has_owner_marker(marker)
+    )
+
+
+def _export_token(root: Path) -> tuple[tuple[int, int, int] | None, ...]:
+    """Return replace-sensitive identities for the owned export fence."""
+    identities = []
+    for path in (root / "catalog.json", root / "stac" / ".faninsar-stac.json"):
+        try:
+            info = path.lstat()
+            identities.append((info.st_ino, info.st_size, info.st_mtime_ns))
+        except FileNotFoundError:
+            identities.append(None)
+    return tuple(identities)
+
+
+@contextmanager
+def _export_lock(root: Path) -> Iterator[None]:
+    """Serialize owned portable publication without relying on host cache."""
+    from faninsar.io.storage._locking import target_lock
+
+    with target_lock(root / ".stac-publication"):
+        yield
+
+
 @contextmanager
 def _locked(root: Path) -> Iterator[None]:
-    """Serialize all publishers of one workspace across processes."""
+    """Serialize publishers with one shared lock when an export is enabled."""
     import fcntl
 
-    path = _cache(root) / "publisher.lock"
-    descriptor = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-    try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX)
-        yield
-    finally:
-        fcntl.flock(descriptor, fcntl.LOCK_UN)
-        os.close(descriptor)
+    with ExitStack() as stack:
+        if _owned_export(root):
+            stack.enter_context(_export_lock(root))
+        path = _cache(root) / "publisher.lock"
+        descriptor = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
+            yield
+        finally:
+            fcntl.flock(descriptor, fcntl.LOCK_UN)
+            os.close(descriptor)
 
 
 @contextmanager
@@ -243,16 +286,40 @@ def _revision(db: sqlite3.Connection) -> int:
     return int(row[0]) if row else 0
 
 
-def _discover_snapshot(root: Path) -> list[_Candidate | IndexExclusion]:
-    """Discover and read each valid receipt once while skipping payload trees."""
+def _discover_snapshot(
+    root: Path, *, recover: bool = False
+) -> list[_Candidate | IndexExclusion]:
+    """Discover receipts and recover interrupted switches in one metadata walk."""
+    from faninsar.io.storage._locking import target_lock
+    from faninsar.io.storage.product import _restore_aside_if_missing, is_write_id
+
     found: list[_Candidate | IndexExclusion] = []
     pending: list[tuple[Path, frozenset[str]]] = [(root, frozenset())]
     while pending:
         directory, pruned = pending.pop()
         try:
-            entries = sorted(directory.iterdir(), key=lambda entry: entry.name)
+            with os.scandir(directory) as scan:
+                entries = sorted(scan, key=lambda entry: entry.name)
         except OSError:
             continue
+        restored = False
+        if recover:
+            for entry in entries:
+                if not entry.name.startswith(".") or ".aside-" not in entry.name:
+                    continue
+                name, _, identity = entry.name[1:].rpartition(".aside-")
+                if name and is_write_id(identity) and not entry.is_symlink():
+                    target = directory / name
+                    with target_lock(target):
+                        missing = not target.exists() and not target.is_symlink()
+                        _restore_aside_if_missing(target)
+                        restored |= missing and target.exists()
+        if restored:
+            try:
+                with os.scandir(directory) as scan:
+                    entries = sorted(scan, key=lambda entry: entry.name)
+            except OSError:
+                continue
         for entry in entries:
             if (
                 entry.name.startswith(".")
@@ -260,11 +327,15 @@ def _discover_snapshot(root: Path) -> list[_Candidate | IndexExclusion]:
                 or entry.name in pruned
             ):
                 continue
-            if entry.is_symlink() or not entry.is_dir():
+            try:
+                if not entry.is_dir(follow_symlinks=False):
+                    continue
+            except OSError:
                 continue
-            item_path = entry / ITEM_NAME
+            path = Path(entry.path)
+            item_path = path / ITEM_NAME
             if item_path.exists():
-                candidate = _read_candidate(entry, root)
+                candidate = _read_candidate(path, root)
                 found.append(candidate)
                 if isinstance(candidate, IndexExclusion):
                     names = _asset_directory_names(item_path)
@@ -279,10 +350,43 @@ def _discover_snapshot(root: Path) -> list[_Candidate | IndexExclusion]:
                         and Path(href).name == href
                         and href not in {".", "..", ITEM_NAME}
                     )
-                pending.append((entry, names))
+                pending.append((path, names))
             else:
-                pending.append((entry, frozenset()))
+                pending.append((path, frozenset()))
     return sorted(found, key=lambda candidate: candidate.source_relative_path)
+
+
+_ZARR_MARKERS = ("zarr.json", ".zarray", ".zattrs", ".zgroup")
+
+
+def _zarr_metadata_paths(root: Path) -> list[Path]:
+    """Discover bounded Zarr group metadata without inspecting chunk payloads."""
+    metadata: list[Path] = []
+    pending = [root]
+    visited = 0
+    entry_count = 0
+    while pending:
+        directory = pending.pop()
+        visited += 1
+        if visited > 100_000:
+            raise OSError("Zarr metadata inventory exceeded 100000 directories")
+        metadata.append(directory)
+        try:
+            with os.scandir(directory) as scan:
+                entries = list(scan)
+        except OSError:
+            continue
+        entry_count += len(entries)
+        if entry_count > 100_000:
+            raise OSError("Zarr metadata inventory exceeded 100000 entries")
+        for entry in entries:
+            if entry.name in _ZARR_MARKERS:
+                metadata.append(Path(entry.path))
+            elif not entry.name.startswith(".") and entry.is_dir(follow_symlinks=False):
+                child = Path(entry.path)
+                if any((child / marker).is_file() for marker in _ZARR_MARKERS):
+                    pending.append(child)
+    return sorted(metadata)
 
 
 def _signature(candidate: _Candidate | IndexExclusion, root: Path) -> str:
@@ -298,11 +402,12 @@ def _signature(candidate: _Candidate | IndexExclusion, root: Path) -> str:
                 continue
             asset_path = path / href
             paths.append(asset_path)
-            if asset_path.is_dir() and not asset_path.is_symlink():
-                paths.extend(
-                    asset_path / name
-                    for name in ("zarr.json", ".zarray", ".zattrs", ".zgroup")
-                )
+            if (
+                asset_path.is_dir()
+                and not asset_path.is_symlink()
+                and any((asset_path / name).is_file() for name in _ZARR_MARKERS)
+            ):
+                paths.extend(_zarr_metadata_paths(asset_path))
     entries = []
     for entry in paths:
         try:
@@ -409,6 +514,20 @@ def _publish(
         raise OSError(report.error)
 
 
+def _degraded_index(root: Path, builder: Callable[[Path], StacIndex]) -> StacIndex:
+    """Publish an owned export directly when the disposable cache is unavailable."""
+    if not _owned_export(root):
+        return builder(root)
+    try:
+        with _export_lock(root):
+            index = builder(root)
+            _publish(root, None, index, None)
+            return index
+    except Exception as error:
+        logger.warning("portable STAC fallback degraded for %s: %s", root, error)
+        return builder(root)
+
+
 def reconcile(
     root: Path,
     *,
@@ -422,86 +541,109 @@ def reconcile(
     """
     root = Path(root).expanduser().resolve()
     try:
-        if _recover:
-            from faninsar.io.storage.product import recover_interrupted_products
+        for _attempt in range(4):
+            with _locked(root), _connect(root) as db:
+                before_revision = _revision(db)
+                before_export = _export_token(root)
+                before_intents = {
+                    path for (path,) in db.execute("SELECT path FROM intents")
+                }
+            if _recover:
+                from faninsar.io.storage._locking import target_lock
 
-            recover_interrupted_products(root)
-        with _locked(root), _connect(root) as db:
-            candidates = _discover_snapshot(root)
-            candidate_rows = {
-                candidate.source_relative_path: (None, None, None)
-                if isinstance(candidate, IndexExclusion)
-                else (
-                    candidate.write_id,
-                    json.dumps(candidate.product.item, allow_nan=False),
-                    json.dumps(candidate.inputs),
-                )
-                for candidate in candidates
-            }
-            stored_candidates = {
-                path: (write_id, item, inputs)
-                for path, write_id, item, inputs in db.execute(
-                    "SELECT path,write_id,item,inputs FROM candidates"
-                )
-            }
-            signatures = {
-                candidate.source_relative_path: _signature(candidate, root)
-                for candidate in candidates
-            }
-            old_signatures = dict(db.execute("SELECT path,value FROM signatures"))
-            metadata_changed = signatures != old_signatures
-            pending = db.execute("SELECT 1 FROM intents LIMIT 1").fetchone()
-            portable_pending = (root / "stac" / ".faninsar-stac-pending.json").exists()
-            cached = _indexes.get(root)
-            revision = _revision(db)
-            if (
-                builder is build_index
-                and cached
-                and cached[1] == revision
-                and not metadata_changed
-                and candidate_rows == stored_candidates
-                and not pending
-                and not portable_pending
-            ):
-                return cached
-            index = (
-                _build_from_candidates(root, candidates)
-                if builder is build_index
-                else builder(root)
-            )
-            try:
-                previous = _load(root, db) if revision else None
-            except (ValueError, TypeError, KeyError):
-                previous = None
-            unchanged = (
-                not metadata_changed
-                and previous is not None
-                and candidate_rows == stored_candidates
-                and previous.exclusions == index.exclusions
-                and [_pack(record) for record in previous.records]
-                == [_pack(record) for record in index.records]
-            )
-            if unchanged:
-                revision = _revision(db)
+                for path in sorted(before_intents):
+                    target = root / path
+                    if target.parent.is_dir() and target.resolve().is_relative_to(root):
+                        with target_lock(target):
+                            pass
+            candidates = _discover_snapshot(root, recover=_recover)
+            with _locked(root), _connect(root) as db:
+                current_intents = {
+                    path for (path,) in db.execute("SELECT path FROM intents")
+                }
+                if (
+                    _revision(db) != before_revision
+                    or current_intents != before_intents
+                    or _export_token(root) != before_export
+                ):
+                    continue
+                candidate_rows = {
+                    candidate.source_relative_path: (None, None, None)
+                    if isinstance(candidate, IndexExclusion)
+                    else (
+                        candidate.write_id,
+                        json.dumps(candidate.product.item, allow_nan=False),
+                        json.dumps(candidate.inputs),
+                    )
+                    for candidate in candidates
+                }
+                stored_candidates = {
+                    path: (write_id, item, inputs)
+                    for path, write_id, item, inputs in db.execute(
+                        "SELECT path,write_id,item,inputs FROM candidates"
+                    )
+                }
+                signatures = {
+                    candidate.source_relative_path: _signature(candidate, root)
+                    for candidate in candidates
+                }
+                old_signatures = dict(db.execute("SELECT path,value FROM signatures"))
+                metadata_changed = signatures != old_signatures
+                pending = db.execute("SELECT 1 FROM intents LIMIT 1").fetchone()
+                portable_pending = (
+                    root / "stac" / ".faninsar-stac-pending.json"
+                ).exists()
                 cached = _indexes.get(root)
-                index = cached[0] if cached and cached[1] == revision else previous
-                if pending or portable_pending:
-                    _publish(root, None, index, None)
-                    db.execute("DELETE FROM intents")
-            else:
-                revision = _store(
-                    db,
-                    index,
-                    candidates=candidates,
-                    signatures=signatures,
-                    force=metadata_changed,
+                revision = _revision(db)
+                if (
+                    builder is build_index
+                    and cached
+                    and cached[1] == revision
+                    and not metadata_changed
+                    and candidate_rows == stored_candidates
+                    and not pending
+                    and not portable_pending
+                ):
+                    return cached
+                index = (
+                    _build_from_candidates(root, candidates)
+                    if builder is build_index
+                    else builder(root)
                 )
-                _publish(root, previous, index, None)
-                db.execute("DELETE FROM intents")
-        with _session_lock:
-            _sessions.add(root)
-            _indexes[root] = (index, revision)
-        return index, revision  # noqa: TRY300
+                try:
+                    previous = _load(root, db) if revision else None
+                except (ValueError, TypeError, KeyError):
+                    previous = None
+                unchanged = (
+                    not metadata_changed
+                    and previous is not None
+                    and candidate_rows == stored_candidates
+                    and previous.exclusions == index.exclusions
+                    and [_pack(record) for record in previous.records]
+                    == [_pack(record) for record in index.records]
+                )
+                if unchanged:
+                    revision = _revision(db)
+                    cached = _indexes.get(root)
+                    index = cached[0] if cached and cached[1] == revision else previous
+                    if pending or portable_pending:
+                        _publish(root, None, index, None)
+                        db.execute("DELETE FROM intents")
+                else:
+                    revision = _store(
+                        db,
+                        index,
+                        candidates=candidates,
+                        signatures=signatures,
+                        force=metadata_changed,
+                    )
+                    _publish(root, previous, index, None)
+                    db.execute("DELETE FROM intents")
+            with _session_lock:
+                _sessions.add(root)
+                _indexes[root] = (index, revision)
+            return index, revision
+        raise RuntimeError("STAC source changed during repeated reconciliation")
     except Exception as error:
         logger.warning("STAC reconciliation degraded for %s: %s", root, error)
         code = getattr(error, "sqlite_errorcode", None)
@@ -529,7 +671,7 @@ def reconcile(
                 logger.warning(
                     "STAC cache repair failed for %s: %s", root, repair_error
                 )
-        return builder(root), None
+        return _degraded_index(root, builder), None
 
 
 def register(
@@ -668,6 +810,10 @@ def publication(target: Path) -> Iterator[None]:
         _append(root, target)
     except Exception as error:
         logger.warning("STAC publication failed for %s: %s", target, error)
+        try:
+            _degraded_index(root, build_index)
+        except Exception as fallback_error:
+            logger.warning("STAC fallback failed for %s: %s", target, fallback_error)
 
 
 def _append(root: Path, target: Path) -> None:
