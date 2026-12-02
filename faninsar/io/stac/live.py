@@ -17,12 +17,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from faninsar.io.stac.index import (
+    _PRUNED_DIRECTORY_NAMES,
     IndexExclusion,
     StacIndex,
+    _asset_directory_names,
     _build_collections,
     _build_from_candidates,
     _Candidate,
-    _candidate_paths,
     _generation,
     _read_candidate,
     _timestamp,
@@ -30,7 +31,7 @@ from faninsar.io.stac.index import (
 )
 from faninsar.io.stac.normalize import normalize_product
 from faninsar.io.stac.record import StacNormalizationError, StacRecord, TemporalCoverage
-from faninsar.io.storage.product import Product
+from faninsar.io.storage.product import ITEM_NAME, Product
 from faninsar.logging import setup_logger
 
 if TYPE_CHECKING:
@@ -104,6 +105,8 @@ def _connect(root: Path) -> Iterator[sqlite3.Connection]:
                 (path TEXT PRIMARY KEY, write_id TEXT, item TEXT, inputs TEXT);
             CREATE TABLE IF NOT EXISTS dependencies
                 (path TEXT NOT NULL, write_id TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS signatures
+                (path TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS dependency_write_id ON dependencies(write_id);
             CREATE INDEX IF NOT EXISTS candidate_write_id ON candidates(write_id);
             CREATE TABLE IF NOT EXISTS records
@@ -123,6 +126,22 @@ def _connect(root: Path) -> Iterator[sqlite3.Connection]:
     try:
         with db:
             yield db
+    finally:
+        db.close()
+
+
+@contextmanager
+def _connect_read_only(root: Path) -> Iterator[sqlite3.Connection]:
+    """Open an existing cache without schema changes or workspace writes."""
+    key = hashlib.sha256(os.fsencode(str(root))).hexdigest()
+    path = Path.home() / ".cache" / "faninsar" / "stac-live" / key / "index.sqlite3"
+    if path.is_symlink():
+        raise OSError(f"refusing symlinked STAC database: {path}")
+    db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=30)
+    try:
+        if db.execute("PRAGMA user_version").fetchone()[0] != 1:
+            raise _CacheVersionError("unsupported STAC cache version")
+        yield db
     finally:
         db.close()
 
@@ -224,11 +243,93 @@ def _revision(db: sqlite3.Connection) -> int:
     return int(row[0]) if row else 0
 
 
+def _discover_snapshot(root: Path) -> list[_Candidate | IndexExclusion]:
+    """Discover and read each valid receipt once while skipping payload trees."""
+    found: list[_Candidate | IndexExclusion] = []
+    pending: list[tuple[Path, frozenset[str]]] = [(root, frozenset())]
+    while pending:
+        directory, pruned = pending.pop()
+        try:
+            entries = sorted(directory.iterdir(), key=lambda entry: entry.name)
+        except OSError:
+            continue
+        for entry in entries:
+            if (
+                entry.name.startswith(".")
+                or entry.name in _PRUNED_DIRECTORY_NAMES
+                or entry.name in pruned
+            ):
+                continue
+            if entry.is_symlink() or not entry.is_dir():
+                continue
+            item_path = entry / ITEM_NAME
+            if item_path.exists():
+                candidate = _read_candidate(entry, root)
+                found.append(candidate)
+                if isinstance(candidate, IndexExclusion):
+                    names = _asset_directory_names(item_path)
+                else:
+                    names = frozenset(
+                        href
+                        for asset in candidate.product.item["assets"].values()
+                        if isinstance(asset, dict)
+                        for href in [asset.get("href")]
+                        if isinstance(href, str)
+                        and href
+                        and Path(href).name == href
+                        and href not in {".", "..", ITEM_NAME}
+                    )
+                pending.append((entry, names))
+            else:
+                pending.append((entry, frozenset()))
+    return sorted(found, key=lambda candidate: candidate.source_relative_path)
+
+
+def _signature(candidate: _Candidate | IndexExclusion, root: Path) -> str:
+    """Fingerprint receipt and asset metadata without reading raster payloads."""
+    path = root / candidate.source_relative_path
+    paths = [path / "item.json"]
+    if not isinstance(candidate, IndexExclusion):
+        for asset in candidate.product.item.get("assets", {}).values():
+            if not isinstance(asset, dict):
+                continue
+            href = asset.get("href")
+            if not isinstance(href, str) or Path(href).name != href:
+                continue
+            asset_path = path / href
+            paths.append(asset_path)
+            if asset_path.is_dir() and not asset_path.is_symlink():
+                paths.extend(
+                    asset_path / name
+                    for name in ("zarr.json", ".zarray", ".zattrs", ".zgroup")
+                )
+    entries = []
+    for entry in paths:
+        try:
+            stat = entry.lstat()
+            entries.append(
+                (
+                    str(entry.relative_to(root)),
+                    stat.st_mode,
+                    stat.st_size,
+                    stat.st_mtime_ns,
+                    stat.st_ino,
+                )
+            )
+        except OSError:
+            entries.append((str(entry.relative_to(root)), None))
+    return hashlib.sha256(
+        json.dumps(entries, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
 def _store(
     db: sqlite3.Connection,
     index: StacIndex,
     *,
     candidates: list[_Candidate | IndexExclusion] | None = None,
+    signatures: dict[str, str] | None = None,
+    force: bool = False,
 ) -> int:
     """Store an authoritative generation and its change log."""
     old = dict(db.execute("SELECT id,value FROM records"))
@@ -236,7 +337,7 @@ def _store(
     revision = max(_revision(db) + 1, time.time_ns())
     changed = old.keys() | new.keys()
     for key in changed:
-        if old.get(key) == new.get(key):
+        if not force and old.get(key) == new.get(key):
             continue
         value = new.get(key)
         db.execute("INSERT INTO changes VALUES (?,?,?)", (revision, key, value))
@@ -268,6 +369,9 @@ def _store(
     if candidates is not None:
         db.execute("DELETE FROM candidates")
         db.execute("DELETE FROM dependencies")
+        db.execute("DELETE FROM signatures")
+        if signatures is not None:
+            db.executemany("INSERT INTO signatures VALUES (?,?)", signatures.items())
         for candidate in candidates:
             if isinstance(candidate, IndexExclusion):
                 db.execute(
@@ -323,19 +427,7 @@ def reconcile(
 
             recover_interrupted_products(root)
         with _locked(root), _connect(root) as db:
-            candidates = [
-                _read_candidate(path, root, supplied)
-                for path, supplied in _candidate_paths(root, None)
-            ]
-            index = (
-                _build_from_candidates(root, candidates)
-                if builder is build_index
-                else builder(root)
-            )
-            try:
-                previous = _load(root, db) if _revision(db) else None
-            except (ValueError, TypeError, KeyError):
-                previous = None
+            candidates = _discover_snapshot(root)
             candidate_rows = {
                 candidate.source_relative_path: (None, None, None)
                 if isinstance(candidate, IndexExclusion)
@@ -352,15 +444,43 @@ def reconcile(
                     "SELECT path,write_id,item,inputs FROM candidates"
                 )
             }
+            signatures = {
+                candidate.source_relative_path: _signature(candidate, root)
+                for candidate in candidates
+            }
+            old_signatures = dict(db.execute("SELECT path,value FROM signatures"))
+            metadata_changed = signatures != old_signatures
+            pending = db.execute("SELECT 1 FROM intents LIMIT 1").fetchone()
+            portable_pending = (root / "stac" / ".faninsar-stac-pending.json").exists()
+            cached = _indexes.get(root)
+            revision = _revision(db)
+            if (
+                builder is build_index
+                and cached
+                and cached[1] == revision
+                and not metadata_changed
+                and candidate_rows == stored_candidates
+                and not pending
+                and not portable_pending
+            ):
+                return cached
+            index = (
+                _build_from_candidates(root, candidates)
+                if builder is build_index
+                else builder(root)
+            )
+            try:
+                previous = _load(root, db) if revision else None
+            except (ValueError, TypeError, KeyError):
+                previous = None
             unchanged = (
-                previous is not None
+                not metadata_changed
+                and previous is not None
                 and candidate_rows == stored_candidates
                 and previous.exclusions == index.exclusions
                 and [_pack(record) for record in previous.records]
                 == [_pack(record) for record in index.records]
             )
-            pending = db.execute("SELECT 1 FROM intents LIMIT 1").fetchone()
-            portable_pending = (root / "stac" / ".faninsar-stac-pending.json").exists()
             if unchanged:
                 revision = _revision(db)
                 cached = _indexes.get(root)
@@ -369,7 +489,13 @@ def reconcile(
                     _publish(root, None, index, None)
                     db.execute("DELETE FROM intents")
             else:
-                revision = _store(db, index, candidates=candidates)
+                revision = _store(
+                    db,
+                    index,
+                    candidates=candidates,
+                    signatures=signatures,
+                    force=metadata_changed,
+                )
                 _publish(root, previous, index, None)
                 db.execute("DELETE FROM intents")
         with _session_lock:
@@ -472,6 +598,15 @@ def _root(target: Path) -> Path | None:
     ):
         return None
     return root
+
+
+def forget_index(root: Path, previous: StacIndex) -> None:
+    """Discard a matching cached generation without disturbing newer writers."""
+    root = Path(root).expanduser().resolve()
+    with _session_lock:
+        cached = _indexes.get(root)
+        if cached is not None and cached[0] is previous:
+            del _indexes[root]
 
 
 def reconcile_if_initialized(root: Path) -> tuple[StacIndex, int | None] | None:
@@ -623,6 +758,10 @@ def _append(root: Path, target: Path) -> None:
                             json.dumps(candidate.inputs),
                         ),
                     )
+                    db.execute(
+                        "INSERT INTO signatures VALUES (?,?)",
+                        (relative, _signature(candidate, root)),
+                    )
                     db.executemany(
                         "INSERT INTO dependencies VALUES (?,?)",
                         [(relative, value) for value in candidate.inputs.values()],
@@ -673,7 +812,7 @@ def read_changes(
     """Adopt committed row changes while retaining unchanged record objects."""
     root = Path(root).expanduser().resolve()
     try:
-        with _connect(root) as db:
+        with _connect_read_only(root) as db:
             db.execute("BEGIN")
             if revision is None:
                 raise ValueError("STAC revision unavailable")

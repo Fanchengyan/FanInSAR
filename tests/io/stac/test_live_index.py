@@ -126,7 +126,7 @@ def test_append_does_not_discover_tree(
         raise AssertionError(message)
 
     with monkeypatch.context() as patch:
-        patch.setattr(live, "_candidate_paths", fail_discovery)
+        patch.setattr(live, "_discover_snapshot", fail_discovery)
         with live.publication(root / "second"):
             _scene(root, "second", 2)
     updated, next_revision = live.read_changes(root, baseline, revision)
@@ -200,3 +200,53 @@ def test_root_discovery_rejects_unrelated_and_staging(
     unrelated.mkdir()
     (unrelated / "stack.json").write_text("{}", encoding="utf-8")
     assert live._root(unrelated / "scene") is None
+
+
+def test_physical_asset_change_notifies_same_generation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A changed physical asset refreshes records despite stable write IDs."""
+    monkeypatch.setattr(live.Path, "home", lambda: tmp_path / "home")
+    root = tmp_path / "workspace"
+    root.mkdir()
+    _scene(root, "first", 1)
+    item_path = root / "first" / "item.json"
+    item = json.loads(item_path.read_text(encoding="utf-8"))
+    item["assets"]["data"] = {"href": "data.bin"}
+    item_path.write_text(json.dumps(item), encoding="utf-8")
+    asset = root / "first" / "data.bin"
+    asset.write_bytes(b"old")
+    first, revision = live.reconcile(root, _recover=False)
+    asset.write_bytes(b"changed")
+    _, new_revision = live.reconcile(root, _recover=False)
+    updated, observed = live.read_changes(root, first, revision)
+    assert new_revision == observed
+    assert updated.generation == first.generation
+    assert updated.records[0] is not first.records[0]
+
+
+def test_idle_reconcile_and_read_skip_rebuild(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Idle polls avoid normalization, record decoding, and database writes."""
+    monkeypatch.setattr(live.Path, "home", lambda: tmp_path / "home")
+    root = tmp_path / "workspace"
+    root.mkdir()
+    _scene(root, "first", 1)
+    first, revision = live.reconcile(root, _recover=False)
+
+    def fail(*_args: Any, **_kwargs: Any) -> None:
+        message = "unexpected rebuild or cache decode"
+        raise AssertionError(message)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(live, "_build_from_candidates", fail)
+        patch.setattr(live, "_load", fail)
+        current, current_revision = live.reconcile(root, _recover=False)
+    assert current is first
+    assert current_revision == revision
+    with monkeypatch.context() as patch:
+        patch.setattr(live, "_connect", fail)
+        observed, observed_revision = live.read_changes(root, first, revision)
+    assert observed is first
+    assert observed_revision == revision
