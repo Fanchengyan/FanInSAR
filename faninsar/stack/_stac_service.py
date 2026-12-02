@@ -4250,8 +4250,13 @@ def start_stac_service(
         watch = _MetadataWatch.start(work_root)
         sock = _bind_socket(host, port)
         from faninsar.io.stac import live
+        from faninsar.stack._stac_reader import current as reader_baseline
 
-        index, revision = live.register(work_root, builder=io.build_index)
+        baseline = reader_baseline(work_root) if stack is not None else None
+        if baseline is None:
+            index, revision = live.register(work_root, builder=io.build_index)
+        else:
+            index, revision = baseline
         assigned = int(sock.getsockname()[1])
         base_url = _base_url(host, assigned)
         if registration is None:

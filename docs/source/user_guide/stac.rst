@@ -151,9 +151,15 @@ workspace; the reconstructible index is stored in a host-local cache.
 A running service checks for committed revisions on requests and independently
 reconciles canonical metadata every 60 seconds. Install ``faninsar[stac]`` to
 use filesystem notification hints for earlier reconciliation; the periodic
-metadata pass remains authoritative when notifications are unavailable. The latter repairs missed
-notifications and interrupted publication. A managed reopen also repairs an
-initialized catalog. Portable files are individually replaced atomically; a
+metadata pass remains authoritative when notifications are unavailable. A
+long-lived ``Stack.open()`` reader also runs this recovery while it is open,
+even without an HTTP service; multiple readers of one workspace share the
+worker. Call ``stack.close()`` when finished to release it; garbage collection
+also releases it. An ordinary open without an existing index or owned catalog
+does not synchronously scan solely for STAC. Opening an initialized workspace
+reconciles it before returning. If notifications are unavailable, a subsequent
+service startup performs its own metadata scan rather than reusing the open
+reader's potentially stale baseline. Portable files are individually replaced atomically; a
 crash between replacements can leave a mixed tree until a managed process
 reconciles it. If no managed process is running, static readers may see that
 mixed state until the next managed open or write. The 60-second interval is
