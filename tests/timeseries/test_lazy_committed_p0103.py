@@ -149,8 +149,18 @@ def test_large_legacy_chunk_is_contained_and_decoded_as_whole(tmp_path: Path) ->
     assert chunk.stat().st_size > MAX_CHUNK_BYTES
     lazy = read_timeseries_lazy(path).to_dataset().cumulative_phase
     assert lazy.data.chunks == ((3,), (1200,), (1200,))
-    np.testing.assert_array_equal(lazy.isel(dates=1).compute(), values[1])
-    np.testing.assert_array_equal(read_timeseries(path).phase_cumulative_rad, values)
+    solution_support = np.all(np.isfinite(values), axis=0)
+    expected = np.where(solution_support, values, np.nan)
+    np.testing.assert_allclose(
+        lazy.isel(dates=1).compute(), expected[1], rtol=0.0, atol=0.0, equal_nan=True
+    )
+    np.testing.assert_allclose(
+        read_timeseries(path).phase_cumulative_rad,
+        expected,
+        rtol=0.0,
+        atol=0.0,
+        equal_nan=True,
+    )
     foreign = tmp_path / "outside-chunk"
     chunk.rename(foreign)
     chunk.symlink_to(foreign)
@@ -189,7 +199,14 @@ def test_preexisting_sparse_chunk_remains_fill(tmp_path: Path) -> None:
     chunk = path / "timeseries.zarr/cumulative/c/1/0/0"
     chunk.unlink()
     lazy = read_timeseries_lazy(path).phase_cumulative_rad
-    np.testing.assert_array_equal(lazy[1].compute(scheduler="single-threaded"), 0)
+    expected = np.where(_result().valid_pixel_mask, 0.0, np.nan)
+    np.testing.assert_allclose(
+        lazy[1].compute(scheduler="single-threaded"),
+        expected,
+        rtol=0.0,
+        atol=0.0,
+        equal_nan=True,
+    )
 
 
 @pytest.mark.parametrize("metadata_key", ["zarr.json", "cumulative/zarr.json"])
