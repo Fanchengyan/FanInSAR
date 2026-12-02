@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from tests.support.local_stack import LocalStack
-
 import json
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
@@ -12,13 +10,16 @@ import numpy as np
 import pytest
 
 from faninsar.core.orbit import OrbitMetadata, OrbitStateVector
-from faninsar.missions.s1 import S1Stack
 from faninsar.processing.errors import InvalidProcessingStateError
 from faninsar.processing.geometry.coordinates import RadarGrid
 from faninsar.processing.geometry.record import radar_geometry_record
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from faninsar.missions.s1 import S1Stack
+
+from tests.support.local_stack import LocalStack
 
 _GRID_SHAPE = (8, 16)
 
@@ -53,12 +54,14 @@ def _units() -> list[dict[str, object]]:
         {
             "tag": "f0_IW1_b0",
             "payload": np.ones((8, 8), np.complex64),
+            "valid_mask": np.ones((8, 8), dtype=bool),
             "row_origin": 0,
             "col_origin": 0,
         },
         {
             "tag": "f0_IW2_b0",
             "payload": np.ones((8, 8), np.complex64),
+            "valid_mask": np.ones((8, 8), dtype=bool),
             "row_origin": 0,
             "col_origin": 8,
         },
@@ -153,6 +156,20 @@ def test_geometry_fields_read_committed_zarr(tmp_path: Path) -> None:
     assert flags.dtype == np.uint8
     # The toy flat DEM yields no layover or shadow lanes.
     assert np.unique(flags).tolist() == [0]
+    from faninsar.io.storage.scene_geometry import (
+        SCENE_GEOMETRY_VALID_MASK_ASSET,
+        read_scene_geometry_valid_mask,
+    )
+
+    reference = scenes[stack.reference].store
+    support = read_scene_geometry_valid_mask(reference)
+    assert support.dtype == np.dtype(bool)
+    assert support.shape == _GRID_SHAPE
+    assert support.all()
+    item = _item(reference.root)
+    assert item["assets"]["latitude"]["faninsar:valid_mask"] == (
+        SCENE_GEOMETRY_VALID_MASK_ASSET
+    )
 
 
 def test_los_layers_are_virtual_unit_vectors(tmp_path: Path) -> None:
@@ -178,9 +195,9 @@ def test_secondary_geometry_layer_raises(tmp_path: Path) -> None:
     secondary = stack._scene_provider()["20240113"]
     assert not secondary.store.is_reference
     with pytest.raises(InvalidProcessingStateError, match="Reference"):
-        secondary.latitude
+        _ = secondary.latitude
     with pytest.raises(InvalidProcessingStateError, match="Reference"):
-        secondary.los_up
+        _ = secondary.los_up
 
 
 def test_los_cache_drops_on_new_collection(tmp_path: Path) -> None:

@@ -26,7 +26,6 @@ from faninsar.io.storage.scene_store import (
     CoregisteredSceneStore,
     SceneWriter,
     scene_grid_identity,
-    valid_samples,
 )
 from faninsar.io.storage.unit_checkpoint import (
     UnitCheckpointStore,
@@ -931,7 +930,13 @@ def _replay_tile_checkpoint(
         scientific_lineage=checkpoint.scientific_lineage,
         phase_state=checkpoint.phase_state,
         phase_screen=phase_screen,
+        valid_mask=checkpoint.read_valid(),
     )
+
+
+def _finite_complex_support(samples: np.ndarray) -> np.ndarray:
+    """Return native finite support without treating a zero echo as missing."""
+    return np.asarray(np.isfinite(samples.real) & np.isfinite(samples.imag), dtype=bool)
 
 
 def _read_padded_window(
@@ -1649,7 +1654,7 @@ def make_nisar_scene_provider(
                     assert reference_claimed is not None
                     row_slice = slice(row_origin, row_origin + tile_output_shape[0])
                     col_slice = slice(col_origin, col_origin + tile_output_shape[1])
-                    reference_claimed[row_slice, col_slice] |= valid_samples(
+                    reference_claimed[row_slice, col_slice] |= _finite_complex_support(
                         primary_array
                     )
                 _replay_tile_checkpoint(
@@ -1661,8 +1666,8 @@ def make_nisar_scene_provider(
                 )
                 pair_valid_pixels += int(
                     np.sum(
-                        valid_samples(primary_array)
-                        & valid_samples(secondary_checkpoint.read_slc())
+                        _finite_complex_support(primary_array)
+                        & _finite_complex_support(secondary_checkpoint.read_slc())
                     )
                 )
                 continue
@@ -1797,7 +1802,7 @@ def make_nisar_scene_provider(
                         dense_mapping.range_index,
                     )
                     secondary_array[~dense_valid] = np.complex64(np.nan + 1j * np.nan)
-                primary_own_valid = valid_samples(primary_radar.samples)
+                primary_own_valid = _finite_complex_support(primary_radar.samples)
                 dense_valid &= primary_own_valid
                 secondary_array[~dense_valid] = np.complex64(np.nan + 1j * np.nan)
                 # The Reference keeps its own support; secondary coverage
@@ -1976,10 +1981,10 @@ def make_nisar_scene_provider(
                     primary_array = _persisted_reference_tile(
                         reference_store, tag, tile_output_shape
                     )
-                    reference_owner = valid_samples(primary_array)
+                    reference_owner = _finite_complex_support(primary_array)
                 else:
                     reference_owner = (
-                        valid_samples(primary_array)
+                        _finite_complex_support(primary_array)
                         & ~reference_claimed[row_slice, col_slice]
                     )
                 primary_array = np.where(
@@ -1988,7 +1993,7 @@ def make_nisar_scene_provider(
                     np.complex64(np.nan + 1j * np.nan),
                 )
                 secondary_array = np.where(
-                    reference_owner & valid_samples(secondary_array),
+                    reference_owner & _finite_complex_support(secondary_array),
                     secondary_array,
                     np.complex64(np.nan + 1j * np.nan),
                 )
@@ -2003,6 +2008,8 @@ def make_nisar_scene_provider(
                 )
             primary_array = np.asarray(primary_array, dtype=np.complex64)
             secondary_array = np.asarray(secondary_array, dtype=np.complex64)
+            primary_valid = _finite_complex_support(primary_array)
+            secondary_valid = _finite_complex_support(secondary_array)
             coverage_policy = (
                 NISAR_GEO_COVERAGE_POLICY if domain == "geo" else "nan_mask_v1"
             )
@@ -2065,7 +2072,7 @@ def make_nisar_scene_provider(
                 "coverage_policy": coverage_policy,
                 "geometry_method": resume_payload["geometry"],
                 "flatten_stage": requested_flatten_stage,
-                "valid_pixels": int(np.sum(valid_samples(primary_array))),
+                "valid_pixels": int(np.sum(_finite_complex_support(primary_array))),
             }
             secondary_phase_state = {
                 "tile_identity": resume_identity,
@@ -2078,10 +2085,11 @@ def make_nisar_scene_provider(
                     "phase=4*pi*range_spacing/wavelength*(secondary-reference)"
                 ),
                 "range_offset_phase_rms_rad": float(np.nanstd(range_offset_phase)),
-                "valid_pixels": int(np.sum(valid_samples(secondary_array))),
+                "valid_pixels": int(np.sum(_finite_complex_support(secondary_array))),
                 "pair_valid_pixels": int(
                     np.sum(
-                        valid_samples(primary_array) & valid_samples(secondary_array)
+                        _finite_complex_support(primary_array)
+                        & _finite_complex_support(secondary_array)
                     )
                 ),
             }
@@ -2094,6 +2102,7 @@ def make_nisar_scene_provider(
                             slc=primary_array,
                             row_origin=row_origin,
                             col_origin=col_origin,
+                            valid=primary_valid,
                             scientific_lineage=reference_lineage,
                             phase_state=reference_phase_state,
                         ),
@@ -2119,6 +2128,7 @@ def make_nisar_scene_provider(
                         slc=secondary_array,
                         row_origin=row_origin,
                         col_origin=col_origin,
+                        valid=secondary_valid,
                         phase=(
                             np.asarray(range_offset_phase, dtype=np.float32)
                             if np.shape(range_offset_phase) == secondary_array.shape
@@ -2155,6 +2165,7 @@ def make_nisar_scene_provider(
                         col_origin=col_origin,
                         scientific_lineage=reference_lineage,
                         phase_state=reference_phase_state,
+                        valid_mask=primary_valid,
                     )
                 secondary_writer.add_unit(
                     tag=tag,
@@ -2168,9 +2179,13 @@ def make_nisar_scene_provider(
                         if requested_flatten_stage == "interferogram"
                         else None
                     ),
+                    valid_mask=secondary_valid,
                 )
             pair_valid_pixels += int(
-                np.sum(valid_samples(primary_array) & valid_samples(secondary_array))
+                np.sum(
+                    _finite_complex_support(primary_array)
+                    & _finite_complex_support(secondary_array)
+                )
             )
         if full_scene and pair_valid_pixels == 0:
             secondary_writer.abort()
