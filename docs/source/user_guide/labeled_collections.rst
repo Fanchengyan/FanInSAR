@@ -269,18 +269,21 @@ pixels; this can require substantially more I/O and memory. The explorer places
 Observation, Display, Figure and Export tabs below the imagery. One tab is open
 at a time; clicking it again collapses it. Observation controls include first,
 previous, next and last buttons, a frame slider, and a date or pair selector.
-Each panel has a Variable selector directly below the image and a Remove panel
-button. Add panel creates another independently editable panel; the I/Q and
-Amplitude / Phase presets add two panels. Panels share the selected observation,
+Each panel has a Variable selector, Add variable and Remove panel controls.
+Add variable inserts an empty panel without reading a raster; select its variable
+to display it. The I/Q and Amplitude / Phase choices in an empty panel create
+two independently editable panels. Panels share the selected observation,
 and panels on the same grid share spatial navigation. Static variables stay
 unchanged as the observation moves. Each panel has its own histogram above a
 horizontal color strip. In the Display tab, each panel groups palette filters
 and reversal under Colormap, and comparison mode and limits under Scale.
-Panels wrap into two columns where space permits and one column on narrow
-screens. Explorer ``width`` and ``height`` are CSS pixels per panel; its PNG export
+The Figure tab selects Horizontal or Vertical layout. Horizontal places each
+legend below its image and scrolls horizontally on narrow screens; Vertical
+stacks the panels with each legend to the right. Explorer ``width`` and
+``height`` are CSS pixels per panel; its PNG export
 scale multiplies output pixels and requires a Bokeh-compatible browser and
 Selenium. The exported PNG contains the imagery and its legends without the
-controls. The Export tab downloads a PNG through the browser; Python callers
+controls, follows the selected layout, and omits empty panels. The Export tab downloads a PNG through the browser; Python callers
 can also use ``explorer.export_png(path, scale_factor=2)`` to write locally. Matplotlib figure size is measured in inches and export density in
 DPI. New Matplotlib figures default to 300 DPI; pass ``figsize=(width, height)``
 and ``dpi=...`` to set the initial output size and density. Interactive

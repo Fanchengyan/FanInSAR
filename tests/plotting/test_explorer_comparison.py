@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 import pytest
 
@@ -28,10 +30,10 @@ def test_comparison_panels_share_navigation_and_link_ranges() -> None:
     viewer = DatasetExplorer(FrameModel(_dataset(), variable="phase", ref_points=None))
     try:
         assert len(viewer._views) == 1
-        viewer.preset.value = ("phase", None)
-        viewer.add_panel.clicks += 1
-        viewer.preset.value = ("phase", None)
-        viewer.add_panel.clicks += 1
+        viewer._views[-1].add.clicks += 1
+        viewer._views[-1].variable.value = ("phase", None)
+        viewer._views[-1].add.clicks += 1
+        viewer._views[-1].variable.value = ("phase", None)
         assert len(viewer._views) == 3
         first, second, third = viewer._views
         second.variable.value = ("coherence", None)
@@ -57,8 +59,8 @@ def test_comparison_panels_share_navigation_and_link_ranges() -> None:
         first.remove.clicks += 1
         assert viewer._views == [third]
         assert (third.figure.x_range.start, third.figure.x_range.end) == (0.5, 1.5)
-        viewer.preset.value = ("coherence", None)
-        viewer.add_panel.clicks += 1
+        viewer._views[-1].add.clicks += 1
+        viewer._views[-1].variable.value = ("coherence", None)
         assert viewer._views[1].figure.x_range is third.figure.x_range
     finally:
         viewer.close()
@@ -68,8 +70,8 @@ def test_comparison_palette_is_independent() -> None:
     """Choosing a palette for one panel does not alter its neighbor."""
     viewer = DatasetExplorer(FrameModel(_dataset(), variable="phase", ref_points=None))
     try:
-        viewer.preset.value = ("phase", None)
-        viewer.add_panel.clicks += 1
+        viewer._views[-1].add.clicks += 1
+        viewer._views[-1].variable.value = ("phase", None)
         first, second = viewer._views
         first_palette = list(first.mapper.palette)
         second.colormap.value = "matplotlib.plasma"
@@ -110,8 +112,8 @@ def test_iq_preset_shares_limits_and_reuses_complex_pixels() -> None:
     )
     try:
         reads = source.reads
-        viewer.preset.value = ("preset", "signal", "iq")
-        viewer.add_panel.clicks += 1
+        viewer._views[-1].add.clicks += 1
+        viewer._views[-1].variable.value = ("preset", "signal", "iq")
         real, imaginary = viewer._views[-2:]
         assert real.variable.value == ("signal", "real")
         assert imaginary.variable.value == ("signal", "imag")
@@ -147,8 +149,8 @@ def test_missing_observation_clears_only_its_panel(
     dataset = SceneDataset(_dataset())
     viewer = DatasetExplorer(FrameModel(dataset, variable="phase", ref_points=None))
     try:
-        viewer.preset.value = ("phase", None)
-        viewer.add_panel.clicks += 1
+        viewer._views[-1].add.clicks += 1
+        viewer._views[-1].variable.value = ("phase", None)
         first, second = viewer._views
         second.variable.value = ("coherence", None)
         assert second.source.data["image"]
@@ -166,8 +168,8 @@ def test_duplicate_scalar_panels_have_independent_limits() -> None:
     viewer = DatasetExplorer(FrameModel(_dataset(), variable="phase", ref_points=None))
     try:
         viewer.opacity.value = 0.4
-        viewer.preset.value = ("phase", None)
-        viewer.add_panel.clicks += 1
+        viewer._views[-1].add.clicks += 1
+        viewer._views[-1].variable.value = ("phase", None)
         first, second = viewer._views
         assert second.figure.renderers[0].glyph.global_alpha == 0.4
         old_limits = (second.mapper.low, second.mapper.high)
@@ -190,5 +192,228 @@ def test_explicit_iq_on_real_variable_remains_single_panel() -> None:
     try:
         assert len(viewer._views) == 1
         assert viewer.variable.value == ("phase", None)
+    finally:
+        viewer.close()
+
+
+def test_pending_panel_is_visible_and_does_not_read_until_selected() -> None:
+    """Adding and removing a blank panel must not trigger raster reads."""
+    import dask.array as da
+
+    class Source:
+        shape = (1, 1, 3)
+        ndim = 3
+        dtype = np.dtype("float32")
+
+        def __init__(self) -> None:
+            self.reads = 0
+
+        def __getitem__(self, key: tuple[slice, ...]) -> np.ndarray:
+            self.reads += 1
+            return np.array([[[1, 2, 3]]], dtype=self.dtype)[key]
+
+    source = Source()
+    values = da.from_array(
+        source,
+        chunks=(1, 1, 3),
+        asarray=False,
+        meta=np.empty((0, 0, 0), dtype="float32"),
+    )
+    dataset = TimeSeriesDataset(
+        {"signal": (("dates", "y", "x"), values)}, coords={"dates": [1]}
+    )
+    viewer = DatasetExplorer(FrameModel(dataset, variable="signal", ref_points=None))
+    try:
+        first = viewer._views[0]
+        reads = source.reads
+        first.add.clicks += 1
+        assert len(viewer._views) == len(viewer.comparison.panels) == 2
+        blank = viewer._views[1]
+        assert blank.variable.value is None
+        assert viewer.comparison.panels[1].frame is None
+        assert not blank.source.data["image"]
+        assert blank.canvas in viewer._panel_grid.objects
+        assert source.reads == reads
+        blank.remove.clicks += 1
+        assert viewer._views == [first]
+        assert source.reads == reads
+
+        first.add.clicks += 1
+        viewer._views[1].variable.value = ("signal", None)
+        assert viewer.comparison.panels[1].frame is not None
+        assert viewer._views[1].source.data["image"]
+    finally:
+        viewer.close()
+
+
+def test_layout_arranges_panels_and_preserves_state_on_resize() -> None:
+    """Horizontal and vertical arrangements retain their configured rasters."""
+    import panel as pn
+
+    viewer = DatasetExplorer(FrameModel(_dataset(), variable="phase", ref_points=None))
+    try:
+        viewer._views[0].add.clicks += 1
+        viewer._views[1].variable.value = ("coherence", None)
+        assert viewer.layout.value == "Horizontal"
+        assert viewer._panel_grid.flex_direction == "row"
+        assert viewer._panel_grid.flex_wrap == "nowrap"
+        assert viewer._panel_grid.styles["overflow-x"] == "auto"
+        for view in viewer._views:
+            assert isinstance(view.canvas[0], pn.Column)
+            assert [pane.object for pane in view.canvas[0].objects] == [
+                view.figure,
+                view.histogram,
+            ]
+            assert view.canvas[1] is view.controls
+            assert view.controls.objects == [view.variable_controls, view.remove]
+            assert view.variable_controls.objects == [view.variable, view.add]
+        viewer.width.value = 420
+        assert all(view.canvas.width == 420 for view in viewer._views)
+        viewer.layout.value = "Vertical"
+        assert viewer._panel_grid.flex_direction == "column"
+        for view in viewer._views:
+            assert isinstance(view.canvas[0], pn.Row)
+            assert [pane.object for pane in view.canvas[0].objects] == [
+                view.figure,
+                view.histogram,
+            ]
+            assert view.canvas.width == 720
+        assert [view.variable.value for view in viewer._views] == [
+            ("phase", None),
+            ("coherence", None),
+        ]
+        viewer.layout.value = "Horizontal"
+        assert all(view.canvas.width == 420 for view in viewer._views)
+    finally:
+        viewer.close()
+
+
+def test_export_uses_selected_layout_and_omits_blank_panels(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """PNG composition follows the layout and excludes pending panels."""
+    import sys
+    from types import SimpleNamespace
+
+    from bokeh.io import export
+    from bokeh.models import Column, Row
+    from PIL import Image
+
+    viewer = DatasetExplorer(FrameModel(_dataset(), variable="phase", ref_points=None))
+    try:
+        viewer._views[0].add.clicks += 1
+        viewer._views[1].variable.value = ("coherence", None)
+        viewer._views[1].add.clicks += 1
+        captured = []
+
+        def screenshot(layout: Any, **_kwargs: Any) -> Image.Image:
+            captured.append(layout)
+            return Image.new("RGBA", (4, 3))
+
+        monkeypatch.setitem(sys.modules, "selenium", SimpleNamespace())
+        monkeypatch.setattr(export, "get_screenshot_as_png", screenshot)
+        viewer.export_download.callback()
+        horizontal = captured[-1]
+        assert isinstance(horizontal, Row)
+        assert len(horizontal.children) == 2
+        assert all(isinstance(item, Column) for item in horizontal.children)
+        assert all(len(item.children) == 2 for item in horizontal.children)
+        viewer.layout.value = "Vertical"
+        viewer.export_download.callback()
+        vertical = captured[-1]
+        assert isinstance(vertical, Column)
+        assert len(vertical.children) == 2
+        assert all(isinstance(item, Row) for item in vertical.children)
+        assert all(len(item.children) == 2 for item in vertical.children)
+    finally:
+        viewer.close()
+
+
+def test_removing_anchor_before_filling_blank_detaches_old_ranges() -> None:
+    """A pending survivor takes ownership of its ranges when configured."""
+    viewer = DatasetExplorer(FrameModel(_dataset(), variable="phase", ref_points=None))
+    try:
+        first = viewer._views[0]
+        first.add.clicks += 1
+        survivor = viewer._views[1]
+        old_x_range = first.figure.x_range
+        old_y_range = first.figure.y_range
+        first.remove.clicks += 1
+        survivor.variable.value = ("coherence", None)
+        assert survivor.figure.x_range is not old_x_range
+        assert survivor.figure.y_range is not old_y_range
+        assert survivor.source.data["image"]
+    finally:
+        viewer.close()
+
+
+def test_rejected_pair_can_be_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A rejected preset restores the blank selection for a subsequent retry."""
+    values = np.array([[[1 + 2j, 3 + 4j]]])
+    dataset = TimeSeriesDataset(
+        {"signal": (("dates", "y", "x"), values)}, coords={"dates": [1]}
+    )
+    viewer = DatasetExplorer(
+        FrameModel(dataset, variable="signal", component="real", ref_points=None)
+    )
+    try:
+        viewer._views[0].add.clicks += 1
+        blank = viewer._views[1]
+        set_pair = viewer.comparison.set_pair
+
+        def reject(*_args: Any, **_kwargs: Any) -> None:
+            message = "temporary failure"
+            raise ValueError(message)
+
+        monkeypatch.setattr(viewer.comparison, "set_pair", reject)
+        blank.variable.value = ("preset", "signal", "iq")
+        assert blank.variable.value is None
+        assert len(viewer._views) == 2
+        monkeypatch.setattr(viewer.comparison, "set_pair", set_pair)
+        blank.variable.value = ("preset", "signal", "iq")
+        assert len(viewer._views) == 3
+        assert [view.variable.value for view in viewer._views[1:]] == [
+            ("signal", "real"),
+            ("signal", "imag"),
+        ]
+    finally:
+        viewer.close()
+
+
+def test_export_retains_configured_panel_with_unavailable_observation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An unavailable frame still represents a configured comparison panel."""
+    import sys
+    from types import SimpleNamespace
+
+    import xarray as xr
+    from bokeh.io import export
+    from PIL import Image
+
+    from faninsar.interferograms.readers._indexed import SceneDataset
+
+    def availability(_self: SceneDataset, variable: str) -> xr.DataArray:
+        return xr.DataArray([True, variable == "phase"], dims="dates")
+
+    monkeypatch.setattr(SceneDataset, "available", availability)
+    viewer = DatasetExplorer(
+        FrameModel(SceneDataset(_dataset()), variable="phase", ref_points=None)
+    )
+    try:
+        viewer._views[0].add.clicks += 1
+        viewer._views[1].variable.value = ("coherence", None)
+        viewer.timeline.value = 1
+        assert viewer.comparison.panels[1].frame is None
+        captured = []
+
+        def screenshot(layout: Any, **_kwargs: Any) -> Image.Image:
+            captured.append(layout)
+            return Image.new("RGBA", (4, 3))
+
+        monkeypatch.setitem(sys.modules, "selenium", SimpleNamespace())
+        monkeypatch.setattr(export, "get_screenshot_as_png", screenshot)
+        viewer.export_download.callback()
+        assert len(captured[-1].children) == 2
     finally:
         viewer.close()

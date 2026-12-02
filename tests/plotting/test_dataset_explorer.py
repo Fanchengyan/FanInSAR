@@ -282,7 +282,7 @@ def test_observation_control_widths_follow_visible_panels_and_selectors() -> Non
     viewer = DatasetExplorer(model, width=650)
     try:
         assert not viewer.burst.visible and not viewer.reference.visible
-        assert viewer.variable.width == 300
+        assert viewer.variable.width == 180
         assert viewer.observation.width == 450
         assert viewer.timeline.width > 0
         viewer.burst.visible = True
@@ -950,13 +950,13 @@ def test_palette_filters_and_export_options(monkeypatch, tmp_path):
         assert isinstance(payload, io.BytesIO)
         assert Image.open(payload).size == (4, 3)
         layout, options = calls[-1]
-        exported_figure, exported_histogram = layout.children[0].children[0].children
+        exported_figure, exported_histogram = layout.children[0].children
         assert exported_figure is not original
         assert exported_figure.toolbar.styles["visibility"] == "hidden"
         assert exported_figure.sizing_mode == exported_histogram.sizing_mode == "fixed"
         assert exported_figure.width == exported_histogram.width == viewer.width.value
         assert exported_figure.height == viewer.height.value
-        assert original.sizing_mode == viewer.histogram.sizing_mode == "stretch_width"
+        assert original.sizing_mode == viewer.histogram.sizing_mode == "fixed"
         assert original.toolbar_location is not None
         assert original.document is document
         viewer.timeline.value = 1

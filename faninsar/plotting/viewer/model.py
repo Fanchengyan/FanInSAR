@@ -1485,11 +1485,35 @@ class ComparisonModel:
             if self.model._complex_cache is not None:
                 self._cache[key] = self.model._complex_cache
 
-    def add_panel(self, variable: str, component: Projection | None) -> None:
-        """Add a display selection and refresh the new panel."""
+    def add_panel(
+        self,
+        variable: str = "",
+        component: Projection | None = None,
+        *,
+        index: int | None = None,
+    ) -> None:
+        """Insert a selection or an empty panel.
+
+        Parameters
+        ----------
+        variable : str, optional
+            Spatial variable, or an empty string for a pending panel.
+        component : Projection or None, optional
+            Projection of the variable.
+        index : int or None, optional
+            Insertion position. None appends the panel.
+
+        """
         self._check_selection(None, variable)
-        self.panels.append(PanelSelection(variable, component))
-        self.refresh(indices={len(self.panels) - 1})
+        if index is None:
+            index = len(self.panels)
+        if not 0 <= index <= len(self.panels):
+            msg = "panel insertion index is out of range"
+            logger.error("%s: %s", msg, index)
+            raise IndexError(msg)
+        self.panels.insert(index, PanelSelection(variable, component))
+        if variable:
+            self.refresh(indices={index})
 
     def remove_panel(self, index: int) -> None:
         """Remove a panel while retaining at least one panel."""
@@ -1497,8 +1521,9 @@ class ComparisonModel:
             msg = "at least one comparison panel is required"
             logger.error("%s", msg)
             raise ValueError(msg)
-        self.panels.pop(index)
-        self.refresh(indices=set())
+        panel = self.panels.pop(index)
+        if panel.variable:
+            self.refresh(indices=set())
 
     def set_selection(
         self, index: int, variable: str, component: Projection | None
@@ -1509,6 +1534,32 @@ class ComparisonModel:
         panel.variable, panel.component = variable, component
         panel.frame, panel.error = None, None
         self.refresh(indices={index})
+
+    def set_pair(
+        self,
+        index: int,
+        variable: str,
+        first: Projection,
+        second: Projection,
+    ) -> None:
+        """Fill a panel and insert a second projection beside it.
+
+        Parameters
+        ----------
+        index : int
+            Position of the panel to replace.
+        variable : str
+            Spatial variable shared by both projections.
+        first, second : Projection
+            Projections displayed in the existing and new panels respectively.
+
+        """
+        self._check_selection(index, variable)
+        panel = self.panels[index]
+        panel.variable, panel.component = variable, first
+        panel.frame, panel.error = None, None
+        self.panels.insert(index + 1, PanelSelection(variable, second))
+        self.refresh(indices={index, index + 1})
 
     def set_observation_index(self, index: int) -> None:
         """Select the shared observation by position, preserving duplicates."""

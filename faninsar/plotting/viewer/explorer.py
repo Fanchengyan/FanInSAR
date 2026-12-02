@@ -294,9 +294,15 @@ class DatasetExplorer:
                 name,
                 "amplitude_phase",
             )
-        self.preset = pn.widgets.Select(name="Add", options=add_choices, value=None)
-        self.add_panel = pn.widgets.Button(name="Add panel", disabled=True)
-        self._panel_grid = pn.FlexBox(sizing_mode="stretch_width", flex_wrap="wrap")
+        self._blank_choices = add_choices
+        self.layout = pn.widgets.Select(
+            name="Layout", options=["Horizontal", "Vertical"], value="Horizontal"
+        )
+        self._panel_grid = pn.FlexBox(
+            sizing_mode="stretch_width",
+            flex_wrap="nowrap",
+            styles={"overflow-x": "auto"},
+        )
         self._display_grid = pn.FlexBox(sizing_mode="stretch_width", flex_wrap="wrap")
         is_complex = (
             dataset is not None
@@ -326,15 +332,13 @@ class DatasetExplorer:
                 self.observation,
                 self.burst,
                 self.reference,
-                self.preset,
-                self.add_panel,
             ),
             navigation,
         )
         display_controls = pn.Column(self._display_grid)
         figure_controls = pn.Column(
             pn.Card(
-                pn.Row(self.width, self.height),
+                pn.Row(self.width, self.height, self.layout),
                 title="Canvas size",
                 collapsible=False,
                 margin=(0, 0, 8, 0),
@@ -430,15 +434,10 @@ class DatasetExplorer:
             (self.basemap, self._basemap),
             (self.width, self._resize),
             (self.height, self._resize),
+            (self.layout, self._layout_changed),
             (self.export_scale, self._validate_export_controls),
         ]:
             self._watchers.append((widget, widget.param.watch(callback, "value")))
-        self._watchers.append(
-            (self.add_panel, self.add_panel.on_click(self._add_panel))
-        )
-        self._watchers.append(
-            (self.preset, self.preset.param.watch(self._add_choice, "value"))
-        )
         self._rebuild_panel_layout()
         self._sync_controls()
         self._refresh()
@@ -631,22 +630,30 @@ class DatasetExplorer:
             widget.width = max(60, width - 40)
         minimum.width = maximum.width = max(30, (width - 50) // 2)
         view.variable = pn.widgets.Select(
-            name="Variable", options=self._variable_choices
+            name="Variable",
+            options=self._blank_choices,
+            value=None,
+            width=180,
+            margin=(0, 5, 0, 0),
         )
+        view.add = pn.widgets.Button(name="Add variable", width=110, margin=0)
         view.remove = pn.widgets.Button(name="Remove panel", width=120)
         view.status = pn.pane.Markdown("")
-        plot.sizing_mode = "stretch_width"
-        histogram.sizing_mode = "stretch_width"
-        view.canvas = pn.Column(
-            plot,
-            view.variable,
+        plot.sizing_mode = "fixed"
+        histogram.sizing_mode = "fixed"
+        view.variable_controls = pn.Row(
+            view.variable, view.add, align="end", margin=0, width_policy="fixed"
+        )
+        view.controls = pn.FlexBox(
+            view.variable_controls,
             view.remove,
-            histogram,
-            view.status,
+            flex_wrap="wrap",
             sizing_mode="stretch_width",
-            min_width=min(width, 300),
-            max_width=width,
-            styles={"flex": f"1 1 {width}px"},
+            align_items="end",
+            margin=0,
+        )
+        view.canvas = pn.Column(
+            margin=0, width_policy="fixed", styles={"flex": "0 0 auto"}
         )
         view.display.sizing_mode = "stretch_width"
         view.display.min_width = min(width, 300)
@@ -662,6 +669,9 @@ class DatasetExplorer:
                     "value",
                 ),
             )
+        )
+        self._watchers.append(
+            (view.add, view.add.on_click(lambda _event, v=view: self._add_panel(v)))
         )
         self._watchers.append(
             (
@@ -753,42 +763,41 @@ class DatasetExplorer:
             self._activate(0)
 
     def _rebuild_panel_layout(self) -> None:
-        """Arrange panels in up to two responsive columns."""
+        """Arrange each raster with its legend and variable controls."""
+        pn = self._pn
+        horizontal = self.layout.value == "Horizontal"
+        self._panel_grid.flex_direction = "row" if horizontal else "column"
+        for view in self._views:
+            view.histogram.width = self.width.value if horizontal else 300
+            visual = (
+                pn.Column(view.figure, view.histogram, margin=0)
+                if horizontal
+                else pn.Row(view.figure, view.histogram, margin=0)
+            )
+            view.canvas.width = self.width.value + (0 if horizontal else 300)
+            view.variable.width = max(50, min(180, view.canvas.width - 115))
+            view.variable_controls.width = view.variable.width + 115
+            view.canvas.objects = [visual, view.controls, view.status]
+            view.remove.disabled = len(self._views) == 1
         self._panel_grid.objects = [view.canvas for view in self._views]
         self._display_grid.objects = [view.display for view in self._views]
-        self._panel_grid.max_width = self.width.value * 2
-        for view in self._views:
-            view.remove.disabled = len(self._views) == 1
         self.variable = self._views[0].variable
 
-    def _add_choice(self, event: Any) -> None:
-        """Enable adding only after an explicit selection."""
-        self.add_panel.disabled = event.new is None
+    def _layout_changed(self, _event: Any) -> None:
+        """Change panel arrangement without reloading raster data."""
+        if not self._busy and self._valid_dimensions():
+            self._rebuild_panel_layout()
 
-    def _add_panel(self, _event: Any) -> None:
-        selection = self.preset.value
-        if self._closed or selection is None:
+    def _add_panel(self, view: Any) -> None:
+        """Insert an empty panel immediately after the selected panel."""
+        if self._closed:
             return
-        try:
-            if len(selection) == 2:
-                self.comparison.add_panel(*selection)
-                self._add_view()
-            else:
-                _, name, preset = selection
-                components = (
-                    ("real", "imag") if preset == "iq" else ("amplitude", "phase")
-                )
-                for component in components:
-                    self.comparison.add_panel(name, component)
-                    self._add_view()
-            self._rebuild_panel_layout()
-            self.preset.value = None
-            self.status.object = ""
-            self._refresh()
-        except Exception as exc:
-            self._rebuild_panel_layout()
-            self._refresh()
-            self.status.object = f"**Unable to add panel:** {exc}"
+        index = self._views.index(view) + 1
+        self.comparison.add_panel(index=index)
+        self._add_view()
+        self._views.insert(index, self._views.pop())
+        self._rebuild_panel_layout()
+        self._refresh()
 
     def _remove_panel(self, view: Any) -> None:
         if len(self._views) <= 1:
@@ -806,7 +815,7 @@ class DatasetExplorer:
 
     def _reanchor_ranges(self, removed: Any) -> None:
         """Detach surviving plots from ranges owned by a removed anchor."""
-        from bokeh.models import CustomJS, Range1d
+        from bokeh.models import CustomJS, DataRange1d, Range1d
 
         survivors = [
             view
@@ -816,24 +825,31 @@ class DatasetExplorer:
         ]
         if not survivors:
             return
-        geometry = survivors[0].geometry
-        if geometry is None:
-            return
-        left, right, bottom, top = geometry[:4]
+        anchor_view = next((view for view in survivors if view.geometry), survivors[0])
+        geometry = anchor_view.geometry
         old_x, old_y = removed.figure.x_range, removed.figure.y_range
-        x_start, x_end = old_x.start, old_x.end
-        y_start, y_end = old_y.start, old_y.end
-        if not all(
-            isinstance(value, Real) and np.isfinite(value) for value in (x_start, x_end)
-        ):
-            x_start, x_end = left, right
-        if not all(
-            isinstance(value, Real) and np.isfinite(value) for value in (y_start, y_end)
-        ):
-            y_start, y_end = bottom, top
-        x_range = Range1d(x_start, x_end, reset_start=left, reset_end=right)
-        y_range = Range1d(y_start, y_end, reset_start=bottom, reset_end=top)
-        anchor = survivors[0].figure
+        anchor = anchor_view.figure
+        if geometry is None:
+            # An empty survivor has no bounds yet; anchor its future data range
+            # to its own image glyph rather than to the removed plot.
+            x_range = DataRange1d(range_padding=0, renderers=[anchor.renderers[0]])
+            y_range = DataRange1d(range_padding=0, renderers=[anchor.renderers[0]])
+        else:
+            left, right, bottom, top = geometry[:4]
+            x_start, x_end = old_x.start, old_x.end
+            y_start, y_end = old_y.start, old_y.end
+            if not all(
+                isinstance(value, Real) and np.isfinite(value)
+                for value in (x_start, x_end)
+            ):
+                x_start, x_end = left, right
+            if not all(
+                isinstance(value, Real) and np.isfinite(value)
+                for value in (y_start, y_end)
+            ):
+                y_start, y_end = bottom, top
+            x_range = Range1d(x_start, x_end, reset_start=left, reset_end=right)
+            y_range = Range1d(y_start, y_end, reset_start=bottom, reset_end=top)
         for view in survivors:
             view.figure.x_range = x_range
             view.figure.y_range = y_range
@@ -885,13 +901,9 @@ class DatasetExplorer:
         self._validate_export_controls(_event)
         if not self._valid_dimensions():
             return
-        self._panel_grid.max_width = self.width.value * 2
         self._size_observation_controls()
         for view in self._views:
             view.figure.width, view.figure.height = self.width.value, self.height.value
-            view.histogram.width = self.width.value
-            view.canvas.max_width = self.width.value
-            view.canvas.styles = {"flex": f"1 1 {self.width.value}px"}
             view.display.max_width = self.width.value
             view.display.styles = {"flex": f"1 1 {self.width.value}px"}
             for widget in (
@@ -905,6 +917,7 @@ class DatasetExplorer:
             view.minimum.width = view.maximum.width = max(
                 30, (self.width.value - 50) // 2
             )
+        self._rebuild_panel_layout()
 
     def _size_observation_controls(self) -> None:
         """Share the visible raster width among visible navigation controls."""
@@ -970,24 +983,56 @@ class DatasetExplorer:
         # Serialize the plots as one graph so shared ranges remain linked, without
         # reparenting models owned by a live Panel/Bokeh document.
         graphs = [
-            [view.figure, view.histogram] for view in self._views if view.canvas.visible
+            [view.figure, view.histogram]
+            for index, view in enumerate(self._views)
+            if view.canvas.visible and self.comparison.panels[index].variable
         ]
         copies = Deserializer().deserialize(
             Serializer(deferred=False).serialize(graphs)
         )
+        # A live range may be anchored to an empty panel that is not exported.
+        # Rebind detached ranges and callbacks to exported plots only.
+        from bokeh.models import DataRange1d
+
+        exported_figures = [plots[0] for plots in copies]
+        seen_ranges: set[int] = set()
+        for plot in exported_figures:
+            for axis_range in (plot.x_range, plot.y_range):
+                if id(axis_range) in seen_ranges:
+                    continue
+                seen_ranges.add(id(axis_range))
+                if isinstance(axis_range, DataRange1d):
+                    axis_range.renderers = [
+                        candidate.renderers[0]
+                        for candidate in exported_figures
+                        if candidate.x_range is axis_range
+                        or candidate.y_range is axis_range
+                    ]
+                for callbacks in axis_range.js_property_callbacks.values():
+                    for callback in callbacks:
+                        if (
+                            "plot" in callback.args
+                            and callback.args["plot"] not in exported_figures
+                        ):
+                            callback.args = {**callback.args, "plot": plot}
         for plots in copies:
             # Detached plots need fixed sizing without the responsive parent.
             plots[0].sizing_mode = "fixed"
             plots[0].width, plots[0].height = self.width.value, self.height.value
             plots[1].sizing_mode = "fixed"
-            plots[1].width = self.width.value
+            plots[1].width = (
+                self.width.value if self.layout.value == "Horizontal" else 300
+            )
             # Preserve the live frame gutters while hiding toolbar controls.
             plots[0].toolbar.styles = {"visibility": "hidden"}
-        layout = column(
-            *(
-                row(*(column(*plots) for plots in copies[i : i + 2]))
-                for i in range(0, len(copies), 2)
-            )
+        if not copies:
+            message = "There are no populated panels to export."
+            logger.error("%s", message)
+            raise ValueError(message)
+        layout = (
+            row(*(column(*plots) for plots in copies))
+            if self.layout.value == "Horizontal"
+            else column(*(row(*plots) for plots in copies))
         )
         result = get_screenshot_as_png(layout, scale_factor=scale_factor)
         buffer = BytesIO()
@@ -1126,8 +1171,11 @@ class DatasetExplorer:
                 else self.model.scale_mode
             )
             selected = self._selected_variable()
-            if selected is not None:
-                self.variable.value = selected
+            is_blank = not self.comparison.panels[self._active_index].variable
+            self.variable.options = (
+                self._blank_choices if is_blank else self._variable_choices
+            )
+            self.variable.value = selected if not is_blank else None
             if self._frame is not None:
                 self.minimum.value, self.maximum.value = (
                     self._frame.vmin,
@@ -1178,12 +1226,12 @@ class DatasetExplorer:
         for index, view in enumerate(self._views):
             self._activate(index)
             selection = self.comparison.panels[index]
-            label = selection.component or selection.variable
+            label = selection.component or selection.variable or "Choose a variable"
             view.display[0].object = f"**{label}**"
+            view.display.visible = bool(selection.variable)
             self._sync_controls()
             self._refresh_one()
         if self._valid_dimensions():
-            self._panel_grid.max_width = self.width.value * 2
             self._size_observation_controls()
         self._activate(0)
 
@@ -1200,8 +1248,12 @@ class DatasetExplorer:
                 "color": [],
                 "label": [],
             }
-            self._views[self._active_index].status.object = (
-                self.comparison.panels[self._active_index].error or "No data available."
+            self._views[self._active_index].status.object = self.comparison.panels[
+                self._active_index
+            ].error or (
+                "Choose a variable."
+                if not self.comparison.panels[self._active_index].variable
+                else "No data available."
             )
             return
         try:
@@ -1373,6 +1425,22 @@ class DatasetExplorer:
 
     def _variable(self, event: Any) -> None:
         if event.new is None:
+            return
+        if len(event.new) == 3 and event.new[0] == "preset":
+            _, name, preset = event.new
+            first, second = (
+                ("real", "imag") if preset == "iq" else ("amplitude", "phase")
+            )
+            index = self._active_index
+            try:
+                self.comparison.set_pair(index, name, first, second)
+                self._add_view()
+                self._views.insert(index + 1, self._views.pop())
+                self._rebuild_panel_layout()
+                self._refresh()
+            except Exception as exc:
+                self._sync_controls()
+                self.status.object = f"**Unable to add panels:** {exc}"
             return
         name, component = event.new
         self._change(self.comparison.set_selection, self._active_index, name, component)
