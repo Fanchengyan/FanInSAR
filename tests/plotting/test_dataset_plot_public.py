@@ -279,6 +279,10 @@ def test_notebook_export_uses_dpi_set_through_widgets(monkeypatch):
         with Image.open(io.BytesIO(plot._image_widget.value)) as image:
             assert image.size == (666, 500)
         np.testing.assert_allclose(plot.figure.get_size_inches(), (20 / 3, 5))
+        default_out = io.BytesIO()
+        plot.figure.savefig(default_out, format="png")
+        with Image.open(default_out) as image:
+            assert image.size == (960, 720)
         out = io.BytesIO()
         plot.figure.savefig(out, format="png", dpi=200)
         with Image.open(out) as image:
