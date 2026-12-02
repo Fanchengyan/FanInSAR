@@ -316,6 +316,7 @@ def form_leaf(
         if raw.sizes["y"] < look.azimuth or raw.sizes["x"] < look.range:
             reject("look factors exceed selected grid", ValueError, logger=logger)
         rows = []
+        coherence_support_rows = []
         for label in labels:
             pair = Pair.from_name(label)
             try:
@@ -347,12 +348,16 @@ def form_leaf(
             p2 = powers2.coarsen(kwargs, boundary="trim").mean(skipna=True)
             count = valid.coarsen(kwargs, boundary="trim").sum()
             ok = (count > 0) & np.isfinite(cross) & (p1 > 0) & (p2 > 0)
-            coh = (abs(cross) / np.sqrt(p1 * p2)).clip(0, 1).where(ok & (count >= 2))
+            coherence = (abs(cross) / np.sqrt(p1 * p2)).clip(0, 1)
+            coherence_support = ok & (count >= 2) & np.isfinite(coherence)
+            coh = coherence.where(coherence_support)
             row = xr.Dataset(
                 {"complex": cross.where(ok), "coherence": coh, "valid_mask": ok}
             )
             rows.append(row.expand_dims(pairs=[label]))
+            coherence_support_rows.append(coherence_support.expand_dims(pairs=[label]))
         result = xr.concat(rows, dim="pairs")
+        coherence_support = xr.concat(coherence_support_rows, dim="pairs")
         result["wrapped_phase"] = xr.apply_ufunc(
             np.angle, result["complex"], dask="allowed"
         )
@@ -409,11 +414,13 @@ def form_leaf(
         result["wrapped_phase"].attrs["units"] = "rad"
         result["coherence"].attrs["units"] = "1"
         mask = result["valid_mask"]
-        leaf = InterferogramDataset.from_dataset(
-            result, supports=dict.fromkeys(result.data_vars, mask)
-        )
+        supports = dict.fromkeys(result.data_vars, mask)
+        supports["coherence"] = coherence_support
+        leaf = InterferogramDataset.from_dataset(result, supports=supports)
         indexed_mask = leaf["valid_mask"]
-        leaf._faninsar_supports = dict.fromkeys(result.data_vars, indexed_mask)
+        indexed_supports = dict.fromkeys(result.data_vars, indexed_mask)
+        indexed_supports["coherence"] = leaf["coherence"].valid_mask
+        leaf._faninsar_supports = indexed_supports
         leaves[look] = leaf
     if scalar:
         return leaves[looks[0]]
