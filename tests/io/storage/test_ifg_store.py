@@ -567,7 +567,58 @@ def test_ifg_storage_profile_writes_one_authoritative_zero_filled_mask(
     artifact = store.read()
     np.testing.assert_array_equal(artifact.valid_mask, [[True, False]])
     np.testing.assert_array_equal(artifact.complex, [[0 + 0j, 0 + 0j]])
-    np.testing.assert_array_equal(artifact.coherence, [[0.0, 0.0]])
+    assert artifact.coherence is not None
+    assert artifact.coherence[0, 0] == 0.0
+    assert np.isnan(artifact.coherence[0, 1])
+
+
+def test_ifg_persists_independent_coherence_support_and_nan_compute_view(
+    tmp_path: Path,
+) -> None:
+    """Undefined unit-look coherence does not invalidate the complex IFG."""
+    root = _ifg_dir(tmp_path)
+    store = _write_base(
+        root,
+        coherence=np.array([[0.0, np.nan, 0.5], [0.2, 0.3, 0.4]], dtype=np.float32),
+        valid_mask=np.ones((2, 3), dtype=bool),
+    )
+
+    product = open_product(root)
+    assert product.assets["coherence"]["faninsar:valid_mask"] == "coherence_valid_mask"
+    np.testing.assert_array_equal(
+        product.read("coherence_valid_mask"),
+        [[True, False, True], [True, True, True]],
+    )
+    artifact = store.read()
+    np.testing.assert_array_equal(
+        artifact.coherence_valid_mask,
+        [[True, False, True], [True, True, True]],
+    )
+    assert artifact.valid_mask is not None and artifact.valid_mask[0, 1]
+    assert artifact.coherence is not None and np.isnan(artifact.coherence[0, 1])
+
+
+def test_unwrap_omitted_mask_cannot_expand_upstream_ifg_support(tmp_path: Path) -> None:
+    """Finite phase outside IFG support is zero-filled and remains unsupported."""
+    store = _write_base(
+        _ifg_dir(tmp_path),
+        valid_mask=np.array([[True, False, True], [True, True, True]]),
+    )
+    phase = np.full((2, 3), 3.0, dtype=np.float32)
+    write_unwrapped_artifact(
+        store.root,
+        unwrapped_phase=phase,
+        connected_components=np.ones((2, 3), dtype=np.int32),
+        method="snaphu",
+        method_parameters={},
+        ifg_manifest_digest=store.write_id,
+    )
+
+    artifact = store.read_unwrapped()
+    np.testing.assert_array_equal(
+        artifact.valid_mask, [[True, False, True], [True, True, True]]
+    )
+    assert artifact.unwrapped_phase[0, 1] == 0.0
 
 
 def test_unwrap_storage_profile_shares_phase_and_label_mask(tmp_path: Path) -> None:

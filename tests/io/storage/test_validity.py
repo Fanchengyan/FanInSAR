@@ -10,6 +10,7 @@ from faninsar.io.storage._validity import (
     STORAGE_PROFILE_KEY,
     compact_labels,
     prepare_raster,
+    validate_raster,
 )
 from faninsar.processing.errors import InvalidProcessingStateError
 
@@ -36,6 +37,15 @@ def test_prepare_raster_derives_support_from_finite_values_only_when_omitted() -
 
     np.testing.assert_array_equal(support, [True, False, True])
     np.testing.assert_array_equal(payload, [1 + 2j, 0 + 0j, 0 + 0j])
+
+
+def test_validate_raster_returns_support_without_creating_a_payload() -> None:
+    """NaN-preserving writers can validate their support without zero filling."""
+    values = np.array([1.0, np.nan], dtype=np.float32)
+
+    support = validate_raster(values, None, name="scene SLC")
+
+    np.testing.assert_array_equal(support, [True, False])
 
 
 def test_prepare_raster_rejects_nonfinite_supported_floats() -> None:

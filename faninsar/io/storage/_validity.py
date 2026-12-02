@@ -27,6 +27,7 @@ __all__ = [
     "STORAGE_PROFILE_KEY",
     "compact_labels",
     "prepare_raster",
+    "validate_raster",
 ]
 
 
@@ -52,13 +53,13 @@ def _finite_mask(values: np.ndarray, *, name: str) -> NDArray[np.bool_]:
         reject_invalid_state(f"{name} values cannot determine finite support: {error}")
 
 
-def prepare_raster(
+def validate_raster(
     values: np.ndarray,
     valid_mask: np.ndarray | None,
     *,
     name: str,
-) -> tuple[np.ndarray, NDArray[np.bool_]]:
-    """Prepare one native numeric raster for explicit-mask publication.
+) -> NDArray[np.bool_]:
+    """Validate one native numeric raster and return its support.
 
     Parameters
     ----------
@@ -72,8 +73,8 @@ def prepare_raster(
 
     Returns
     -------
-    tuple of numpy.ndarray and numpy.ndarray
-        A dtype-preserving zero-filled payload and its boolean support mask.
+    numpy.ndarray of bool
+        The authoritative boolean support mask.
 
     Raises
     ------
@@ -93,6 +94,39 @@ def prepare_raster(
     )
     if array.dtype.kind in "fc" and bool(np.any(support & ~finite)):
         reject_invalid_state(f"{name} supported floating samples must be finite")
+    return support
+
+
+def prepare_raster(
+    values: np.ndarray,
+    valid_mask: np.ndarray | None,
+    *,
+    name: str,
+) -> tuple[np.ndarray, NDArray[np.bool_]]:
+    """Prepare one native numeric raster for explicit-mask publication.
+
+    This is :func:`validate_raster` plus a dtype-preserving, zero-filled
+    native payload. Writers that intentionally retain a distinct payload
+    encoding can call :func:`validate_raster` directly.
+
+    Parameters
+    ----------
+    values : numpy.ndarray
+        Numeric non-scalar science samples.
+    valid_mask : numpy.ndarray of bool, optional
+        Authoritative support. When omitted, this writer adapter derives
+        support from finite samples only.
+    name : str
+        Human-readable raster role used in validation errors.
+
+    Returns
+    -------
+    tuple of numpy.ndarray and numpy.ndarray
+        A dtype-preserving zero-filled payload and its boolean support mask.
+
+    """
+    array = np.asarray(values)
+    support = validate_raster(array, valid_mask, name=name)
     payload = np.zeros_like(array)
     np.copyto(payload, array, where=support)
     return payload, support
