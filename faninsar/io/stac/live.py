@@ -98,14 +98,16 @@ def _connect(root: Path) -> Iterator[sqlite3.Connection]:
         if version not in (0, 1):
             raise _CacheVersionError(f"unsupported STAC cache version: {version}")
         db.executescript("""
-            CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS metadata
+                (key TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS candidates
                 (path TEXT PRIMARY KEY, write_id TEXT, item TEXT, inputs TEXT);
             CREATE TABLE IF NOT EXISTS dependencies
                 (path TEXT NOT NULL, write_id TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS dependency_write_id ON dependencies(write_id);
             CREATE INDEX IF NOT EXISTS candidate_write_id ON candidates(write_id);
-            CREATE TABLE IF NOT EXISTS records (id TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS records
+                (id TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS exclusions
                 (path TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS changes
