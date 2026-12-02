@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import sqlite3
+import stat
 import threading
 import time
 from contextlib import ExitStack, contextmanager
@@ -41,10 +42,17 @@ logger = setup_logger(__name__)
 _sessions: set[Path] = set()
 _indexes: dict[Path, tuple[StacIndex, int]] = {}
 _session_lock = threading.RLock()
+_receipts: dict[
+    Path, dict[str, tuple[tuple[int, ...], _Candidate | IndexExclusion]]
+] = {}
 
 
 class _CacheVersionError(ValueError):
     """A disposable cache was created with an incompatible schema."""
+
+
+class _ScanError(OSError):
+    """An incomplete metadata scan must not be published as authoritative."""
 
 
 def _cache(root: Path) -> Path:
@@ -294,14 +302,16 @@ def _discover_snapshot(
     from faninsar.io.storage.product import _restore_aside_if_missing, is_write_id
 
     found: list[_Candidate | IndexExclusion] = []
+    previous = _receipts.get(root, {})
+    current: dict[str, tuple[tuple[int, ...], _Candidate | IndexExclusion]] = {}
     pending: list[tuple[Path, frozenset[str]]] = [(root, frozenset())]
     while pending:
         directory, pruned = pending.pop()
         try:
             with os.scandir(directory) as scan:
                 entries = sorted(scan, key=lambda entry: entry.name)
-        except OSError:
-            continue
+        except OSError as error:
+            raise _ScanError(f"cannot scan {directory}: {error}") from error
         restored = False
         if recover:
             for entry in entries:
@@ -318,8 +328,8 @@ def _discover_snapshot(
             try:
                 with os.scandir(directory) as scan:
                     entries = sorted(scan, key=lambda entry: entry.name)
-            except OSError:
-                continue
+            except OSError as error:
+                raise _ScanError(f"cannot scan {directory}: {error}") from error
         for entry in entries:
             if (
                 entry.name.startswith(".")
@@ -330,33 +340,82 @@ def _discover_snapshot(
             try:
                 if not entry.is_dir(follow_symlinks=False):
                     continue
-            except OSError:
-                continue
+            except OSError as error:
+                raise _ScanError(f"cannot inspect {entry.path}: {error}") from error
             path = Path(entry.path)
             item_path = path / ITEM_NAME
-            if item_path.exists():
-                candidate = _read_candidate(path, root)
-                found.append(candidate)
-                if isinstance(candidate, IndexExclusion):
-                    names = _asset_directory_names(item_path)
-                else:
-                    names = frozenset(
-                        href
-                        for asset in candidate.product.item["assets"].values()
-                        if isinstance(asset, dict)
-                        for href in [asset.get("href")]
-                        if isinstance(href, str)
-                        and href
-                        and Path(href).name == href
-                        and href not in {".", "..", ITEM_NAME}
-                    )
-                pending.append((path, names))
-            else:
+            try:
+                stat = item_path.lstat()
+            except FileNotFoundError:
                 pending.append((path, frozenset()))
+                continue
+            except OSError as error:
+                raise _ScanError(f"cannot inspect {item_path}: {error}") from error
+            identity = (
+                stat.st_dev,
+                stat.st_ino,
+                stat.st_size,
+                stat.st_mtime_ns,
+                stat.st_ctime_ns,
+                stat.st_mode,
+            )
+            relative = path.relative_to(root).as_posix()
+            cached = previous.get(relative)
+            if cached is not None and cached[0] == identity:
+                candidate = cached[1]
+            else:
+                candidate = _read_candidate(path, root)
+                try:
+                    after = item_path.lstat()
+                except OSError as error:
+                    raise _ScanError(
+                        f"receipt changed during scan: {item_path}"
+                    ) from error
+                if identity != (
+                    after.st_dev,
+                    after.st_ino,
+                    after.st_size,
+                    after.st_mtime_ns,
+                    after.st_ctime_ns,
+                    after.st_mode,
+                ):
+                    raise _ScanError(f"receipt changed during scan: {item_path}")
+            current[relative] = (identity, candidate)
+            found.append(candidate)
+            if isinstance(candidate, IndexExclusion):
+                names = _asset_directory_names(item_path)
+            else:
+                names = frozenset(
+                    href
+                    for asset in candidate.product.item["assets"].values()
+                    if isinstance(asset, dict)
+                    for href in [asset.get("href")]
+                    if isinstance(href, str)
+                    and href
+                    and Path(href).name == href
+                    and href not in {".", "..", ITEM_NAME}
+                )
+            pending.append((path, names))
+    _receipts[root] = current
     return sorted(found, key=lambda candidate: candidate.source_relative_path)
 
 
 _ZARR_MARKERS = ("zarr.json", ".zarray", ".zattrs", ".zgroup")
+
+
+def _has_zarr_marker(path: Path) -> bool:
+    """Test known metadata markers without suppressing access errors."""
+    found = False
+    for name in _ZARR_MARKERS:
+        marker = path / name
+        try:
+            info = marker.lstat()
+        except FileNotFoundError:
+            continue
+        except OSError as error:
+            raise _ScanError(f"cannot inspect metadata {marker}: {error}") from error
+        found |= stat.S_ISREG(info.st_mode)
+    return found
 
 
 def _zarr_metadata_paths(root: Path) -> list[Path]:
@@ -374,8 +433,10 @@ def _zarr_metadata_paths(root: Path) -> list[Path]:
         try:
             with os.scandir(directory) as scan:
                 entries = list(scan)
-        except OSError:
-            continue
+        except OSError as error:
+            raise _ScanError(
+                f"cannot scan Zarr metadata {directory}: {error}"
+            ) from error
         entry_count += len(entries)
         if entry_count > 100_000:
             raise OSError("Zarr metadata inventory exceeded 100000 entries")
@@ -384,7 +445,7 @@ def _zarr_metadata_paths(root: Path) -> list[Path]:
                 metadata.append(Path(entry.path))
             elif not entry.name.startswith(".") and entry.is_dir(follow_symlinks=False):
                 child = Path(entry.path)
-                if any((child / marker).is_file() for marker in _ZARR_MARKERS):
+                if _has_zarr_marker(child):
                     pending.append(child)
     return sorted(metadata)
 
@@ -405,7 +466,7 @@ def _signature(candidate: _Candidate | IndexExclusion, root: Path) -> str:
             if (
                 asset_path.is_dir()
                 and not asset_path.is_symlink()
-                and any((asset_path / name).is_file() for name in _ZARR_MARKERS)
+                and _has_zarr_marker(asset_path)
             ):
                 paths.extend(_zarr_metadata_paths(asset_path))
     entries = []
@@ -418,14 +479,110 @@ def _signature(candidate: _Candidate | IndexExclusion, root: Path) -> str:
                     stat.st_mode,
                     stat.st_size,
                     stat.st_mtime_ns,
+                    stat.st_ctime_ns,
+                    stat.st_dev,
                     stat.st_ino,
                 )
             )
-        except OSError:
+        except FileNotFoundError:
             entries.append((str(entry.relative_to(root)), None))
+        except OSError as error:
+            raise _ScanError(f"cannot inspect metadata {entry}: {error}") from error
     return hashlib.sha256(
         json.dumps(entries, separators=(",", ":")).encode()
     ).hexdigest()
+
+
+_candidate_rows_cache: dict[
+    Path,
+    dict[
+        str,
+        tuple[_Candidate | IndexExclusion, tuple[str | None, str | None, str | None]],
+    ],
+] = {}
+
+
+def _candidate_rows(
+    root: Path, candidates: list[_Candidate | IndexExclusion]
+) -> dict[str, tuple[str | None, str | None, str | None]]:
+    """Reuse serialized rows for unchanged, identity-validated receipts."""
+    old = _candidate_rows_cache.get(root, {})
+    updated = {}
+    rows = {}
+    for candidate in candidates:
+        path = candidate.source_relative_path
+        cached = old.get(path)
+        if cached is not None and cached[0] is candidate:
+            row = cached[1]
+        elif isinstance(candidate, IndexExclusion):
+            row = (None, None, None)
+        else:
+            row = (
+                candidate.write_id,
+                json.dumps(candidate.product.item, allow_nan=False),
+                json.dumps(candidate.inputs),
+            )
+        updated[path] = (candidate, row)
+        rows[path] = row
+    _candidate_rows_cache[root] = updated
+    return rows
+
+
+def _affected_paths(
+    old: dict[str, tuple[str | None, str | None, str | None]],
+    new: dict[str, tuple[str | None, str | None, str | None]],
+    old_signatures: dict[str, str],
+    signatures: dict[str, str],
+) -> set[str]:
+    """Find changed candidates and their transitive physical dependents."""
+    paths = old.keys() | new.keys()
+    affected = {
+        path
+        for path in paths
+        if old.get(path) != new.get(path)
+        or old_signatures.get(path) != signatures.get(path)
+    }
+    owners: dict[str, set[str]] = {}
+    dependents: dict[str, set[str]] = {}
+    for rows in (old, new):
+        for path, (write_id, _, inputs) in rows.items():
+            if write_id:
+                owners.setdefault(write_id, set()).add(path)
+            if inputs:
+                for identity in json.loads(inputs).values():
+                    dependents.setdefault(identity, set()).add(path)
+    pending = list(affected)
+    while pending:
+        path = pending.pop()
+        for rows in (old, new):
+            identity = rows.get(path, (None, None, None))[0]
+            if identity is None:
+                continue
+            for related in owners.get(identity, set()) | dependents.get(
+                identity, set()
+            ):
+                if related not in affected:
+                    affected.add(related)
+                    pending.append(related)
+    return affected
+
+
+def _changed_ids(
+    previous: StacIndex | None, index: StacIndex, dirty: set[str]
+) -> set[str] | None:
+    """Identify changed public rows, including identical-identity source rewrites."""
+    if previous is None:
+        return None
+    old = {record.public_id: record for record in previous.records}
+    new = {record.public_id: record for record in index.records}
+    return {
+        key
+        for key in old.keys() | new.keys()
+        if key not in old
+        or key not in new
+        or old[key] != new[key]
+        or new[key].source_relative_path in dirty
+    }
 
 
 def _store(
@@ -434,17 +591,19 @@ def _store(
     *,
     candidates: list[_Candidate | IndexExclusion] | None = None,
     signatures: dict[str, str] | None = None,
-    force: bool = False,
+    changed_ids: set[str] | None = None,
+    dirty_paths: set[str] | None = None,
 ) -> int:
     """Store an authoritative generation and its change log."""
-    old = dict(db.execute("SELECT id,value FROM records"))
-    new = {record.public_id: _pack(record) for record in index.records}
+    new = {record.public_id: record for record in index.records}
     revision = max(_revision(db) + 1, time.time_ns())
-    changed = old.keys() | new.keys()
-    for key in changed:
-        if not force and old.get(key) == new.get(key):
-            continue
-        value = new.get(key)
+    if changed_ids is None:
+        changed_ids = set(new) | {
+            key for (key,) in db.execute("SELECT id FROM records")
+        }
+    for key in changed_ids:
+        record = new.get(key)
+        value = _pack(record) if record is not None else None
         db.execute("INSERT INTO changes VALUES (?,?,?)", (revision, key, value))
         if value is None:
             db.execute("DELETE FROM records WHERE id=?", (key,))
@@ -472,29 +631,39 @@ def _store(
     )
     db.execute("INSERT INTO revisions VALUES (?)", (revision,))
     if candidates is not None:
-        db.execute("DELETE FROM candidates")
-        db.execute("DELETE FROM dependencies")
-        db.execute("DELETE FROM signatures")
-        if signatures is not None:
-            db.executemany("INSERT INTO signatures VALUES (?,?)", signatures.items())
-        for candidate in candidates:
+        by_path = {
+            candidate.source_relative_path: candidate for candidate in candidates
+        }
+        paths = (
+            set(by_path)
+            | {path for (path,) in db.execute("SELECT path FROM candidates")}
+            if dirty_paths is None
+            else dirty_paths
+        )
+        for path in paths:
+            db.execute("DELETE FROM candidates WHERE path=?", (path,))
+            db.execute("DELETE FROM dependencies WHERE path=?", (path,))
+            db.execute("DELETE FROM signatures WHERE path=?", (path,))
+            candidate = by_path.get(path)
+            if candidate is None:
+                continue
+            if signatures is not None:
+                db.execute(
+                    "INSERT INTO signatures VALUES (?,?)", (path, signatures[path])
+                )
             if isinstance(candidate, IndexExclusion):
                 db.execute(
-                    "INSERT INTO candidates VALUES (?,?,?,?)",
-                    (candidate.source_relative_path, None, None, None),
+                    "INSERT INTO candidates VALUES (?,?,?,?)", (path, None, None, None)
                 )
             else:
                 db.executemany(
                     "INSERT INTO dependencies VALUES (?,?)",
-                    [
-                        (candidate.source_relative_path, value)
-                        for value in candidate.inputs.values()
-                    ],
+                    [(path, value) for value in candidate.inputs.values()],
                 )
                 db.execute(
                     "INSERT INTO candidates VALUES (?,?,?,?)",
                     (
-                        candidate.source_relative_path,
+                        path,
                         candidate.write_id,
                         json.dumps(candidate.product.item, allow_nan=False),
                         json.dumps(candidate.inputs),
@@ -557,6 +726,11 @@ def reconcile(
                         with target_lock(target):
                             pass
             candidates = _discover_snapshot(root, recover=_recover)
+            candidate_rows = _candidate_rows(root, candidates)
+            signatures = {
+                candidate.source_relative_path: _signature(candidate, root)
+                for candidate in candidates
+            }
             with _locked(root), _connect(root) as db:
                 current_intents = {
                     path for (path,) in db.execute("SELECT path FROM intents")
@@ -567,25 +741,11 @@ def reconcile(
                     or _export_token(root) != before_export
                 ):
                     continue
-                candidate_rows = {
-                    candidate.source_relative_path: (None, None, None)
-                    if isinstance(candidate, IndexExclusion)
-                    else (
-                        candidate.write_id,
-                        json.dumps(candidate.product.item, allow_nan=False),
-                        json.dumps(candidate.inputs),
-                    )
-                    for candidate in candidates
-                }
                 stored_candidates = {
                     path: (write_id, item, inputs)
                     for path, write_id, item, inputs in db.execute(
                         "SELECT path,write_id,item,inputs FROM candidates"
                     )
-                }
-                signatures = {
-                    candidate.source_relative_path: _signature(candidate, root)
-                    for candidate in candidates
                 }
                 old_signatures = dict(db.execute("SELECT path,value FROM signatures"))
                 metadata_changed = signatures != old_signatures
@@ -605,15 +765,33 @@ def reconcile(
                     and not portable_pending
                 ):
                     return cached
+                try:
+                    previous = (
+                        cached[0]
+                        if cached and cached[1] == revision
+                        else _load(root, db)
+                        if revision
+                        else None
+                    )
+                except (ValueError, TypeError, KeyError):
+                    previous = None
+                try:
+                    dirty_paths = _affected_paths(
+                        stored_candidates, candidate_rows, old_signatures, signatures
+                    )
+                except (TypeError, ValueError, AttributeError):
+                    previous = None
+                    dirty_paths = set(candidate_rows) | set(stored_candidates)
                 index = (
-                    _build_from_candidates(root, candidates)
+                    _build_from_candidates(
+                        root,
+                        candidates,
+                        previous=previous,
+                        dirty_paths=dirty_paths if previous else None,
+                    )
                     if builder is build_index
                     else builder(root)
                 )
-                try:
-                    previous = _load(root, db) if revision else None
-                except (ValueError, TypeError, KeyError):
-                    previous = None
                 unchanged = (
                     not metadata_changed
                     and previous is not None
@@ -626,18 +804,23 @@ def reconcile(
                     revision = _revision(db)
                     cached = _indexes.get(root)
                     index = cached[0] if cached and cached[1] == revision else previous
-                    if pending or portable_pending:
+                    if portable_pending:
                         _publish(root, None, index, None)
+                    if pending:
                         db.execute("DELETE FROM intents")
                 else:
+                    changed_ids = _changed_ids(previous, index, dirty_paths)
                     revision = _store(
                         db,
                         index,
                         candidates=candidates,
                         signatures=signatures,
-                        force=metadata_changed,
+                        changed_ids=changed_ids,
+                        dirty_paths=dirty_paths if previous else None,
                     )
-                    _publish(root, previous, index, None)
+                    _publish(
+                        root, previous, index, None if portable_pending else changed_ids
+                    )
                     db.execute("DELETE FROM intents")
             with _session_lock:
                 _sessions.add(root)
@@ -646,6 +829,8 @@ def reconcile(
         raise RuntimeError("STAC source changed during repeated reconciliation")
     except Exception as error:
         logger.warning("STAC reconciliation degraded for %s: %s", root, error)
+        if isinstance(error, _ScanError):
+            return builder(root), None
         code = getattr(error, "sqlite_errorcode", None)
         if _repair and (
             isinstance(error, _CacheVersionError)
@@ -953,7 +1138,7 @@ def _read_rows(
 
 
 def read_changes(
-    root: Path, previous: StacIndex, revision: int | None
+    root: Path, previous: StacIndex, revision: int | None, *, fallback: bool = True
 ) -> tuple[StacIndex, int | None]:
     """Adopt committed row changes while retaining unchanged record objects."""
     root = Path(root).expanduser().resolve()
@@ -965,4 +1150,6 @@ def read_changes(
             return _read_rows(root, db, previous, revision)
     except Exception as error:
         logger.warning("STAC change feed degraded for %s: %s", root, error)
+        if not fallback:
+            return previous, None
         return reconcile(root)

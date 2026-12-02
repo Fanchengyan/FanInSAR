@@ -212,9 +212,13 @@ def build_index(
 
 
 def _build_from_candidates(
-    root: Path, candidates: list[_Candidate | IndexExclusion]
+    root: Path,
+    candidates: list[_Candidate | IndexExclusion],
+    *,
+    previous: StacIndex | None = None,
+    dirty_paths: set[str] | None = None,
 ) -> StacIndex:
-    """Build a generation from one validated canonical metadata snapshot."""
+    """Build a generation, reusing records outside a validated dirty closure."""
     exclusions: list[IndexExclusion] = [
         candidate for candidate in candidates if isinstance(candidate, IndexExclusion)
     ]
@@ -279,8 +283,30 @@ def _build_from_candidates(
     }
 
     records: list[StacRecord] = []
+    old_records = (
+        {record.source_relative_path: record for record in previous.records}
+        if previous is not None
+        else {}
+    )
+    old_exclusions = (
+        {entry.source_relative_path: entry for entry in previous.exclusions}
+        if previous is not None
+        else {}
+    )
     with _index_footprint_cache():
         for candidate in stale:
+            if (
+                dirty_paths is not None
+                and candidate.source_relative_path not in dirty_paths
+            ):
+                record = old_records.get(candidate.source_relative_path)
+                if record is not None:
+                    records.append(record)
+                    continue
+                exclusion = old_exclusions.get(candidate.source_relative_path)
+                if exclusion is not None:
+                    exclusions.append(exclusion)
+                    continue
             try:
                 record = normalize_product(
                     candidate.product,
@@ -309,15 +335,13 @@ def _build_from_candidates(
         collection.family: collection.collection_id for collection in collections
     }
     records = [
-        replace(
-            record,
-            collection_id=(
-                collection_by_family.get(record.family)
-                if record.bbox is not None
-                else None
-            ),
-        )
+        replace(record, collection_id=collection_id)
+        if record.collection_id != collection_id
+        else record
         for record in records
+        for collection_id in [
+            collection_by_family.get(record.family) if record.bbox is not None else None
+        ]
     ]
     exclusions.sort(
         key=lambda exclusion: (

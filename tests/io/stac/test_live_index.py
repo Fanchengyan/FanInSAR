@@ -333,3 +333,130 @@ def test_reconcile_retries_when_export_changes_during_scan(
     result, revision = live.reconcile(root, _recover=False)
     assert revision is not None
     assert result.generation == build_index(root).generation
+
+
+def test_reconciliation_updates_only_dirty_dependency_closure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A removed physical source retracts dependents and reuses unrelated rows."""
+    import shutil
+
+    monkeypatch.setattr(live.Path, "home", lambda: tmp_path / "home")
+    root = tmp_path / "workspace"
+    root.mkdir()
+    _scene(root, "first", 1)
+    _scene(root, "dependent", 2)
+    _scene(root, "unrelated", 3)
+    item_path = root / "dependent" / "item.json"
+    item = json.loads(item_path.read_text(encoding="utf-8"))
+    item["properties"]["faninsar:inputs"] = {"source": f"{1:026d}"}
+    item_path.write_text(json.dumps(item), encoding="utf-8")
+    first, revision = live.reconcile(root, _recover=False)
+    unrelated = next(
+        record for record in first.records if record.source_relative_path == "unrelated"
+    )
+    published: list[set[str] | None] = []
+    monkeypatch.setattr(
+        live, "_publish", lambda _root, _old, _new, changed: published.append(changed)
+    )
+    shutil.rmtree(root / "first")
+    result, new_revision = live.reconcile(root, _recover=False)
+    expected = build_index(root)
+    assert result.generation == expected.generation
+    assert result.exclusions == expected.exclusions
+    assert result.records[0] is unrelated
+    assert published == [
+        {record.public_id for record in first.records if record is not unrelated}
+    ]
+    adopted, observed = live.read_changes(root, first, revision)
+    assert observed == new_revision
+    assert adopted.records[0] is unrelated
+
+
+def test_idle_scan_reuses_unchanged_receipts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A warm pass does not reparse an unchanged canonical receipt."""
+    monkeypatch.setattr(live.Path, "home", lambda: tmp_path / "home")
+    root = tmp_path / "workspace"
+    root.mkdir()
+    _scene(root, "first", 1)
+    first, revision = live.reconcile(root, _recover=False)
+
+    def fail(*_args: Any, **_kwargs: Any) -> None:
+        message = "unchanged receipt was reparsed"
+        raise AssertionError(message)
+
+    monkeypatch.setattr(live, "_read_candidate", fail)
+    again, next_revision = live.reconcile(root, _recover=False)
+    assert again is first
+    assert next_revision == revision
+
+
+def test_failed_scan_does_not_publish_incomplete_inventory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A directory access failure degrades health instead of deleting entries."""
+    monkeypatch.setattr(live.Path, "home", lambda: tmp_path / "home")
+    root = tmp_path / "workspace"
+    root.mkdir()
+    _scene(root, "first", 1)
+    live.reconcile(root, _recover=False)
+    published: list[bool] = []
+    monkeypatch.setattr(live, "_publish", lambda *_args: published.append(True))
+
+    def fail(*_args: Any, **_kwargs: Any) -> None:
+        message = "directory is unreadable"
+        raise live._ScanError(message)
+
+    monkeypatch.setattr(live, "_discover_snapshot", fail)
+    _, revision = live.reconcile(root, _recover=False)
+    assert revision is None
+    assert not published
+
+
+def test_change_feed_can_degrade_without_full_scan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A fast request returns its prior index when the cache is missing."""
+    monkeypatch.setattr(live.Path, "home", lambda: tmp_path / "home")
+    root = tmp_path / "workspace"
+    root.mkdir()
+    first = build_index(root)
+    current, revision = live.read_changes(root, first, 123, fallback=False)
+    assert current is first
+    assert revision is None
+
+
+def test_pending_scientific_intent_uses_sparse_export_delta(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A writer killed before portable work recovers with just its new Item."""
+    from faninsar.io.stac.catalog import write_portable_catalog
+
+    monkeypatch.setattr(live.Path, "home", lambda: tmp_path / "home")
+    root = tmp_path / "workspace"
+    root.mkdir()
+    _scene(root, "first", 1)
+    assert write_portable_catalog(build_index(root), work_dir=root).persisted
+    original, _ = live.reconcile(root, _recover=False)
+    with live._locked(root), live._connect(root) as db:
+        db.execute("INSERT INTO intents VALUES (?)", ("second",))
+    _scene(root, "second", 2)
+    seen: list[set[str] | None] = []
+    publish = live._publish
+
+    def capture(_root: Path, previous: Any, index: Any, changed: Any) -> None:
+        seen.append(changed)
+        publish(_root, previous, index, changed)
+
+    monkeypatch.setattr(live, "_publish", capture)
+    result, revision = live.reconcile(root, _recover=False)
+    assert revision is not None
+    added = {record.public_id for record in result.records} - {
+        record.public_id for record in original.records
+    }
+    assert seen == [added]
+    assert {path.stem for path in (root / "stac" / "items").glob("*.json")} == {
+        record.public_id for record in result.records
+    }
