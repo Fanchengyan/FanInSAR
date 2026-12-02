@@ -410,57 +410,120 @@ def _discover_snapshot(
 _ZARR_MARKERS = ("zarr.json", ".zarray", ".zattrs", ".zgroup")
 
 
-def _has_zarr_marker(path: Path) -> bool:
-    """Test known metadata markers without suppressing access errors."""
+# Directory membership is reusable only while the directory identity is stable.
+_zarr_nodes: dict[
+    Path, tuple[tuple[int, ...], tuple[str, ...], tuple[str, ...], int]
+] = {}
+_zarr_types: dict[Path, tuple[tuple[int, ...], bool]] = {}
+
+
+def _identity(info: os.stat_result) -> tuple[int, ...]:
+    """Return a replacement- and mutation-sensitive filesystem identity."""
+    return (
+        info.st_dev,
+        info.st_ino,
+        info.st_size,
+        info.st_mtime_ns,
+        info.st_ctime_ns,
+        info.st_mode,
+    )
+
+
+def _stat_metadata(path: Path) -> tuple[int, ...] | None:
+    """Inspect metadata without following links or hiding access errors."""
+    try:
+        return _identity(path.lstat())
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        raise _ScanError(f"cannot inspect metadata {path}: {error}") from error
+
+
+def _has_zarr_marker(path: Path, identity: tuple[int, ...]) -> bool:
+    """Reuse group membership only while its directory identity is unchanged."""
+    cached = _zarr_types.get(path)
+    if cached is not None and cached[0] == identity:
+        return cached[1]
     found = False
     for name in _ZARR_MARKERS:
-        marker = path / name
-        try:
-            info = marker.lstat()
-        except FileNotFoundError:
-            continue
-        except OSError as error:
-            raise _ScanError(f"cannot inspect metadata {marker}: {error}") from error
-        found |= stat.S_ISREG(info.st_mode)
+        marker = _stat_metadata(path / name)
+        found |= marker is not None and stat.S_ISREG(marker[-1])
+    _zarr_types[path] = (identity, found)
     return found
 
 
-def _zarr_metadata_paths(root: Path) -> list[Path]:
-    """Discover bounded Zarr group metadata without inspecting chunk payloads."""
-    metadata: list[Path] = []
-    pending = [root]
+def _zarr_metadata_paths(
+    root: Path, identity: tuple[int, ...]
+) -> list[tuple[str, tuple[int, ...] | None]]:
+    """Fingerprint bounded Zarr metadata using identity-validated directory caches."""
+    metadata: list[tuple[str, tuple[int, ...] | None]] = []
+    pending = [(root, identity)]
     visited = 0
     entry_count = 0
     while pending:
-        directory = pending.pop()
+        directory, directory_identity = pending.pop()
         visited += 1
         if visited > 100_000:
-            raise OSError("Zarr metadata inventory exceeded 100000 directories")
-        metadata.append(directory)
-        try:
-            with os.scandir(directory) as scan:
-                entries = list(scan)
-        except OSError as error:
-            raise _ScanError(
-                f"cannot scan Zarr metadata {directory}: {error}"
-            ) from error
-        entry_count += len(entries)
+            raise _ScanError("Zarr metadata inventory exceeded 100000 directories")
+        metadata.append((str(directory), directory_identity))
+        cached = _zarr_nodes.get(directory)
+        if cached is None or cached[0] != directory_identity:
+            try:
+                with os.scandir(directory) as scan:
+                    entries = list(scan)
+                markers = tuple(
+                    sorted(
+                        entry.name for entry in entries if entry.name in _ZARR_MARKERS
+                    )
+                )
+                children = tuple(
+                    sorted(
+                        entry.name
+                        for entry in entries
+                        if not entry.name.startswith(".")
+                        and entry.is_dir(follow_symlinks=False)
+                    )
+                )
+            except OSError as error:
+                raise _ScanError(
+                    f"cannot scan Zarr metadata {directory}: {error}"
+                ) from error
+            if _stat_metadata(directory) != directory_identity:
+                raise _ScanError(f"Zarr metadata changed during scan: {directory}")
+            cached = (directory_identity, markers, children, len(entries))
+            _zarr_nodes[directory] = cached
+        entry_count += cached[3]
         if entry_count > 100_000:
-            raise OSError("Zarr metadata inventory exceeded 100000 entries")
-        for entry in entries:
-            if entry.name in _ZARR_MARKERS:
-                metadata.append(Path(entry.path))
-            elif not entry.name.startswith(".") and entry.is_dir(follow_symlinks=False):
-                child = Path(entry.path)
-                if _has_zarr_marker(child):
-                    pending.append(child)
+            raise _ScanError("Zarr metadata inventory exceeded 100000 entries")
+        for marker in cached[1]:
+            path = directory / marker
+            metadata.append((str(path), _stat_metadata(path)))
+        for child_name in cached[2]:
+            child = directory / child_name
+            child_identity = _stat_metadata(child)
+            metadata.append((str(child), child_identity))
+            if (
+                child_identity is not None
+                and stat.S_ISDIR(child_identity[-1])
+                and _has_zarr_marker(child, child_identity)
+            ):
+                pending.append((child, child_identity))
     return sorted(metadata)
 
 
 def _signature(candidate: _Candidate | IndexExclusion, root: Path) -> str:
     """Fingerprint receipt and asset metadata without reading raster payloads."""
     path = root / candidate.source_relative_path
-    paths = [path / "item.json"]
+    item_path = path / ITEM_NAME
+    cached_receipt = _receipts.get(root, {}).get(candidate.source_relative_path)
+    item_identity = (
+        cached_receipt[0]
+        if cached_receipt and cached_receipt[1] is candidate
+        else _stat_metadata(item_path)
+    )
+    entries: list[tuple[str, tuple[int, ...] | None]] = [
+        (str(item_path), item_identity)
+    ]
     if not isinstance(candidate, IndexExclusion):
         for asset in candidate.product.item.get("assets", {}).values():
             if not isinstance(asset, dict):
@@ -469,35 +532,15 @@ def _signature(candidate: _Candidate | IndexExclusion, root: Path) -> str:
             if not isinstance(href, str) or Path(href).name != href:
                 continue
             asset_path = path / href
-            paths.append(asset_path)
+            asset_identity = _stat_metadata(asset_path)
+            entries.append((str(asset_path), asset_identity))
             if (
-                asset_path.is_dir()
-                and not asset_path.is_symlink()
-                and _has_zarr_marker(asset_path)
+                asset_identity is not None
+                and stat.S_ISDIR(asset_identity[-1])
+                and _has_zarr_marker(asset_path, asset_identity)
             ):
-                paths.extend(_zarr_metadata_paths(asset_path))
-    entries = []
-    for entry in paths:
-        try:
-            stat = entry.lstat()
-            entries.append(
-                (
-                    str(entry.relative_to(root)),
-                    stat.st_mode,
-                    stat.st_size,
-                    stat.st_mtime_ns,
-                    stat.st_ctime_ns,
-                    stat.st_dev,
-                    stat.st_ino,
-                )
-            )
-        except FileNotFoundError:
-            entries.append((str(entry.relative_to(root)), None))
-        except OSError as error:
-            raise _ScanError(f"cannot inspect metadata {entry}: {error}") from error
-    return hashlib.sha256(
-        json.dumps(entries, separators=(",", ":")).encode()
-    ).hexdigest()
+                entries.extend(_zarr_metadata_paths(asset_path, asset_identity))
+    return hashlib.sha256(repr(entries).encode()).hexdigest()
 
 
 _candidate_rows_cache: dict[
@@ -505,6 +548,17 @@ _candidate_rows_cache: dict[
     dict[
         str,
         tuple[_Candidate | IndexExclusion, tuple[str | None, str | None, str | None]],
+    ],
+] = {}
+
+
+_source_snapshots: dict[
+    Path,
+    tuple[
+        int,
+        tuple[int, int],
+        dict[str, tuple[str | None, str | None, str | None]],
+        dict[str, str],
     ],
 ] = {}
 
@@ -748,20 +802,33 @@ def reconcile(
                     or _export_token(root) != before_export
                 ):
                     continue
-                stored_candidates = {
-                    path: (write_id, item, inputs)
-                    for path, write_id, item, inputs in db.execute(
-                        "SELECT path,write_id,item,inputs FROM candidates"
+                revision = _revision(db)
+                db_path = Path(db.execute("PRAGMA database_list").fetchone()[2])
+                db_stat = db_path.lstat()
+                db_identity = (db_stat.st_dev, db_stat.st_ino)
+                source_snapshot = _source_snapshots.get(root)
+                if (
+                    source_snapshot is not None
+                    and source_snapshot[0] == revision
+                    and source_snapshot[1] == db_identity
+                ):
+                    stored_candidates, old_signatures = source_snapshot[2:]
+                else:
+                    stored_candidates = {
+                        path: (write_id, item, inputs)
+                        for path, write_id, item, inputs in db.execute(
+                            "SELECT path,write_id,item,inputs FROM candidates"
+                        )
+                    }
+                    old_signatures = dict(
+                        db.execute("SELECT path,value FROM signatures")
                     )
-                }
-                old_signatures = dict(db.execute("SELECT path,value FROM signatures"))
                 metadata_changed = signatures != old_signatures
                 pending = db.execute("SELECT 1 FROM intents LIMIT 1").fetchone()
                 portable_pending = (
                     root / "stac" / ".faninsar-stac-pending.json"
                 ).exists()
                 cached = _indexes.get(root)
-                revision = _revision(db)
                 if (
                     builder is build_index
                     and cached
@@ -832,6 +899,12 @@ def reconcile(
             with _session_lock:
                 _sessions.add(root)
                 _indexes[root] = (index, revision)
+                _source_snapshots[root] = (
+                    revision,
+                    db_identity,
+                    candidate_rows,
+                    signatures,
+                )
             return index, revision
         raise RuntimeError("STAC source changed during repeated reconciliation")
     except Exception as error:
@@ -1112,6 +1185,7 @@ def _append(root: Path, target: Path) -> None:
     else:
         with _session_lock:
             _indexes[root] = (index, revision)
+            _source_snapshots.pop(root, None)
 
 
 def _read_rows(

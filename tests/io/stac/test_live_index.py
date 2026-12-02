@@ -6,6 +6,8 @@ import json
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    import sqlite3
+    from collections.abc import Iterator
     from pathlib import Path
 
     import pytest
@@ -460,3 +462,100 @@ def test_pending_scientific_intent_uses_sparse_export_delta(
     assert {path.stem for path in (root / "stac" / "items").glob("*.json")} == {
         record.public_id for record in result.records
     }
+
+
+def test_cached_zarr_inventory_tracks_nested_additions_and_removals(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cached membership detects new, changed, and removed nested metadata."""
+    import shutil
+
+    monkeypatch.setattr(live.Path, "home", lambda: tmp_path / "home")
+    root = tmp_path / "workspace"
+    root.mkdir()
+    _scene(root, "first", 1)
+    item_path = root / "first" / "item.json"
+    item = json.loads(item_path.read_text(encoding="utf-8"))
+    item["assets"]["data"] = {"href": "data.zarr"}
+    item_path.write_text(json.dumps(item), encoding="utf-8")
+    store = root / "first" / "data.zarr"
+    group = store / "child"
+    group.mkdir(parents=True)
+    (store / ".zgroup").write_text('{"zarr_format": 2}', encoding="utf-8")
+    first, first_revision = live.reconcile(root, _recover=False)
+    unchanged, unchanged_revision = live.reconcile(root, _recover=False)
+    assert unchanged is first
+    assert unchanged_revision == first_revision
+    marker = group / ".zarray"
+    marker.write_text('{"zarr_format": 2}', encoding="utf-8")
+    added, added_revision = live.reconcile(root, _recover=False)
+    assert added_revision != first_revision
+    marker.write_text('{"zarr_format": 2, "shape": [1]}', encoding="utf-8")
+    changed, changed_revision = live.reconcile(root, _recover=False)
+    assert changed_revision != added_revision
+    shutil.rmtree(group)
+    removed, removed_revision = live.reconcile(root, _recover=False)
+    assert removed_revision != changed_revision
+    assert (
+        first.generation == added.generation == changed.generation == removed.generation
+    )
+
+
+def test_idle_scan_reuses_candidate_rows_at_unchanged_revision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A matching revision avoids rereading all cached SQLite rows."""
+    from contextlib import contextmanager
+
+    monkeypatch.setattr(live.Path, "home", lambda: tmp_path / "home")
+    root = tmp_path / "workspace"
+    root.mkdir()
+    _scene(root, "first", 1)
+    first, revision = live.reconcile(root, _recover=False)
+    statements: list[str] = []
+    connect = live._connect
+
+    @contextmanager
+    def traced(*args: Any, **kwargs: Any) -> Iterator[sqlite3.Connection]:
+        with connect(*args, **kwargs) as db:
+            db.set_trace_callback(statements.append)
+            yield db
+
+    monkeypatch.setattr(live, "_connect", traced)
+    again, observed = live.reconcile(root, _recover=False)
+    assert again is first
+    assert observed == revision
+    assert not any(
+        "SELECT path,write_id,item,inputs FROM candidates" in sql for sql in statements
+    )
+    assert not any("SELECT path,value FROM signatures" in sql for sql in statements)
+
+
+def test_replaced_database_invalidates_revision_keyed_inventory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A replacement cache with the same revision is not trusted as the old file."""
+    import shutil
+    import sqlite3
+
+    monkeypatch.setattr(live.Path, "home", lambda: tmp_path / "home")
+    root = tmp_path / "workspace"
+    root.mkdir()
+    _scene(root, "first", 1)
+    first, revision = live.reconcile(root, _recover=False)
+    database = live._cache(root) / "index.sqlite3"
+    replacement = database.with_name("replacement.sqlite3")
+    shutil.copyfile(database, replacement)
+    with sqlite3.connect(replacement) as db:
+        db.execute("UPDATE candidates SET item=? WHERE path='first'", ('{"bad":true}',))
+    replacement.replace(database)
+    result, observed = live.reconcile(root, _recover=False)
+    assert observed is not None
+    assert revision is not None
+    assert observed > revision
+    assert result.generation == first.generation
+    with sqlite3.connect(database) as db:
+        item = json.loads(
+            db.execute("SELECT item FROM candidates WHERE path='first'").fetchone()[0]
+        )
+    assert item["id"] == "first"
