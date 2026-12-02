@@ -3733,6 +3733,7 @@ class StackStacService:
             if index is not previous:
                 self._adopt(index)
         except Exception:
+            self._live_revision = None
             logger.exception("STAC live update failed for %s", self._work_dir)
         finally:
             self._update_lock.release()
@@ -3757,6 +3758,7 @@ class StackStacService:
                 if index is not previous:
                     self._adopt(index)
             except Exception:
+                self._live_revision = None
                 logger.exception("STAC reconciliation failed for %s", self._work_dir)
             finally:
                 self._update_lock.release()
