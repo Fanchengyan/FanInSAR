@@ -102,6 +102,29 @@ def test_navigation_palette_and_offline_radar():
     assert not viewer._watchers
 
 
+def test_display_controls_are_grouped_per_panel() -> None:
+    """Keep colormap and scale controls in their labeled component groups."""
+    viewer = DatasetExplorer(Model())
+    try:
+        for view in viewer._views:
+            colormap, scale = view.display[1:3]
+            assert colormap.title == "Colormap"
+            assert list(colormap) == [
+                view.family,
+                view.category,
+                view.search,
+                view.colormap,
+                view.reverse,
+            ]
+            assert view.colormap.name == "Name"
+            assert scale.title == "Scale"
+            assert scale[0] is view.scale
+            assert list(scale[1]) == [view.minimum, view.maximum]
+            assert list(scale[2]) == [view.apply_limits, view.reset_limits]
+    finally:
+        viewer.close()
+
+
 def test_observation_dropdown_and_timeline_stay_in_sync() -> None:
     """Display every selected label and read exactly once per navigation."""
     from bokeh.models import Select

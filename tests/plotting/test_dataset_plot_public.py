@@ -138,6 +138,17 @@ def test_notebook_controls_are_independent_and_filter_palettes(monkeypatch):
             "Export",
         )
         left, right = plot._panel_controls
+        for controls in (left, right):
+            colormap, scale = controls["box"].children[1:3]
+            assert colormap.children[0].value == "<strong>Colormap</strong>"
+            assert colormap.children[1:] == tuple(
+                controls[name]
+                for name in ("family", "category", "search", "palette", "reverse")
+            )
+            assert controls["palette"].description == "Name"
+            assert scale.children[0].value == "<strong>Scale</strong>"
+            assert scale.children[1] is controls["scale"]
+            assert scale.children[2].children == (controls["low"], controls["high"])
         assert isinstance(left["palette"], widgets.Dropdown)
         assert len(left["palette"].options) > 100
         original = plot.images[0].get_cmap().name

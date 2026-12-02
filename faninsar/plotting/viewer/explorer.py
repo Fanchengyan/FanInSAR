@@ -309,7 +309,7 @@ class DatasetExplorer:
             legend = BokehHistColorbar(mapper=mapper, width=width)
             histogram = legend.figure
             scale = pn.widgets.Select(
-                name="Scale",
+                name="Mode",
                 options={"Locked": "locked", "Per frame": "per_frame"},
                 value=model.scale_mode,
             )
@@ -317,10 +317,10 @@ class DatasetExplorer:
             maximum = pn.widgets.FloatInput(name="Maximum", value=1)
             apply_limits = pn.widgets.Button(name="Apply limits")
             reset_limits = pn.widgets.Button(name="Reset limits")
-            family = pn.widgets.Select(name="Collection", options=["All"], value="All")
+            family = pn.widgets.Select(name="Source", options=["All"], value="All")
             category = pn.widgets.Select(name="Category", options=["All"], value="All")
-            search = pn.widgets.TextInput(name="Search palettes")
-            colormap = pn.widgets.Select(name="Colormap", options=[])
+            search = pn.widgets.TextInput(name="Search")
+            colormap = pn.widgets.Select(name="Name", options=[])
             reverse = pn.widgets.Checkbox(name="Reverse")
             view = SimpleNamespace(
                 source=source,
@@ -344,20 +344,30 @@ class DatasetExplorer:
             )
             view.display = pn.Column(
                 pn.pane.Markdown(""),
-                scale,
-                pn.Row(minimum, maximum),
-                pn.Row(apply_limits, reset_limits),
-                family,
-                category,
-                search,
-                colormap,
-                reverse,
+                pn.Card(
+                    family,
+                    category,
+                    search,
+                    colormap,
+                    reverse,
+                    title="Colormap",
+                    collapsible=False,
+                    margin=(0, 0, 8, 0),
+                ),
+                pn.Card(
+                    scale,
+                    pn.Row(minimum, maximum),
+                    pn.Row(apply_limits, reset_limits),
+                    title="Scale",
+                    collapsible=False,
+                    margin=0,
+                ),
                 width=width,
                 margin=0,
             )
             for widget in (scale, family, category, search, colormap):
-                widget.width = width - 20
-            minimum.width = maximum.width = (width - 30) // 2
+                widget.width = max(60, width - 40)
+            minimum.width = maximum.width = max(30, (width - 50) // 2)
             view.canvas = pn.Column(plot, histogram)
             self._views.append(view)
             for widget, callback in [
@@ -408,9 +418,19 @@ class DatasetExplorer:
         )
         display_controls = pn.Column(pn.Row(*(v.display for v in self._views)))
         figure_controls = pn.Column(
-            pn.Row(self.width, self.height),
-            pn.Row(self.opacity, self.basemap),
-            self.tile_notice,
+            pn.Card(
+                pn.Row(self.width, self.height),
+                title="Canvas size",
+                collapsible=False,
+                margin=(0, 0, 8, 0),
+            ),
+            pn.Card(
+                pn.Row(self.opacity, self.basemap),
+                self.tile_notice,
+                title="Map",
+                collapsible=False,
+                margin=0,
+            ),
         )
         export_controls = pn.Column(
             self.export_scale, self.export_download, self.export_status
@@ -591,8 +611,10 @@ class DatasetExplorer:
                 view.search,
                 view.colormap,
             ):
-                widget.width = self.width.value - 20
-            view.minimum.width = view.maximum.width = (self.width.value - 30) // 2
+                widget.width = max(60, self.width.value - 40)
+            view.minimum.width = view.maximum.width = max(
+                30, (self.width.value - 50) // 2
+            )
 
     def _size_observation_controls(self) -> None:
         """Share the visible raster width among visible navigation controls."""

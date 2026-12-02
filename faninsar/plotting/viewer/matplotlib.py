@@ -714,10 +714,10 @@ class DatasetPlot:
                 description="Category",
             )
             search = widgets.Text(description="Search")
-            palette = widgets.Dropdown(options=all_names, description="Colormap")
+            palette = widgets.Dropdown(options=all_names, description="Name")
             reverse = widgets.Checkbox(description="Reverse")
             scale = widgets.Dropdown(
-                options=["locked", "per_frame"], description="Scale"
+                options=["locked", "per_frame"], description="Mode"
             )
             low = widgets.FloatText(description="Min")
             high = widgets.FloatText(description="Max")
@@ -727,14 +727,30 @@ class DatasetPlot:
             box = widgets.VBox(
                 [
                     title,
-                    family,
-                    category,
-                    search,
-                    palette,
-                    reverse,
-                    scale,
-                    widgets.HBox([low, high]),
-                    widgets.HBox([apply, reset]),
+                    widgets.VBox(
+                        [
+                            widgets.HTML("<strong>Colormap</strong>"),
+                            family,
+                            category,
+                            search,
+                            palette,
+                            reverse,
+                        ],
+                        layout=widgets.Layout(
+                            border="1px solid #b8bec7", padding="6px", width="100%"
+                        ),
+                    ),
+                    widgets.VBox(
+                        [
+                            widgets.HTML("<strong>Scale</strong>"),
+                            scale,
+                            widgets.HBox([low, high]),
+                            widgets.HBox([apply, reset]),
+                        ],
+                        layout=widgets.Layout(
+                            border="1px solid #b8bec7", padding="6px", width="100%"
+                        ),
+                    ),
                 ],
                 layout=widgets.Layout(flex="0 0 auto", min_width="0"),
             )
@@ -883,7 +899,14 @@ class DatasetPlot:
             layout=widgets.Layout(width="100%", flex_flow="row nowrap"),
         )
         figure_controls = widgets.VBox(
-            [self._width_widget, self._height_widget, self._dpi_widget, apply_size]
+            [
+                widgets.HTML("<strong>Output size</strong>"),
+                self._width_widget,
+                self._height_widget,
+                self._dpi_widget,
+                apply_size,
+            ],
+            layout=widgets.Layout(border="1px solid #b8bec7", padding="6px"),
         )
         export_controls = widgets.VBox([save, self._download_widget])
         contents = (observation, display_controls, figure_controls, export_controls)
