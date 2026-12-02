@@ -1314,7 +1314,7 @@ def write_ifg_artifact(
                     unit=unit,
                 )
                 write_zarr_array(staging / href, arrays[name])
-                assets[name] = {"href": href}
+                assets[name] = {"href": href, "faninsar:dtype": str(arrays[name].dtype)}
         return assets
 
     product = publish_product(
@@ -1395,6 +1395,7 @@ def write_complex_ion_artifact(
     mask = None if valid_mask is None else np.asarray(valid_mask)
     if mask is not None and (mask.shape != store.shape or mask.dtype != np.bool_):
         reject_invalid_state("complex_ion valid_mask must match the IFG as a boolean")
+    payload, support = prepare_raster(array, mask, name="complex_ion")
     if interpolation != _MASKED_BILINEAR:
         reject_invalid_state(
             "complex_ion interpolation must be 'masked_bilinear_unwrapped'"
@@ -1402,6 +1403,7 @@ def write_complex_ion_artifact(
     if not _is_source_identity(ion_write_id):
         reject_invalid_state("complex_ion ion binding is invalid")
     item_properties: dict[str, object] = {
+        STORAGE_PROFILE_KEY: STORAGE_PROFILE,
         "faninsar:pair": list(store.pair),
         "faninsar:range_looks": store.looks.range,
         "faninsar:azimuth_looks": store.looks.azimuth,
@@ -1434,18 +1436,19 @@ def write_complex_ion_artifact(
             looks=store.looks,
             kind=COMPLEX_ION_KIND,
         )
-        write_zarr_array(staging / href, array)
-        assets: dict[str, dict[str, Any]] = {"complex": {"href": href}}
-        if mask is not None:
-            mask_href = _raster_zarr_name(
-                asset_key="valid_mask",
-                pair=store.pair,
-                domain=store.domain,
-                looks=store.looks,
-                kind=COMPLEX_ION_KIND,
-            )
-            write_zarr_array(staging / mask_href, mask)
-            assets["valid_mask"] = {"href": mask_href}
+        write_zarr_array(staging / href, payload)
+        mask_href = _raster_zarr_name(
+            asset_key="valid_mask",
+            pair=store.pair,
+            domain=store.domain,
+            looks=store.looks,
+            kind=COMPLEX_ION_KIND,
+        )
+        write_zarr_array(staging / mask_href, support)
+        assets: dict[str, dict[str, Any]] = {
+            "complex": {"href": href, "faninsar:dtype": str(payload.dtype)},
+            "valid_mask": {"href": mask_href, "faninsar:dtype": str(support.dtype)},
+        }
         return assets
 
     product = publish_product(
@@ -1592,7 +1595,7 @@ def write_unwrapped_artifact(
             else:
                 href = f"{name}.zarr"
             write_zarr_array(staging / href, array)
-            assets[name] = {"href": href}
+            assets[name] = {"href": href, "faninsar:dtype": str(array.dtype)}
         return assets
 
     target.parent.mkdir(parents=True, exist_ok=True)

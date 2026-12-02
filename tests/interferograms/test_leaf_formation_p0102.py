@@ -122,8 +122,9 @@ def test_selected_unwrap_preserves_zero_phase_and_component(
     np.testing.assert_array_equal(unwrapped.valid_mask, expected)
     np.testing.assert_allclose(unwrapped.unwrapped_phase.values[expected], 0, atol=1e-6)
     assert np.isnan(unwrapped.unwrapped_phase.values[~expected]).all()
+    assert unwrapped.connected_components.dtype == np.dtype(np.uint32)
     np.testing.assert_array_equal(unwrapped.connected_components.values[expected], 0)
-    np.testing.assert_array_equal(unwrapped.connected_components.values[~expected], -1)
+    np.testing.assert_array_equal(unwrapped.connected_components.values[~expected], 0)
 
 
 def test_detached_phase_needs_amplitude_and_matching_units() -> None:

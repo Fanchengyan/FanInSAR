@@ -459,19 +459,31 @@ def unwrap_leaf(dataset: xr.Dataset, *, method: str = "snaphu", **kwargs: Any) -
         support = support & coh_support & np.isfinite(coh)
         coh = coh.where(support)
 
+    phase_dtype = np.dtype(
+        raw.real.dtype if np.issubdtype(raw.dtype, np.complexfloating) else raw.dtype
+    )
+    if phase_dtype.kind != "f":
+        phase_dtype = np.dtype(np.float32)
+
     def run(
         phase: np.ndarray, weights: np.ndarray, mask: np.ndarray
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Return phase, zero-based component labels, and solver support."""
         data = np.where(mask, phase, np.nan)
         result = unwrap(data, np.array(weights, copy=True), method=method, **kwargs)
-        unwrapped = result.phase.detach().cpu().numpy().astype(np.float32)
-        components = result.component_labels.detach().cpu().numpy().astype(np.int32)
+        unwrapped = result.phase.detach().cpu().numpy().astype(phase_dtype, copy=False)
+        components = result.component_labels.detach().cpu().numpy()
         effective = mask & result.valid_mask.detach().cpu().numpy()
         effective &= np.isfinite(unwrapped)
+        if np.any(components[effective] < 0):
+            reject(
+                "unwrap solver returned negative labels on supported samples",
+                ValueError,
+                logger=logger,
+            )
         return (
-            np.where(effective, unwrapped, np.nan),
-            np.where(effective, components, -1),
+            np.where(effective, unwrapped, np.nan).astype(phase_dtype, copy=False),
+            np.where(effective, components, 0).astype(np.uint32, copy=False),
             effective,
         )
 
@@ -484,7 +496,7 @@ def unwrap_leaf(dataset: xr.Dataset, *, method: str = "snaphu", **kwargs: Any) -
         output_core_dims=[["y", "x"]] * 3,
         vectorize=True,
         dask="parallelized",
-        output_dtypes=[np.float32, np.int32, bool],
+        output_dtypes=[phase_dtype, np.uint32, bool],
         dask_gufunc_kwargs={"allow_rechunk": True},
     )
     from faninsar.timeseries._leaf_lineage import unwrap_input_lineage

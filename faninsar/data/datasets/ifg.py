@@ -67,10 +67,8 @@ class StackInterferogramDataset:
     expected in ``[0, 1]``; amplitude and complex IFG use the product's native
     normalized units. ``wrapped_phase`` and ``amplitude`` are virtual layers
     and never materialize their own stores; samples where a persisted
-    ``valid_mask`` is False are NaN in both derived layers. When no
-    ``valid_mask.zarr`` is persisted, the mask is derived from finite values
-    as a narrow read-only fallback; a persisted ``valid_mask.zarr`` takes
-    precedence.
+    ``valid_mask`` is False are NaN in both derived layers. The native
+    explicit-mask profile requires that persisted ``valid_mask.zarr``.
 
     """
 
@@ -127,22 +125,18 @@ class StackInterferogramDataset:
         coherence = artifact.coherence
         wrapped_phase = artifact.wrapped_phase
         amplitude = artifact.amplitude
-        if artifact.valid_mask is not None:
-            valid_mask = np.asarray(artifact.valid_mask, dtype=bool)
-        else:
-            valid_mask = (
-                np.isfinite(complex_ifg)
-                & np.isfinite(wrapped_phase)
-                & np.isfinite(amplitude)
+        valid_mask = np.asarray(artifact.valid_mask)
+        if valid_mask.dtype != np.bool_ or valid_mask.shape != complex_ifg.shape:
+            reject(
+                "Stack IFG Dataset requires a matching boolean valid_mask",
+                ValueError,
             )
-            if coherence is not None:
-                valid_mask &= np.isfinite(coherence)
         return cls(
             complex=complex_ifg,
             coherence=coherence,
             wrapped_phase=wrapped_phase,
             amplitude=amplitude,
-            valid_mask=np.asarray(valid_mask, dtype=bool),
+            valid_mask=valid_mask,
         )
 
 

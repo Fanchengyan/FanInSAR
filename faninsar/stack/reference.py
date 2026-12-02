@@ -351,7 +351,7 @@ def support_mask_from_product(product: object) -> np.ndarray | None:
         return None
     mask = np.asarray(read("valid_mask"))
     if mask.dtype != np.bool_:
-        mask = np.asarray(mask, dtype=bool)
+        reject("native unwrap valid_mask must be boolean", ValueError, logger=logger)
     return mask
 
 

@@ -1497,6 +1497,14 @@ class ProductLayer:
 
     def _lazy_dtype(self) -> np.dtype[Any]:
         """Return the dask dtype for a lazy full-layer read."""
+        asset = self._product.assets.get(self.name)
+        if isinstance(asset, dict) and "faninsar:dtype" in asset:
+            try:
+                return np.dtype(asset["faninsar:dtype"])
+            except TypeError:
+                reject_invalid_state(
+                    f"layer {self.name!r} declares an invalid asset dtype"
+                )
         if self.name == "valid_mask":
             return np.dtype(np.bool_)
         if self.name in {"slc", "complex"}:
@@ -1522,6 +1530,21 @@ class ProductLayer:
         mask = None
         local = self._localize_window(window) if window is not None else None
         if self._product.kind == "scene":
+            from faninsar.io.storage.scene_geometry import (
+                SCENE_GEOMETRY_ASSETS,
+                VIRTUAL_LOS_LAYERS,
+                read_scene_geometry_valid_mask,
+            )
+
+            if self.name in (*SCENE_GEOMETRY_ASSETS, *VIRTUAL_LOS_LAYERS):
+                from faninsar.io.storage.scene_store import CoregisteredSceneStore
+
+                mask = read_scene_geometry_valid_mask(
+                    CoregisteredSceneStore.open(self._product.path)
+                )
+                if local is not None:
+                    mask = mask[local[0] : local[1], local[2] : local[3]]
+                return mask
             mask = self._read("valid_mask", window=local)
             if mask.dtype != np.bool_:
                 reject_invalid_state("layer valid_mask must have boolean dtype")

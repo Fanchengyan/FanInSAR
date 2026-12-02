@@ -124,6 +124,10 @@ _RETIRED_ALIASES = {
     "burst": _BURST_AXIS,
 }
 
+_DEFAULT_IFG_FLOAT_DTYPE = np.dtype(np.float32)
+_DEFAULT_IFG_COMPLEX_DTYPE = np.dtype(np.complex64)
+_DEFAULT_IFG_LABEL_DTYPE = np.dtype(np.uint32)
+
 
 def _finite_support(values: np.ndarray) -> np.ndarray:
     """Return the finiteness fallback support of one sample array."""
@@ -1276,6 +1280,7 @@ def _scene_geometry_sources(
 ) -> tuple[dict[str, _ObservationSource], dict[str, _VariableSpec]]:
     """Return committed Reference geometry and LOS sources without materializing."""
     from faninsar.io.storage.product import open_product
+    from faninsar.io.storage.scene_geometry import SCENE_GEOMETRY_VALID_MASK_ASSET
     from faninsar.io.storage.scene_store import SCENE_KIND
 
     reference = stack.reference_scene
@@ -1284,6 +1289,11 @@ def _scene_geometry_sources(
     view = provider._bound(reference)
     committed = set(view.layers)
     product = open_product(reference.root, kind=SCENE_KIND)
+    if SCENE_GEOMETRY_VALID_MASK_ASSET not in product.assets:
+        return {}, {}
+    support_layer = view._layer(
+        SCENE_GEOMETRY_VALID_MASK_ASSET, AssetKind.LABEL, _full_grid=True
+    )
     sources: dict[str, _ObservationSource] = {}
     specs: dict[str, _VariableSpec] = {}
     for name in _SCENE_GEOMETRY_NAMES:
@@ -1291,10 +1301,11 @@ def _scene_geometry_sources(
             continue
         asset_kind = AssetKind.LABEL if name == "geom_flags" else AssetKind.LOS
         layer = view._layer(name, asset_kind, _full_grid=True)
-        dtype = np.dtype(np.int32) if name == "geom_flags" else np.dtype(np.float32)
-        fill = np.int32(-1) if name == "geom_flags" else np.float32(np.nan)
+        dtype = np.dtype(np.uint8) if name == "geom_flags" else np.dtype(np.float64)
+        fill = dtype.type(0) if name == "geom_flags" else dtype.type(np.nan)
         sources[name] = _ObservationSource(
             layer=layer,
+            support_layer=support_layer,
             product=product,
             shape=frame.shape,
             origin=(0, 0),
@@ -1760,23 +1771,29 @@ class IndexedSceneCollection(IndexedCollection):
 # ---------------------------------------------------------------------------
 
 
-def _ifg_specs(available: Iterable[str]) -> dict[str, _VariableSpec]:
+def _ifg_specs(
+    available: Iterable[str],
+    *,
+    float_dtype: np.dtype[Any] = _DEFAULT_IFG_FLOAT_DTYPE,
+    complex_dtype: np.dtype[Any] = _DEFAULT_IFG_COMPLEX_DTYPE,
+    label_dtype: np.dtype[Any] = _DEFAULT_IFG_LABEL_DTYPE,
+) -> dict[str, _VariableSpec]:
     """Return IFG variable specs present in the committed union."""
     available = set(available)
     specs = {
         "complex": _VariableSpec(
-            np.dtype(np.complex64),
-            np.complex64(np.nan + 1j * np.nan),
+            complex_dtype,
+            complex_dtype.type(np.nan + 1j * np.nan),
             {"long_name": "Complex interferogram", "units": "1"},
         ),
         "wrapped_phase": _VariableSpec(
-            np.dtype(np.float32),
-            np.float32(np.nan),
+            float_dtype,
+            float_dtype.type(np.nan),
             {"long_name": "Wrapped phase", "units": "rad"},
         ),
         "amplitude": _VariableSpec(
-            np.dtype(np.float32),
-            np.float32(np.nan),
+            float_dtype,
+            float_dtype.type(np.nan),
             {
                 "long_name": "Interferogram amplitude",
                 "units": "1",
@@ -1787,25 +1804,29 @@ def _ifg_specs(available: Iterable[str]) -> dict[str, _VariableSpec]:
             np.dtype(np.bool_), False, {"long_name": "Valid pixel mask"}
         ),
     }
+    if float_dtype.kind != "f" or complex_dtype.kind != "c":
+        reject_invalid_state("IFG collection dtypes must be floating and complex")
+    if label_dtype.kind != "u":
+        reject_invalid_state("connected-component collection dtype must be unsigned")
     optional = {
-        "coherence": (np.dtype(np.float32), np.float32(np.nan), {"units": "1"}),
-        "unwrapped_phase": (np.dtype(np.float32), np.float32(np.nan), {"units": "rad"}),
+        "coherence": (float_dtype, float_dtype.type(np.nan), {"units": "1"}),
+        "unwrapped_phase": (float_dtype, float_dtype.type(np.nan), {"units": "rad"}),
         "connected_components": (
-            np.dtype(np.int32),
-            np.int32(-1),
+            label_dtype,
+            label_dtype.type(0),
             {"long_name": "connected component labels"},
         ),
         "complex_ion": (
-            np.dtype(np.complex64),
-            np.complex64(np.nan + 1j * np.nan),
+            complex_dtype,
+            complex_dtype.type(np.nan + 1j * np.nan),
             {"units": "1"},
         ),
-        "wrapped_ion": (np.dtype(np.float32), np.float32(np.nan), {"units": "rad"}),
-        "amplitude_ion": (np.dtype(np.float32), np.float32(np.nan), {"units": "1"}),
-        "unwrapped_ion": (np.dtype(np.float32), np.float32(np.nan), {"units": "rad"}),
+        "wrapped_ion": (float_dtype, float_dtype.type(np.nan), {"units": "rad"}),
+        "amplitude_ion": (float_dtype, float_dtype.type(np.nan), {"units": "1"}),
+        "unwrapped_ion": (float_dtype, float_dtype.type(np.nan), {"units": "rad"}),
         "connected_components_ion": (
-            np.dtype(np.int32),
-            np.int32(-1),
+            label_dtype,
+            label_dtype.type(0),
             {"long_name": "ion connected component labels"},
         ),
     }
@@ -1816,28 +1837,91 @@ def _ifg_specs(available: Iterable[str]) -> dict[str, _VariableSpec]:
     return specs
 
 
+def _source_label_dtype(
+    sources: Mapping[str, Mapping[ObservationKey, _ObservationSource | None]],
+) -> np.dtype[Any]:
+    """Return the widest label dtype declared by the selected native assets."""
+    widest = _DEFAULT_IFG_LABEL_DTYPE
+    for name in ("connected_components", "connected_components_ion"):
+        for source in sources.get(name, {}).values():
+            if source is None or source.layer is None:
+                continue
+            asset = source.layer._product.assets.get(source.layer.name)
+            if not isinstance(asset, Mapping):
+                reject_invalid_state(f"native {name} asset metadata is invalid")
+            declared = asset.get("faninsar:dtype")
+            if declared is None:
+                reject_invalid_state(
+                    f"native {name} asset has no declared dtype; regenerate the product"
+                )
+            try:
+                dtype = np.dtype(declared)
+            except TypeError:
+                reject_invalid_state(f"native {name} asset declares an invalid dtype")
+            if dtype.kind != "u":
+                reject_invalid_state(f"native {name} asset dtype must be unsigned")
+            if dtype.itemsize > widest.itemsize:
+                widest = dtype
+    return widest
+
+
+def _source_value_dtypes(
+    sources: Mapping[str, Mapping[ObservationKey, _ObservationSource | None]],
+) -> tuple[np.dtype[Any], np.dtype[Any]]:
+    """Return collection dtypes without narrowing declared native assets."""
+    float_dtype = _DEFAULT_IFG_FLOAT_DTYPE
+    complex_dtype = _DEFAULT_IFG_COMPLEX_DTYPE
+    for name, source_map in sources.items():
+        if name in {"valid_mask", "connected_components", "connected_components_ion"}:
+            continue
+        for source in source_map.values():
+            if source is None:
+                continue
+            layer = source.layer or source.base
+            if layer is None:
+                continue
+            asset = layer._product.assets.get(layer.name)
+            if not isinstance(asset, Mapping):
+                continue
+            declared = asset.get("faninsar:dtype")
+            if declared is None:
+                continue
+            try:
+                dtype = np.dtype(declared)
+            except TypeError:
+                reject_invalid_state(f"native {name} asset declares an invalid dtype")
+            if dtype.kind == "c":
+                complex_dtype = np.promote_types(complex_dtype, dtype)
+                candidate = np.empty((), dtype=dtype).real.dtype
+                float_dtype = np.promote_types(float_dtype, candidate)
+            elif dtype.kind == "f":
+                float_dtype = np.promote_types(float_dtype, dtype)
+    return np.dtype(float_dtype), np.dtype(complex_dtype)
+
+
 def _product_support_layer(
     product: Product,
     *,
+    name: str = "valid_mask",
     shape: tuple[int, int],
     origin: tuple[int, int],
     crs: str | None,
     multilook: Any,
     upstream: tuple[Product, ...] = (),
 ) -> ProductLayer | None:
-    """Return one product's own committed ``valid_mask`` layer, if present.
+    """Return one product's own committed support layer, if present.
 
     The mask belongs to the product that owns the variable, never the parent
     IFG or a sibling correction product.  :class:`ProductLayer` keeps its
     dtype validation, so a malformed label mask fails instead of being cast.
     """
-    if "valid_mask" not in product.assets:
+    if name not in product.assets:
         return None
     from faninsar.interferograms.layers import ProductLayer
 
     return ProductLayer(
         product,
-        "valid_mask",
+        name,
         AssetKind.LABEL,
         shape,
         multilook,
@@ -1910,10 +1994,28 @@ def _ifg_source(
         "connected_components_ion": None,
     }
     if "coherence" in available:
+        coherence_asset = product.assets.get("coherence", {})
+        coherence_mask = (
+            coherence_asset.get("faninsar:valid_mask", "valid_mask")
+            if isinstance(coherence_asset, Mapping)
+            else "valid_mask"
+        )
+        if not isinstance(coherence_mask, str):
+            reject_invalid_state("coherence support binding must name a mask asset")
+        coherence_support = _product_support_layer(
+            product,
+            name=coherence_mask,
+            shape=shape,
+            origin=origin,
+            crs=crs,
+            multilook=layers.multilook,
+        )
+        if coherence_support is None:
+            reject_invalid_state("coherence product has no authoritative valid_mask")
         sources["coherence"] = _ObservationSource(
             layer=layers.coherence,
             base=complex_layer,
-            support_layer=support_layer,
+            support_layer=coherence_support,
             support_base=complex_layer,
             **common,
         )
@@ -1943,15 +2045,19 @@ def _ifg_source(
             multilook=layers.multilook,
             upstream=(product,),
         )
+        if unwrap_support is None:
+            reject_invalid_state(
+                "unwrap product has no authoritative valid_mask; regenerate the product"
+            )
         sources["unwrapped_phase"] = _ObservationSource(
             layer=unwrap_layer,
-            support_layer=unwrap_support or support_layer,
+            support_layer=unwrap_support,
             support_base=complex_layer,
             **{**common, "product": unwrap_layer._product},
         )
         sources["connected_components"] = _ObservationSource(
             layer=label_layer,
-            support_layer=unwrap_support or support_layer,
+            support_layer=unwrap_support,
             support_base=complex_layer,
             **{**common, "product": label_layer._product},
         )
@@ -2003,16 +2109,20 @@ def _ifg_source(
                 multilook=layers.multilook,
                 upstream=(ion_product, product),
             )
-            unwrap_support = ion_unwrap_support or ion_support or support_layer
+            if ion_unwrap_support is None:
+                reject_invalid_state(
+                    "ion unwrap product has no authoritative valid_mask; "
+                    "regenerate the product"
+                )
             sources["unwrapped_ion"] = _ObservationSource(
                 layer=ion_unwrap,
-                support_layer=unwrap_support,
+                support_layer=ion_unwrap_support,
                 support_base=ion_complex,
                 **{**common, "product": ion_unwrap._product},
             )
             sources["connected_components_ion"] = _ObservationSource(
                 layer=ion_labels,
-                support_layer=unwrap_support,
+                support_layer=ion_unwrap_support,
                 support_base=ion_complex,
                 **{**common, "product": ion_labels._product},
             )
@@ -2219,7 +2329,13 @@ def _build_burst_interferogram_collection(
         for label in pair_labels
         for burst_key in burst_keys
     }
-    specs = _ifg_specs(present)
+    float_dtype, complex_dtype = _source_value_dtypes(sources)
+    specs = _ifg_specs(
+        present,
+        float_dtype=float_dtype,
+        complex_dtype=complex_dtype,
+        label_dtype=_source_label_dtype(sources),
+    )
     obs_keys = [(label, burst_key) for label in pair_labels for burst_key in burst_keys]
     collection = IndexedInterferogramCollection.__new__(IndexedInterferogramCollection)
     IndexedCollection.__init__(
@@ -2351,7 +2467,13 @@ def _build_merged_interferogram_collection(
         "representation": "merged",
         "timezone": "UTC",
     }
-    specs = _ifg_specs(presence)
+    float_dtype, complex_dtype = _source_value_dtypes(sources)
+    specs = _ifg_specs(
+        presence,
+        float_dtype=float_dtype,
+        complex_dtype=complex_dtype,
+        label_dtype=_source_label_dtype(sources),
+    )
     coords = _ifg_pair_coords(pairs, stack.reference, frame)
     provenance_records = {
         key: {"source_write_id": product.write_id} for key, product in products.items()
@@ -2482,7 +2604,13 @@ def build_interferogram_collection(
                 presence[name] = [False] * len(labels)
             sources[name][(label,)] = source
             presence[name][index] = True
-    specs = _ifg_specs(presence)
+    float_dtype, complex_dtype = _source_value_dtypes(sources)
+    specs = _ifg_specs(
+        presence,
+        float_dtype=float_dtype,
+        complex_dtype=complex_dtype,
+        label_dtype=_source_label_dtype(sources),
+    )
     frame = _SpatialFrame(
         shape=tuple(first.shape),
         domain=first.domain,

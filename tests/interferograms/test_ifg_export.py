@@ -166,6 +166,49 @@ def test_ifg_view_custom_mask_is_additional_exclusion(tmp_path: Path) -> None:
     assert embedded[1, 1]
 
 
+def test_selected_uint64_components_keep_exact_labels_through_cog(
+    tmp_path: Path,
+) -> None:
+    """A selected public leaf and its COG retain labels above float precision."""
+    import rasterio
+
+    from faninsar.io.storage.ifg_store import (
+        InterferogramArtifactStore,
+        write_unwrapped_artifact,
+    )
+
+    stack = _ifg_stack(tmp_path)
+    store = InterferogramArtifactStore.open(_pair_product_dir(stack))
+    labels = np.zeros(SHAPE, dtype=np.uint64)
+    labels[0, 0] = np.uint64(2**53 + 1)
+    support = np.ones(SHAPE, dtype=bool)
+    support[0, 1] = False
+    product = write_unwrapped_artifact(
+        store.root,
+        unwrapped_phase=np.zeros(SHAPE, dtype=np.float32),
+        connected_components=labels,
+        method="test",
+        method_parameters={},
+        ifg_manifest_digest=store.write_id,
+        extra_layers={"valid_mask": support},
+    )
+
+    assert product.assets["connected_components"]["faninsar:dtype"] == "uint64"
+    selected = _public_pair(stack)[["connected_components", "valid_mask"]]
+    components = selected.connected_components
+    component_support = components.valid_mask
+    assert components.dtype == np.dtype(np.uint64)
+    assert components.values[0, 0] == np.uint64(2**53 + 1)
+    assert component_support.values[0, 0]
+    assert not component_support.values[0, 1]
+
+    report = selected[["connected_components"]].fis.to_cog(path=tmp_path / "export")
+    with rasterio.open(report.paths[0]) as dataset:
+        assert dataset.dtypes == ("uint64",)
+        assert dataset.read(1)[0, 0] == np.uint64(2**53 + 1)
+        assert not dataset.read_masks(1).astype(bool)[0, 1]
+
+
 def test_ifg_view_missing_optional_is_not_a_public_data_var(tmp_path: Path) -> None:
     """Uncommitted unwrap is absent from public data_vars, not a silent export."""
     stack = _ifg_stack(tmp_path)

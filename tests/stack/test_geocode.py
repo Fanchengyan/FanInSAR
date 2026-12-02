@@ -893,30 +893,33 @@ def test_unwrapped_support_follows_persisted_valid_mask(stack: Stack) -> None:
     labels = stack.geocode(
         stack._interferogram_provider()["20240101_20240113"].connected_components
     )
-    assert labels.values.dtype == np.int32
+    assert labels.values.dtype == np.uint8
     assert not labels.valid.any()
 
 
-def test_unwrapped_valid_mask_true_geocodes_regardless_of_labels(
+def test_unwrapped_valid_zero_and_masked_zero_geocode_by_explicit_support(
     stack: Stack,
 ) -> None:
-    """A True valid_mask pixel geocodes even when the component label is -1."""
+    """Component zero remains valid only where the explicit mask permits it."""
     from faninsar.io.storage.ifg_store import write_unwrapped_artifact
 
     store = _write_ifg(stack)
     write_unwrapped_artifact(
         store.root,
-        unwrapped_phase=np.full(RADAR_SHAPE, 9.0, dtype=np.float32),
-        connected_components=np.full(RADAR_SHAPE, -1, dtype=np.int32),
+        unwrapped_phase=np.zeros(RADAR_SHAPE, dtype=np.float32),
+        connected_components=np.zeros(RADAR_SHAPE, dtype=np.int32),
         method="test",
         method_parameters={},
         ifg_manifest_digest=store.write_id,
-        extra_layers={"valid_mask": np.ones(RADAR_SHAPE, dtype=bool)},
+        extra_layers={
+            "valid_mask": np.indices(RADAR_SHAPE)[1] < RADAR_SHAPE[1] // 2
+        },
     )
     unwrapped = stack._interferogram_provider()["20240101_20240113"].unwrapped_phase
     raster = stack.geocode(unwrapped)
     assert raster.valid.any()
-    np.testing.assert_allclose(raster.values[raster.valid], 9.0, atol=1e-5)
+    assert (~raster.valid).any()
+    np.testing.assert_allclose(raster.values[raster.valid], 0.0, atol=1e-5)
 
 
 def test_layer_values_are_detached_from_committed_provenance(stack: Stack) -> None:
@@ -1473,7 +1476,7 @@ def test_bound_layer_geocode_routes_unwrap_layers_to_their_product(
     assert (store.unwrap_root / "geocoded" / "unwrapped_phase" / "item.json").is_file()
 
     labels = ifg.connected_components.geocode()
-    assert labels.values.dtype == np.uint32
+    assert labels.values.dtype == np.uint8
     assert labels.valid.any()
 
 
