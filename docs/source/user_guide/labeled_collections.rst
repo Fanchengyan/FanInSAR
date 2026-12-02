@@ -277,7 +277,11 @@ scale multiplies output pixels and requires a Bokeh-compatible browser and
 Selenium. The exported PNG contains the imagery and its legends without the
 controls. The Export tab downloads a PNG through the browser; Python callers
 can also use ``explorer.export_png(path, scale_factor=2)`` to write locally. Matplotlib figure size is measured in inches and export density in
-DPI. These settings do not change source sampling. Changing colors
+DPI. New Matplotlib figures default to 300 DPI; pass ``figsize=(width, height)``
+and ``dpi=...`` to set the initial output size and density. Interactive
+notebook and desktop controls use a stable screen preview, while Figure settings
+change the saved output. A supplied ``ax`` keeps its existing figure settings.
+These settings do not change source sampling. Changing colors
 uses the displayed frame and does not reread the source. Wrapped phase and
 coherence have fixed role-aware limits; other automatic comparison limits
 remain locked per variable unless the user chooses per-frame scaling.

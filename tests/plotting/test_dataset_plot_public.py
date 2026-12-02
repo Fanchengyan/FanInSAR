@@ -246,7 +246,7 @@ def test_desktop_catalog_can_filter_and_select_a_panel():
 
 
 def test_notebook_export_uses_dpi_set_through_widgets(monkeypatch):
-    """Notebook download and preview use the DPI selected in figure settings."""
+    """Notebook previews stay screen-sized while downloads use output settings."""
     import base64
     import io
 
@@ -266,7 +266,7 @@ def test_notebook_export_uses_dpi_set_through_widgets(monkeypatch):
     plot = ds.plot(interactive=True, figsize=(5, 4), dpi=90)
     try:
         with Image.open(io.BytesIO(plot._image_widget.value)) as image:
-            assert image.size == (450, 360)
+            assert image.size == (800, 500)
         plot._width_widget.value = 8
         plot._height_widget.value = 6
         plot._dpi_widget.value = 120
@@ -277,7 +277,13 @@ def test_notebook_export_uses_dpi_set_through_widgets(monkeypatch):
             and c.description == "Apply figure settings"
         ).click()
         with Image.open(io.BytesIO(plot._image_widget.value)) as image:
-            assert image.size == (960, 720)
+            assert image.size == (800, 500)
+        assert tuple(plot.figure.get_size_inches()) == (8, 5)
+        out = io.BytesIO()
+        plot.figure.savefig(out, format="png", dpi=200)
+        with Image.open(out) as image:
+            assert image.size == (1600, 1200)
+        assert tuple(plot.figure.get_size_inches()) == (8, 5)
         next(
             c
             for c in plot._controls

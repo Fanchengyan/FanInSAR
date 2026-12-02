@@ -114,11 +114,19 @@ class DatasetPlot:
         )
         self.widget = None
         self._desktop_output_size = None
+        self._notebook_output_size = None
         if figsize is None and provided_ax is None:
             if self._interactive and not self._notebook and not noninteractive:
                 figsize = (10, 7)
             elif len(frames) > 1:
                 figsize = (10, 5)
+        if self._notebook and self._interactive and provided_ax is None:
+            self._notebook_output_size = tuple(
+                figsize or mpl.rcParams["figure.figsize"]
+            )
+            figsize, screen_dpi = (8, 5), 100
+        else:
+            screen_dpi = dpi
         if provided_ax is not None:
             self.ax = provided_ax
             self.figure = provided_ax.figure
@@ -126,11 +134,11 @@ class DatasetPlot:
             import matplotlib.pyplot as plt
 
             with plt.ioff():
-                self.figure, self.ax = plt.subplots(figsize=figsize, dpi=dpi)
+                self.figure, self.ax = plt.subplots(figsize=figsize, dpi=screen_dpi)
         elif self._notebook or not self._interactive or noninteractive:
             from matplotlib.backends.backend_agg import FigureCanvasAgg
 
-            self.figure = Figure(figsize=figsize, dpi=dpi)
+            self.figure = Figure(figsize=figsize, dpi=screen_dpi)
             FigureCanvasAgg(self.figure)
             self.ax = self.figure.subplots()
         else:
@@ -141,6 +149,22 @@ class DatasetPlot:
         # Matplotlib may multiply figure.dpi by the backend device pixel ratio.
         # Preserve the logical DPI chosen by the caller or in the controls.
         self._export_dpi = float(dpi if dpi is not None else self.figure._original_dpi)
+        if self._notebook_output_size is not None:
+            self._notebook_print_figure = self.figure.canvas.print_figure
+
+            def save_notebook_plot(*args: Any, **kwargs: Any) -> Any:
+                screen_size = self.figure.get_size_inches().copy()
+                try:
+                    self.figure.set_size_inches(
+                        *self._notebook_output_size, forward=False
+                    )
+                    if kwargs.get("dpi") in (None, "figure"):
+                        kwargs["dpi"] = self._export_dpi
+                    return self._notebook_print_figure(*args, **kwargs)
+                finally:
+                    self.figure.set_size_inches(*screen_size, forward=False)
+
+            self.figure.canvas.print_figure = save_notebook_plot
         self.image = None
         self.hist_colorbar = None
         self._overflow = self.figure.text(
@@ -477,7 +501,10 @@ class DatasetPlot:
     def _refresh_image_widget(self) -> None:
         if getattr(self, "_image_widget", None) is not None:
             buf = io.BytesIO()
-            self.figure.savefig(buf, format="png", dpi=self._export_dpi)
+            if self._notebook_output_size is not None:
+                self._notebook_print_figure(buf, format="png", dpi=100)
+            else:
+                self.figure.savefig(buf, format="png", dpi=self._export_dpi)
             self._image_widget.value = buf.getvalue()
 
     def _apply(self, method: str, *args: Any, **kwargs: Any) -> None:
@@ -625,10 +652,16 @@ class DatasetPlot:
             options=["common", "per_image"], description="Reference"
         )
         self._width_widget = widgets.FloatText(
-            value=float(self.figure.get_figwidth()), description="Width (in)"
+            value=float(
+                (self._notebook_output_size or self.figure.get_size_inches())[0]
+            ),
+            description="Width (in)",
         )
         self._height_widget = widgets.FloatText(
-            value=float(self.figure.get_figheight()), description="Height (in)"
+            value=float(
+                (self._notebook_output_size or self.figure.get_size_inches())[1]
+            ),
+            description="Height (in)",
         )
         self._dpi_widget = widgets.FloatText(value=self._export_dpi, description="DPI")
         self._image_widget = None
@@ -860,11 +893,17 @@ class DatasetPlot:
             )
 
         def resize(_button: Any) -> None:
-            self.figure.set_size_inches(
-                self._width_widget.value, self._height_widget.value
-            )
-            self._export_dpi = float(self._dpi_widget.value)
-            self.figure.set_dpi(self._export_dpi)
+            size = (float(self._width_widget.value), float(self._height_widget.value))
+            dpi = float(self._dpi_widget.value)
+            if any(value <= 0 for value in size) or dpi <= 0:
+                self._message.value = "Output size and DPI must be positive"
+                return
+            if self._notebook_output_size is None:
+                self.figure.set_size_inches(*size)
+                self.figure.set_dpi(dpi)
+            else:
+                self._notebook_output_size = size
+            self._export_dpi = dpi
             self.figure.canvas.draw_idle()
             self._layout_notebook_panels()
             self._refresh_image_widget()
@@ -1090,26 +1129,13 @@ class DatasetPlot:
         """Align compact control columns to the current image axes in CSS pixels."""
         if not hasattr(self, "_panel_controls"):
             return
-        width = 800.0
-        centers = [
-            width * (index + 0.5) / len(self.axes) for index in range(len(self.axes))
-        ]
-        previous_right = 0.0
-        for index, center in enumerate(centers):
-            left = 0.0 if index == 0 else (centers[index - 1] + center) / 2
-            right = (
-                width
-                if index == len(centers) - 1
-                else (center + centers[index + 1]) / 2
-            )
-            column_width = max(
-                0.0, min(360.0, 2 * (center - left), 2 * (right - center))
-            )
-            start = center - column_width / 2
+        slot_width = 800.0 / len(self.axes)
+        column_width = min(360.0, slot_width)
+        margin = (slot_width - column_width) / 2
+        for index in range(len(self.axes)):
             layout = self._panel_controls[index]["box"].layout
             layout.width = f"{column_width:.3f}px"
-            layout.margin = f"0 0 0 {max(0.0, start - previous_right):.3f}px"
-            previous_right = start + column_width
+            layout.margin = f"0 0 0 {margin if index == 0 else 2 * margin:.3f}px"
 
     def _png(self) -> bytes:
         buf = io.BytesIO()
@@ -1802,6 +1828,8 @@ class DatasetPlot:
         if self._closed:
             return
         self._closed = True
+        if hasattr(self, "_notebook_print_figure"):
+            self.figure.canvas.print_figure = self._notebook_print_figure
         if hasattr(self, "_desktop_print_figure"):
             self.figure.canvas.print_figure = self._desktop_print_figure
             self.figure.canvas.mpl_disconnect(self._desktop_resize_id)
