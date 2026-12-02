@@ -215,31 +215,38 @@ def recover_interrupted_products(root: Path) -> None:
     while pending:
         directory = pending.pop()
         try:
-            entries = list(directory.iterdir())
+            with os.scandir(directory) as scan:
+                entries = list(scan)
         except OSError:
             continue
+        restored = False
         for entry in entries:
             if entry.name.startswith(".") and ".aside-" in entry.name:
                 name, _, identity = entry.name[1:].rpartition(".aside-")
                 if name and is_write_id(identity) and not entry.is_symlink():
                     target = directory / name
                     with target_lock(target):
-                        _restore_aside_if_missing(target)
-        try:
-            entries = list(directory.iterdir())
-        except OSError:
-            continue
-        pruned = _asset_directory_names(directory / ITEM_NAME)
+                        if Path(entry.path).exists():
+                            missing = not target.exists() and not target.is_symlink()
+                            _prepare_target(target)
+                            restored |= missing and target.exists()
+        if restored:
+            try:
+                with os.scandir(directory) as scan:
+                    entries = list(scan)
+            except OSError:
+                continue
+        has_item = any(entry.name == ITEM_NAME for entry in entries)
+        pruned = _asset_directory_names(directory / ITEM_NAME) if has_item else ()
         for entry in entries:
             if (
                 entry.name.startswith(".")
                 or entry.name in pruned
                 or entry.name in _PRUNED_DIRECTORY_NAMES
-                or entry.is_symlink()
             ):
                 continue
-            if entry.is_dir():
-                pending.append(entry)
+            if entry.is_dir(follow_symlinks=False):
+                pending.append(Path(entry.path))
 
 
 @dataclass(frozen=True, slots=True)

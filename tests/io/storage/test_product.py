@@ -107,7 +107,9 @@ def test_crash_before_item_leaves_no_product(tmp_path: Path) -> None:
         properties={},
         write_payloads=_write_arrays({"a": np.ones((1, 1), dtype=np.float32)}),
     )
-    assert sorted(path.name for path in tmp_path.iterdir()) == ["p"]
+    assert [
+        path.name for path in tmp_path.iterdir() if not path.name.startswith(".")
+    ] == ["p"]
 
 
 def test_crash_after_aside_keeps_old_product_discoverable(tmp_path: Path) -> None:
@@ -433,10 +435,16 @@ def _killed_switch_writer(target: Path, switched: object) -> None:
         writer.commit({})
 
 
-def test_same_target_writers_serialize_across_processes(tmp_path: Path) -> None:
+def test_same_target_writers_serialize_across_processes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A second writer cannot remove the first writer's active staging tree."""
     import multiprocessing
 
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".cache").write_text("unavailable", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
     context = multiprocessing.get_context("spawn")
     first_entered = context.Event()
     second_entered = context.Event()
@@ -468,12 +476,18 @@ def test_same_target_writers_serialize_across_processes(tmp_path: Path) -> None:
                 process.join()
 
 
-def test_recovery_after_process_killed_mid_switch(tmp_path: Path) -> None:
+def test_recovery_after_process_killed_mid_switch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Reconciliation restores the last product after a killed writer."""
     import multiprocessing
 
     from faninsar.io.storage.product import recover_interrupted_products
 
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".cache").write_text("unavailable", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
     target = tmp_path / "p"
     with ProductWriter(target, kind="x") as writer:
         previous = writer.commit({})
@@ -488,6 +502,7 @@ def test_recovery_after_process_killed_mid_switch(tmp_path: Path) -> None:
         assert not target.exists()
         recover_interrupted_products(tmp_path)
         assert open_product(target).write_id == previous.write_id
+        assert not (tmp_path / ".p.tmp").exists()
     finally:
         if process.is_alive():
             process.kill()
@@ -510,3 +525,57 @@ def test_recovery_skips_registered_payload_trees(tmp_path: Path) -> None:
     recover_interrupted_products(tmp_path)
     assert fake_aside.exists()
     assert not (fake_aside.parent / "nested").exists()
+
+
+def test_real_scene_commits_when_home_cache_is_unavailable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A broken derived cache does not prevent a real scene write."""
+    from faninsar.io.storage.scene_store import write_scene
+
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".cache").write_text("unavailable", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "stack.json").write_text("{}", encoding="utf-8")
+    write_scene(
+        workspace / "ref",
+        date_id="20240101",
+        reference_id="20240101",
+        domain="radar",
+        units=[
+            {
+                "tag": "IW1_b0",
+                "payload": np.ones((2, 3), dtype=np.complex64),
+                "row_origin": 0,
+                "col_origin": 0,
+            }
+        ],
+    )
+    assert open_product(workspace / "ref").kind == "scene"
+
+
+def test_recovery_of_unchanged_tree_creates_no_lock(tmp_path: Path) -> None:
+    """Read-only discovery does not create a lock for existing products."""
+    from faninsar.io.storage.product import recover_interrupted_products
+
+    (tmp_path / "directory").mkdir()
+    recover_interrupted_products(tmp_path)
+    assert [path.name for path in tmp_path.iterdir()] == ["directory"]
+
+
+def test_target_lock_rejects_symlink(tmp_path: Path) -> None:
+    """A pre-existing symlink cannot redirect a writer's lock open."""
+    import hashlib
+
+    target = tmp_path / "p"
+    key = hashlib.sha256(os.fsencode(target.name)).hexdigest()
+    victim = tmp_path / "victim"
+    victim.write_text("keep", encoding="utf-8")
+    (tmp_path / f".faninsar-lock-{key}").symlink_to(victim)
+    with pytest.raises(OSError):
+        ProductWriter(target, kind="x")
+    assert victim.read_text(encoding="utf-8") == "keep"
+    assert not target.exists()
