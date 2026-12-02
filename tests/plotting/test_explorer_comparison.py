@@ -330,8 +330,8 @@ def test_export_uses_selected_layout_and_omits_blank_panels(
         viewer.close()
 
 
-def test_removing_anchor_before_filling_blank_detaches_old_ranges() -> None:
-    """A pending survivor takes ownership of its ranges when configured."""
+def test_removing_anchor_before_filling_blank_retargets_shared_ranges() -> None:
+    """A pending survivor retains subscribed ranges and takes their ownership."""
     viewer = DatasetExplorer(FrameModel(_dataset(), variable="phase", ref_points=None))
     try:
         first = viewer._views[0]
@@ -341,8 +341,13 @@ def test_removing_anchor_before_filling_blank_detaches_old_ranges() -> None:
         old_y_range = first.figure.y_range
         first.remove.clicks += 1
         survivor.variable.value = ("coherence", None)
-        assert survivor.figure.x_range is not old_x_range
-        assert survivor.figure.y_range is not old_y_range
+        assert survivor.figure.x_range is old_x_range
+        assert survivor.figure.y_range is old_y_range
+        for axis_range in (old_x_range, old_y_range):
+            assert axis_range.renderers == [survivor.figure.renderers[0]]
+            for callbacks in axis_range.js_property_callbacks.values():
+                for callback in callbacks:
+                    assert callback.args.get("plot") is survivor.figure
         assert survivor.source.data["image"]
     finally:
         viewer.close()

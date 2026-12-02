@@ -877,8 +877,8 @@ class DatasetExplorer:
         self._refresh()
 
     def _reanchor_ranges(self, removed: Any) -> None:
-        """Detach surviving plots from ranges owned by a removed anchor."""
-        from bokeh.models import CustomJS, DataRange1d, Range1d
+        """Retarget shared range callbacks after removing their anchor plot."""
+        from bokeh.models import CustomJS, DataRange1d
 
         survivors = [
             view
@@ -889,42 +889,18 @@ class DatasetExplorer:
         if not survivors:
             return
         anchor_view = next((view for view in survivors if view.geometry), survivors[0])
-        geometry = anchor_view.geometry
         old_x, old_y = removed.figure.x_range, removed.figure.y_range
         anchor = anchor_view.figure
-        if geometry is None:
-            # An empty survivor has no bounds yet; anchor its future data range
-            # to its own image glyph rather than to the removed plot.
-            x_range = DataRange1d(range_padding=0, renderers=[anchor.renderers[0]])
-            y_range = DataRange1d(range_padding=0, renderers=[anchor.renderers[0]])
-        else:
-            left, right, bottom, top = geometry[:4]
-            x_start, x_end = old_x.start, old_x.end
-            y_start, y_end = old_y.start, old_y.end
-            if not all(
-                isinstance(value, Real) and np.isfinite(value)
-                for value in (x_start, x_end)
-            ):
-                x_start, x_end = left, right
-            if not all(
-                isinstance(value, Real) and np.isfinite(value)
-                for value in (y_start, y_end)
-            ):
-                y_start, y_end = bottom, top
-            x_range = Range1d(x_start, x_end, reset_start=left, reset_end=right)
-            y_range = Range1d(y_start, y_end, reset_start=bottom, reset_end=top)
-        for view in survivors:
-            view.figure.x_range = x_range
-            view.figure.y_range = y_range
-        fit_callbacks = old_x.js_property_callbacks.get("change:start", [])
-        if fit_callbacks:
-            template = fit_callbacks[0]
-            fit = CustomJS(
-                args={"plot": anchor}, code=template.code, module=template.module
-            )
-            for axis_range in (x_range, y_range):
-                axis_range.js_on_change("start", fit)
-                axis_range.js_on_change("end", fit)
+        # Bokeh plot views subscribe to their initial range objects. Replacing
+        # those objects leaves surviving views listening to the removed ranges,
+        # so keep the shared models and transfer their references instead.
+        for axis_range in (old_x, old_y):
+            if isinstance(axis_range, DataRange1d):
+                axis_range.renderers = [anchor.renderers[0]]
+            for callbacks in axis_range.js_property_callbacks.values():
+                for callback in callbacks:
+                    if callback.args.get("plot") is removed.figure:
+                        callback.args = {**callback.args, "plot": anchor}
         if not anchor.js_property_callbacks.get("change:width"):
             resize_callbacks = removed.figure.js_property_callbacks.get(
                 "change:width", []
