@@ -208,6 +208,13 @@ def build_index(
     for path, supplied in _candidate_paths(root, products):
         candidates.append(_read_candidate(path, root, supplied))
 
+    return _build_from_candidates(root, candidates)
+
+
+def _build_from_candidates(
+    root: Path, candidates: list[_Candidate | IndexExclusion]
+) -> StacIndex:
+    """Build a generation from one validated canonical metadata snapshot."""
     exclusions: list[IndexExclusion] = [
         candidate for candidate in candidates if isinstance(candidate, IndexExclusion)
     ]

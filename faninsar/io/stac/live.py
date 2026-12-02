@@ -20,6 +20,8 @@ from faninsar.io.stac.index import (
     IndexExclusion,
     StacIndex,
     _build_collections,
+    _build_from_candidates,
+    _Candidate,
     _candidate_paths,
     _generation,
     _read_candidate,
@@ -36,12 +38,20 @@ if TYPE_CHECKING:
 
 logger = setup_logger(__name__)
 _sessions: set[Path] = set()
+_indexes: dict[Path, tuple[StacIndex, int]] = {}
 _session_lock = threading.RLock()
+
+
+class _CacheVersionError(ValueError):
+    """A disposable cache was created with an incompatible schema."""
 
 
 def _cache(root: Path) -> Path:
     """Return a private, location-keyed cache directory."""
-    base = Path.home() / ".cache" / "faninsar" / "stac-live"
+    cache_home = Path.home() / ".cache"
+    if cache_home.is_symlink():
+        raise OSError(f"refusing symlinked cache directory: {cache_home}")
+    base = cache_home / "faninsar" / "stac-live"
     for directory in (base.parent, base):
         if directory.is_symlink():
             raise OSError(f"refusing symlinked STAC cache: {directory}")
@@ -86,7 +96,7 @@ def _connect(root: Path) -> Iterator[sqlite3.Connection]:
     version = db.execute("PRAGMA user_version").fetchone()[0]
     if version not in (0, 1):
         db.close()
-        raise ValueError(f"unsupported STAC cache version: {version}")
+        raise _CacheVersionError(f"unsupported STAC cache version: {version}")
     db.executescript("""
         CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS candidates
@@ -102,6 +112,7 @@ def _connect(root: Path) -> Iterator[sqlite3.Connection]:
             (revision INTEGER NOT NULL, id TEXT NOT NULL, value TEXT,
              PRIMARY KEY(revision, id));
         CREATE TABLE IF NOT EXISTS intents (path TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS revisions (revision INTEGER PRIMARY KEY);
         PRAGMA user_version=1;
     """)
     try:
@@ -208,7 +219,12 @@ def _revision(db: sqlite3.Connection) -> int:
     return int(row[0]) if row else 0
 
 
-def _store(root: Path, db: sqlite3.Connection, index: StacIndex, *, full: bool) -> int:
+def _store(
+    db: sqlite3.Connection,
+    index: StacIndex,
+    *,
+    candidates: list[_Candidate | IndexExclusion] | None = None,
+) -> int:
     """Store an authoritative generation and its change log."""
     old = dict(db.execute("SELECT id,value FROM records"))
     new = {record.public_id: _pack(record) for record in index.records}
@@ -243,11 +259,11 @@ def _store(root: Path, db: sqlite3.Connection, index: StacIndex, *, full: bool) 
     db.execute(
         "INSERT OR REPLACE INTO metadata VALUES ('revision',?)", (str(revision),)
     )
-    if full:
+    db.execute("INSERT INTO revisions VALUES (?)", (revision,))
+    if candidates is not None:
         db.execute("DELETE FROM candidates")
         db.execute("DELETE FROM dependencies")
-        for path, supplied in _candidate_paths(root, None):
-            candidate = _read_candidate(path, root, supplied)
+        for candidate in candidates:
             if isinstance(candidate, IndexExclusion):
                 db.execute(
                     "INSERT INTO candidates VALUES (?,?,?,?)",
@@ -289,6 +305,7 @@ def reconcile(
     *,
     builder: Callable[[Path], StacIndex] = build_index,
     _recover: bool = True,
+    _repair: bool = True,
 ) -> tuple[StacIndex, int | None]:
     """Rebuild from canonical metadata and repair disposable publication state.
 
@@ -301,19 +318,53 @@ def reconcile(
 
             recover_interrupted_products(root)
         with _locked(root), _connect(root) as db:
-            index = builder(root)
+            candidates = [
+                _read_candidate(path, root, supplied)
+                for path, supplied in _candidate_paths(root, None)
+            ]
+            index = (
+                _build_from_candidates(root, candidates)
+                if builder is build_index
+                else builder(root)
+            )
             try:
                 previous = _load(root, db) if _revision(db) else None
             except (ValueError, TypeError, KeyError):
                 previous = None
-            revision = _store(root, db, index, full=True)
+            revision = _store(db, index, candidates=candidates)
             _publish(root, previous, index, None)
             db.execute("DELETE FROM intents")
-            with _session_lock:
-                _sessions.add(root)
-            return index, revision
+        with _session_lock:
+            _sessions.add(root)
+            _indexes[root] = (index, revision)
+        return index, revision  # noqa: TRY300
     except Exception as error:
         logger.warning("STAC reconciliation degraded for %s: %s", root, error)
+        code = getattr(error, "sqlite_errorcode", None)
+        if _repair and (
+            isinstance(error, _CacheVersionError)
+            or code in {sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB}
+        ):
+            try:
+                with _locked(root):
+                    directory = _cache(root)
+                    for name in (
+                        "index.sqlite3",
+                        "index.sqlite3-journal",
+                        "index.sqlite3-wal",
+                        "index.sqlite3-shm",
+                    ):
+                        path = directory / name
+                        if path.is_symlink():
+                            raise OSError("refusing symlinked STAC cache file")
+                        path.unlink(missing_ok=True)
+                return reconcile(
+                    root, builder=builder, _recover=_recover, _repair=False
+                )
+            except OSError as repair_error:
+                logger.warning(
+                    "STAC cache repair failed for %s: %s", root, repair_error
+                )
         return builder(root), None
 
 
@@ -332,7 +383,7 @@ def register(root: Path) -> tuple[StacIndex, int | None]:
 def _root(target: Path) -> Path | None:
     """Locate an actual Stack or an explicitly registered service ancestor."""
     target = target.absolute()
-    if any(part.startswith(".") for part in target.parts[1:]):
+    if target.name.startswith("."):
         return None
     for parent in (target, *target.parents):
         marker = parent / "stack.json"
@@ -425,7 +476,13 @@ def _append(root: Path, target: Path) -> None:
         ):
             fallback = True
         else:
-            previous = _load(root, db)
+            cached = _indexes.get(root)
+            if cached is None:
+                previous = _load(root, db)
+            elif cached[1] == _revision(db):
+                previous = cached[0]
+            else:
+                previous, _ = _read_rows(root, db, *cached)
             dependencies: dict[str, Product] = {}
             pending = list(candidate.inputs.values())
             while pending:
@@ -464,7 +521,20 @@ def _append(root: Path, target: Path) -> None:
                     index = _assemble(
                         root, [*previous.records, record], list(previous.exclusions)
                     )
-                    revision = _store(root, db, index, full=False)
+                    revision = max(_revision(db) + 1, time.time_ns())
+                    encoded = _pack(record)
+                    db.execute(
+                        "INSERT INTO records VALUES (?,?)", (record.public_id, encoded)
+                    )
+                    db.execute(
+                        "INSERT INTO changes VALUES (?,?,?)",
+                        (revision, record.public_id, encoded),
+                    )
+                    db.execute(
+                        "INSERT OR REPLACE INTO metadata VALUES ('revision',?)",
+                        (str(revision),),
+                    )
+                    db.execute("INSERT INTO revisions VALUES (?)", (revision,))
                     db.execute(
                         "INSERT INTO candidates VALUES (?,?,?,?)",
                         (
@@ -483,6 +553,39 @@ def _append(root: Path, target: Path) -> None:
                     logger.debug("Published STAC revision %s", revision)
     if fallback:
         reconcile(root, _recover=False)
+    else:
+        with _session_lock:
+            _indexes[root] = (index, revision)
+
+
+def _read_rows(
+    root: Path, db: sqlite3.Connection, previous: StacIndex, revision: int
+) -> tuple[StacIndex, int]:
+    """Apply committed changes to an existing immutable generation."""
+    current = _revision(db)
+    if (
+        not current
+        or revision > current
+        or not db.execute(
+            "SELECT 1 FROM revisions WHERE revision=?", (revision,)
+        ).fetchone()
+    ):
+        raise ValueError("STAC revision unavailable")
+    if revision == current:
+        return previous, current
+    records = {record.public_id: record for record in previous.records}
+    for key, value in db.execute(
+        "SELECT id,value FROM changes WHERE revision>? ORDER BY revision", (revision,)
+    ):
+        if value is None:
+            records.pop(key, None)
+        else:
+            records[key] = _unpack(root, value)
+    exclusions = [
+        IndexExclusion(**json.loads(value))
+        for (value,) in db.execute("SELECT value FROM exclusions")
+    ]
+    return _assemble(root, list(records.values()), exclusions), current
 
 
 def read_changes(
@@ -493,25 +596,9 @@ def read_changes(
     try:
         with _connect(root) as db:
             db.execute("BEGIN")
-            current = _revision(db)
-            if revision is None or not current or revision > current:
+            if revision is None:
                 raise ValueError("STAC revision unavailable")
-            if revision == current:
-                return previous, current
-            records = {record.public_id: record for record in previous.records}
-            for key, value in db.execute(
-                "SELECT id,value FROM changes WHERE revision>? ORDER BY revision",
-                (revision,),
-            ):
-                if value is None:
-                    records.pop(key, None)
-                else:
-                    records[key] = _unpack(root, value)
-            exclusions = [
-                IndexExclusion(**json.loads(value))
-                for (value,) in db.execute("SELECT value FROM exclusions")
-            ]
-            return _assemble(root, list(records.values()), exclusions), current
+            return _read_rows(root, db, previous, revision)
     except Exception as error:
         logger.warning("STAC change feed degraded for %s: %s", root, error)
         return reconcile(root)

@@ -82,3 +82,70 @@ def test_publication_failure_does_not_fail_write(
     with live.publication(root / "second"):
         _scene(root, "second", 2)
     assert (root / "second" / "item.json").is_file()
+
+
+def test_corrupt_cache_is_rebuilt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A corrupt cache is discarded and reconstructed from source metadata."""
+    monkeypatch.setattr(live.Path, "home", lambda: tmp_path / "home")
+    root = tmp_path / "workspace"
+    root.mkdir()
+    _scene(root, "first", 1)
+    cache = live._cache(root)
+    (cache / "index.sqlite3").write_bytes(b"not sqlite")
+    index, revision = live.reconcile(root, _recover=False)
+    assert revision is not None
+    assert index.generation == build_index(root).generation
+    assert (cache / "index.sqlite3").read_bytes().startswith(b"SQLite format 3")
+
+
+def test_append_does_not_discover_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An ordinary append only reads its new receipt and cached dependencies."""
+    monkeypatch.setattr(live.Path, "home", lambda: tmp_path / "home")
+    root = tmp_path / "workspace"
+    root.mkdir()
+    (root / "stack.json").write_text("{}", encoding="utf-8")
+    _scene(root, "first", 1)
+    baseline, revision = live.reconcile(root, _recover=False)
+    assert revision is not None
+
+    def fail_discovery(*_args: Any) -> None:
+        message = "unexpected full discovery"
+        raise AssertionError(message)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(live, "_candidate_paths", fail_discovery)
+        with live.publication(root / "second"):
+            _scene(root, "second", 2)
+    updated, next_revision = live.read_changes(root, baseline, revision)
+    assert next_revision != revision
+    assert updated.generation == build_index(root).generation
+
+
+def test_same_identity_rewrite_and_collision_rebuild(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rewrites and duplicate identities match authoritative exclusions."""
+    monkeypatch.setattr(live.Path, "home", lambda: tmp_path / "home")
+    root = tmp_path / "workspace"
+    root.mkdir()
+    (root / "stack.json").write_text("{}", encoding="utf-8")
+    _scene(root, "first", 1)
+    baseline, revision = live.reconcile(root, _recover=False)
+    item_path = root / "first" / "item.json"
+    with live.publication(root / "first"):
+        item = json.loads(item_path.read_text(encoding="utf-8"))
+        item["properties"]["faninsar:date"] = "20200102"
+        item_path.write_text(json.dumps(item), encoding="utf-8")
+    updated, revision = live.read_changes(root, baseline, revision)
+    expected = build_index(root)
+    assert updated.records[0].as_item() == expected.records[0].as_item()
+    with live.publication(root / "second"):
+        _scene(root, "second", 1)
+    result, _ = live.read_changes(root, updated, revision)
+    expected = build_index(root)
+    assert result.records == expected.records
+    assert result.exclusions == expected.exclusions
