@@ -373,7 +373,11 @@ class _ObservationSource:
             explicit = self._read(self.support_layer, window, fill=False)
             if explicit is None:
                 return np.zeros(_window_shape(window), dtype=bool)
-            return np.asarray(explicit, dtype=bool)
+            if explicit.dtype != np.bool_:
+                reject_invalid_state(
+                    "explicit native support layer must have boolean dtype"
+                )
+            return explicit
         fallback = self._read(
             self.support_base or self.base or self.layer, window, fill=np.nan
         )
@@ -1912,8 +1916,9 @@ def _product_support_layer(
     """Return one product's own committed support layer, if present.
 
     The mask belongs to the product that owns the variable, never the parent
-    IFG or a sibling correction product.  :class:`ProductLayer` keeps its
-    dtype validation, so a malformed label mask fails instead of being cast.
+    IFG or a sibling correction product.  Support dtype validation happens
+    when the layer is read because ``ProductLayer`` intentionally admits
+    integer label categories as well as boolean masks.
     """
     if name not in product.assets:
         return None
