@@ -649,7 +649,7 @@ def estimate_residual_phase_screen_from_unwrapped(
     wrapped field.  The resulting screen is zero-mean over valid samples.
 
     When ``connected_components`` is provided, the fit is restricted to the
-    largest non-zero component so independent unwrap offsets cannot dominate
+    largest supported component so independent unwrap offsets cannot dominate
     the poly and produce a runaway screen.
 
     Model::
