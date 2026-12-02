@@ -444,8 +444,9 @@ def _apply_plot_reference(
     ref_points: object,
     *,
     subtract: bool,
+    window: Window | None = None,
 ) -> tuple[np.ndarray, tuple[np.ndarray, np.ndarray, np.ndarray] | None]:
-    """Subtract a reference mean from a display copy of the full layer."""
+    """Subtract a reference mean from supported displayed samples only."""
     from faninsar.data.reference import (
         mean_offsets,
         sample_at_pixels,
@@ -468,8 +469,14 @@ def _apply_plot_reference(
         return display_values, markers
     selected = select_valid_subsets({"layer": valid}, policy)
     offsets = mean_offsets({"layer": sampled}, selected)
-    referenced = subtract_offsets({"layer": display_values}, offsets)
-    return referenced["layer"], markers
+    display_support = layer._support_mask(window=window)
+    if display_support is None:
+        referenced = subtract_offsets({"layer": display_values}, offsets)
+        return referenced["layer"], markers
+    referenced = np.array(display_values, copy=True)
+    adjusted = subtract_offsets({"layer": referenced[display_support]}, offsets)
+    referenced[display_support] = adjusted["layer"]
+    return referenced, markers
 
 
 def _scatter_reference_markers(
@@ -1801,7 +1808,7 @@ class ProductLayer:
                 values = np.where(mask, values, np.nan)
         subtract = self.asset_kind in _REFERENCE_SUBTRACT_KINDS
         values, markers = _apply_plot_reference(
-            self, values, ref_points, subtract=subtract
+            self, values, ref_points, subtract=subtract, window=read_window
         )
 
         kind = self.asset_kind

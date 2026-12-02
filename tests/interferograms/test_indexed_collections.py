@@ -426,8 +426,8 @@ def test_scene_geo_pixel_centers_and_export_affine(tmp_path: Path) -> None:
     assert store.grid_identity == reference.grid_identity
 
 
-def test_export_reads_raw_values_plus_hidden_support(tmp_path: Path) -> None:
-    """Export keeps finite invalid bytes and the hidden authoritative mask."""
+def test_export_reads_committed_values_plus_hidden_support(tmp_path: Path) -> None:
+    """Export keeps committed invalid NaNs and the authoritative mask."""
     import rasterio
 
     stack = _stack_with_bursts(tmp_path)
@@ -436,9 +436,7 @@ def test_export_reads_raw_values_plus_hidden_support(tmp_path: Path) -> None:
     assert report.complete
     with rasterio.open(report.paths[0]) as dataset:
         np.testing.assert_allclose(dataset.read(1)[0, 0], np.float32(0.0), rtol=1e-6)
-        np.testing.assert_allclose(
-            dataset.read(1)[0, 1], np.float32(abs(9 + 9j)), rtol=1e-6
-        )
+        assert np.isnan(dataset.read(1)[0, 1])
         np.testing.assert_array_equal(
             dataset.dataset_mask()[0, 0:2], np.asarray([255, 0])
         )

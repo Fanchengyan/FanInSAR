@@ -8,20 +8,18 @@ reads without a subset keep the strict planned-set check.
 
 from __future__ import annotations
 
-from tests.support.local_stack import LocalStack
-
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
 
-from faninsar.io.storage import ifg_store
-from faninsar.io.storage.ifg_store import InterferogramArtifactStore, write_ifg_artifact
-from faninsar.io.storage.product import open_product
-from faninsar.missions.s1 import S1Stack
 from faninsar.interferograms.readers.stack import StackInterferogramCollection
+from faninsar.io.storage.ifg_store import InterferogramArtifactStore, write_ifg_artifact
+from faninsar.io.storage.product import Product, open_product
+from faninsar.missions.s1 import S1Stack
 from faninsar.processing.errors import InvalidProcessingStateError
+from tests.support.local_stack import LocalStack
 
 if TYPE_CHECKING:
     from faninsar.stack import Stack
@@ -167,12 +165,12 @@ def test_exists_reads_metadata_only(
     stack, _phase, _coherence = _stack_with_corrupt_other_pair(tmp_path)
     collection = StackInterferogramCollection(stack)
 
-    def boom(_path: object) -> object:
+    def boom(*_args: object, **_kwargs: object) -> object:
         message = "exists must not read raster payloads"
         raise AssertionError(message)
 
     # The check observes only product metadata; any payload read is a bug.
-    monkeypatch.setattr(ifg_store, "read_zarr_array", boom)
+    monkeypatch.setattr(Product, "read", boom)
     assert collection.exists(TARGET, "complex") is True
     assert collection.exists(TARGET, "coherence") is True
     assert collection.exists(TARGET, "wrapped_phase") is True
@@ -187,20 +185,24 @@ def test_open_reads_only_the_target_raster(
     collection = StackInterferogramCollection(stack)
 
     opened: list[Path] = []
-    reads: list[Path] = []
+    reads: list[tuple[Path, str, tuple[int, int, int, int] | None]] = []
     real_open = InterferogramArtifactStore.open
-    real_read = ifg_store.read_zarr_array
+    real_read = Product.read
 
     def recording_open(root: Path) -> InterferogramArtifactStore:
         opened.append(Path(root))
         return real_open(root)
 
-    def recording_read(path: Path) -> np.ndarray:
-        reads.append(Path(path))
-        return real_read(path)
+    def recording_read(
+        product: Product,
+        name: str,
+        window: tuple[int, int, int, int] | None = None,
+    ) -> np.ndarray:
+        reads.append((product.path, name, window))
+        return real_read(product, name, window=window)
 
     monkeypatch.setattr(InterferogramArtifactStore, "open", recording_open)
-    monkeypatch.setattr(ifg_store, "read_zarr_array", recording_read)
+    monkeypatch.setattr(Product, "read", recording_read)
     np.testing.assert_allclose(
         collection.open(TARGET, "complex").values,
         np.exp(1j * phase).astype(np.complex64),
@@ -208,7 +210,7 @@ def test_open_reads_only_the_target_raster(
 
     assert opened == [collection.root / TARGET]
     assert reads
-    assert all(path.is_relative_to(collection.root / TARGET) for path in reads)
+    assert all(path == collection.root / TARGET for path, _name, _window in reads)
 
 
 def test_unknown_pair_is_rejected_without_touching_products(tmp_path: Path) -> None:
@@ -281,20 +283,24 @@ def test_open_stack_explicit_subset_reads_only_selected_pairs(
 
     subset = Pairs.from_names([TARGET, THIRD])
     opened: list[Path] = []
-    reads: list[Path] = []
+    reads: list[tuple[Path, str, tuple[int, int, int, int] | None]] = []
     real_open = InterferogramArtifactStore.open
-    real_read = ifg_store.read_zarr_array
+    real_read = Product.read
 
     def recording_open(root: Path) -> InterferogramArtifactStore:
         opened.append(Path(root))
         return real_open(root)
 
-    def recording_read(path: Path) -> np.ndarray:
-        reads.append(Path(path))
-        return real_read(path)
+    def recording_read(
+        product: Product,
+        name: str,
+        window: tuple[int, int, int, int] | None = None,
+    ) -> np.ndarray:
+        reads.append((product.path, name, window))
+        return real_read(product, name, window=window)
 
     monkeypatch.setattr(InterferogramArtifactStore, "open", recording_open)
-    monkeypatch.setattr(ifg_store, "read_zarr_array", recording_read)
+    monkeypatch.setattr(Product, "read", recording_read)
     opened_data = collection.open_stack("complex", pairs=subset)
 
     expected = np.stack(
@@ -306,9 +312,8 @@ def test_open_stack_explicit_subset_reads_only_selected_pairs(
     assert sorted(path.name for path in opened) == sorted((TARGET, THIRD))
     assert reads
     assert all(
-        path.is_relative_to(collection.root / TARGET)
-        or path.is_relative_to(collection.root / THIRD)
-        for path in reads
+        path in {collection.root / TARGET, collection.root / THIRD}
+        for path, _name, _window in reads
     )
 
     with pytest.raises(InvalidProcessingStateError):
