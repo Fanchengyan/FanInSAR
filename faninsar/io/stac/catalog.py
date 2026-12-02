@@ -14,6 +14,7 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn
+from uuid import uuid4
 
 from faninsar.io.stac import browse
 from faninsar.io.stac.render import (
@@ -25,6 +26,8 @@ from faninsar.io.stac.render import (
 from faninsar.logging import setup_logger
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from faninsar.io.stac.index import StacIndex
 
 __all__ = [
@@ -115,6 +118,209 @@ def write_portable_catalog(
     )
 
 
+def publish_catalog_delta(
+    previous: StacIndex | None,
+    index: StacIndex,
+    *,
+    work_dir: Path,
+    changed_ids: set[str] | None,
+) -> CatalogPersistenceReport:
+    """Update an existing owned portable catalog after a committed mutation.
+
+    The caller serializes publication across processes. A durable intent makes
+    an interrupted sequence recoverable on the next call. When no export exists,
+    this function does not create one.
+    """
+    root = Path(work_dir).expanduser().resolve()
+    catalog = root / "catalog.json"
+    stac = root / "stac"
+    if not root.is_dir():
+        return _failure(index, f"workspace is not a directory: {root}")
+    if not (
+        catalog.exists() or catalog.is_symlink() or stac.exists() or stac.is_symlink()
+    ):
+        return CatalogPersistenceReport(False, False, index.generation, None, None)
+    try:
+        _protect_unowned(root, catalog)
+        if not catalog.is_file() or not stac.is_dir():
+            _reject_unowned("incomplete catalog", catalog)
+        _validate_components(index)
+        if previous is not None:
+            _validate_components(previous)
+        marker = stac / _MARKER_NAME
+        intent = stac / ".faninsar-stac-pending.json"
+        _safe_path(stac, intent)
+        marker_data = json.loads(marker.read_text(encoding="utf-8"))
+        recovery = (
+            previous is None
+            or changed_ids is None
+            or intent.exists()
+            or marker_data.get("generation") != previous.generation
+        )
+        _atomic_document(stac, intent, {"generation": index.generation})
+        affected_families: set[str] | None = None
+        if not recovery:
+            assert previous is not None
+            affected_families = {
+                record.family
+                for snapshot in (previous, index)
+                for record in snapshot.records
+                if record.public_id in changed_ids
+            }
+            old_present = browse.populated(browse.members(previous))
+            new_present = browse.populated(browse.members(index))
+            if (len(old_present) > 1) != (len(new_present) > 1):
+                affected_families = None
+        documents: dict[Path, dict[str, Any]] = {}
+
+        def collect(path: Path, document: dict[str, Any]) -> None:
+            if path != marker:
+                documents[path] = document
+
+        root_doc = _write_views(
+            index,
+            root,
+            stac,
+            emit=collect,
+            item_ids=None if recovery else changed_ids,
+            navigation_families=affected_families,
+        )
+
+        def publication_order(path: Path) -> tuple[int, str]:
+            if path.parent == stac / "items":
+                return (0, str(path))
+            if path.parent == stac / "collections":
+                return (1, str(path))
+            if path.name == "catalog.json":
+                return (3, str(path))
+            return (2, str(path))
+
+        for path in sorted(documents, key=publication_order):
+            _atomic_document(stac, path, documents[path], skip_identical=True)
+        expected = _view_paths(index, stac)
+        if recovery:
+            obsolete = _recovery_files(stac) - expected - {marker, intent}
+        else:
+            assert previous is not None
+            obsolete = _view_paths(previous, stac) - expected - {marker}
+        _atomic_document(stac, marker, _marker_document(index))
+        _atomic_document(root, catalog, root_doc, skip_identical=True)
+        for path in sorted(obsolete):
+            _safe_path(stac, path)
+            if path.is_file():
+                path.unlink()
+                _fsync_directory(path.parent)
+        intent.unlink()
+        _fsync_directory(stac)
+    except Exception as error:
+        logger.warning("portable STAC delta was not persisted: %s", error)
+        return _failure(index, f"portable catalog update failed: {error}")
+    return CatalogPersistenceReport(True, True, index.generation, catalog, None)
+
+
+def _view_paths(index: StacIndex, stac: Path) -> set[Path]:
+    """Describe fixed generated paths without rendering their documents."""
+    members = browse.members(index)
+    present = browse.populated(members)
+    paths = {stac / _MARKER_NAME}
+    paths.update(
+        stac / "items" / f"{record.public_id}.json" for record in index.records
+    )
+    paths.update(
+        stac / "collections" / f"{collection.collection_id}.json"
+        for collection in index.collections
+    )
+    for view in present + (["neutral"] if members["neutral"] else []):
+        if len(present) > 1 and view != "neutral":
+            paths.add(stac / "browse" / view / "catalog.json")
+        for family in {record.family for record in members[view]}:
+            if view == "neutral":
+                paths.add(stac / "catalogs" / f"{family}.json")
+            else:
+                paths.add(stac / "browse" / view / "families" / f"{family}.json")
+    return paths
+
+
+def _validate_components(index: StacIndex) -> None:
+    """Reject identifiers that can escape their fixed document directory."""
+    values = [record.public_id for record in index.records]
+    values += [collection.collection_id for collection in index.collections]
+    values += [record.family for record in index.records]
+    for value in values:
+        if (
+            not value
+            or value in {".", ".."}
+            or Path(value).name != value
+            or "\\" in value
+        ):
+            message = f"unsafe portable catalog identifier: {value!r}"
+            raise ValueError(message)
+
+
+def _safe_path(root: Path, path: Path) -> None:
+    """Reject symlinks and non-directory ancestors within the owned tree."""
+    relative = path.relative_to(root)
+    current = root
+    if current.is_symlink() or not current.is_dir():
+        message = f"unsafe catalog directory: {current}"
+        raise OSError(message)
+    for part in relative.parts:
+        current = current / part
+        if current.is_symlink():
+            message = f"symlink in catalog path: {current}"
+            raise OSError(message)
+        if current != path and current.exists() and not current.is_dir():
+            message = f"invalid catalog directory: {current}"
+            raise OSError(message)
+
+
+def _atomic_document(
+    root: Path, path: Path, document: dict[str, Any], *, skip_identical: bool = False
+) -> None:
+    """Sync and atomically replace a document without following symlinks."""
+    _safe_path(root, path)
+    encoded = (
+        json.dumps(
+            document, allow_nan=False, ensure_ascii=False, indent=2, sort_keys=True
+        )
+        + "\n"
+    ).encode("utf-8")
+    if skip_identical and path.is_file() and path.read_bytes() == encoded:
+        return
+    missing: list[Path] = []
+    directory = path.parent
+    while directory != root and not directory.exists():
+        missing.append(directory)
+        directory = directory.parent
+    for directory in reversed(missing):
+        directory.mkdir()
+        _fsync_directory(directory.parent)
+    _safe_path(root, path)
+    temporary = path.parent / f".faninsar-stac-tmp-{uuid4().hex}"
+    try:
+        with temporary.open("xb") as stream:
+            stream.write(encoded)
+            stream.flush()
+            os.fsync(stream.fileno())
+        _safe_path(root, path)
+        temporary.replace(path)
+        _fsync_directory(path.parent)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _recovery_files(stac: Path) -> set[Path]:
+    """List owned generated documents during a recovery reconciliation."""
+    files: set[Path] = set()
+    for path in stac.rglob("*"):
+        _safe_path(stac, path)
+        if path.is_file() and (
+            path.suffix == ".json" or path.name.startswith(".faninsar-stac-tmp-")
+        ):
+            files.add(path)
+    return files
+
+
 class _UnownedArtifactError(Exception):
     """Internal refusal to replace a catalog artifact this service does not own."""
 
@@ -181,13 +387,23 @@ def _clean_stale(root: Path) -> None:
             _remove(entry)
 
 
-def _write_views(index: StacIndex, root: Path, staging: Path) -> dict[str, Any]:
+def _write_views(
+    index: StacIndex,
+    root: Path,
+    staging: Path,
+    *,
+    emit: Callable[[Path, dict[str, Any]], None] | None = None,
+    item_ids: set[str] | None = None,
+    navigation_families: set[str] | None = None,
+) -> dict[str, Any]:
     """Write portable coordinate views, Collections and canonical Items."""
+    if emit is None:
+        emit = _write_document
     root_path = root / "catalog.json"
     targets = LinkTargets.for_disk(work_dir=root, view_path=root_path)
     document = render_root_catalog(index, targets)
     document["faninsar:generated_by"] = _GENERATED_BY
-    _write_document(staging / _MARKER_NAME, _marker_document(index))
+    emit(staging / _MARKER_NAME, _marker_document(index))
 
     members = browse.members(index)
     present = browse.populated(members)
@@ -241,7 +457,7 @@ def _write_views(index: StacIndex, root: Path, staging: Path) -> dict[str, Any]:
                 )
                 for family in families
             )
-            _write_document(
+            emit(
                 _staged(staging, root, path),
                 {
                     "type": "Catalog",
@@ -259,6 +475,8 @@ def _write_views(index: StacIndex, root: Path, staging: Path) -> dict[str, Any]:
                 document["links"].append(
                     link("child", root_path, family_target(view, family), title=title)
                 )
+            if navigation_families is not None and family not in navigation_families:
+                continue
             parent = (
                 root_path
                 if len(present) == 1 or view == "neutral"
@@ -300,7 +518,7 @@ def _write_views(index: StacIndex, root: Path, staging: Path) -> dict[str, Any]:
                             "title": browse.item_title(record),
                         }
                     )
-            _write_document(
+            emit(
                 _staged(staging, root, path),
                 {
                     "type": "Catalog",
@@ -312,6 +530,11 @@ def _write_views(index: StacIndex, root: Path, staging: Path) -> dict[str, Any]:
                 },
             )
     for collection in index.collections:
+        if (
+            navigation_families is not None
+            and collection.family not in navigation_families
+        ):
+            continue
         path = root / "stac" / "collections" / f"{collection.collection_id}.json"
         collection_doc = render_collection(
             collection, index, LinkTargets.for_disk(work_dir=root, view_path=path)
@@ -323,8 +546,10 @@ def _write_views(index: StacIndex, root: Path, staging: Path) -> dict[str, Any]:
                 else:
                     parent = branch_path("geo") if len(present) > 1 else root_path
                 entry["href"] = href(path, parent)
-        _write_document(_staged(staging, root, path), collection_doc)
+        emit(_staged(staging, root, path), collection_doc)
     for record in index.records:
+        if item_ids is not None and record.public_id not in item_ids:
+            continue
         path = root / "stac" / "items" / f"{record.public_id}.json"
         item = render_item(record, LinkTargets.for_disk(work_dir=root, view_path=path))
         parent = (
@@ -335,7 +560,7 @@ def _write_views(index: StacIndex, root: Path, staging: Path) -> dict[str, Any]:
         for entry in item["links"]:
             if entry["rel"] == "parent":
                 entry["href"] = href(path, parent)
-        _write_document(_staged(staging, root, path), item)
+        emit(_staged(staging, root, path), item)
     return document
 
 
