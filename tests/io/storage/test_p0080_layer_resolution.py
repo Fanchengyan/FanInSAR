@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pytest
 
+from faninsar.interferograms.layers import InterferogramLayers
 from faninsar.io.storage.ifg_store import (
     InterferogramArtifactStore,
     resolve_ifg_layer,
@@ -15,7 +16,6 @@ from faninsar.io.storage.ifg_store import (
     write_unwrapped_artifact,
 )
 from faninsar.io.storage.ion_store import ion_dir, write_ionosphere_artifact
-from faninsar.interferograms.layers import InterferogramLayers
 from faninsar.io.storage.product import open_product
 from faninsar.processing.errors import InvalidProcessingStateError
 
@@ -84,6 +84,7 @@ def _commit_branches(tmp_path: Path) -> InterferogramArtifactStore:
         method_parameters={},
         ifg_manifest_digest=store.write_id,
         source="complex",
+        extra_layers={"valid_mask": valid_ordinary},
     )
     write_unwrapped_artifact(
         store.root,
@@ -93,6 +94,7 @@ def _commit_branches(tmp_path: Path) -> InterferogramArtifactStore:
         method_parameters={},
         ifg_manifest_digest=store.write_id,
         source="complex_ion",
+        extra_layers={"valid_mask": valid_ion},
     )
     return InterferogramArtifactStore.open(store.root)
 
@@ -113,7 +115,9 @@ def test_resolver_maps_public_names_to_branch_products(tmp_path: Path) -> None:
     assert unwrapped_ion.real_asset == "unwrapped_phase"
     assert coherence.product_root == store.root
     assert resolve_ifg_layer(store.root, "wrapped").real_asset == "complex"
-    assert resolve_ifg_layer(store.root, "unwrapped").product_root == store.root / "unwrap"
+    assert (
+        resolve_ifg_layer(store.root, "unwrapped").product_root == store.root / "unwrap"
+    )
 
 
 def test_virtual_ion_layers_read_corrected_complex_and_write_nothing(
@@ -144,11 +148,20 @@ def test_unwrapped_ion_components_do_not_follow_ordinary_unwrap(
     layers = InterferogramLayers(
         open_product(store.root, kind="ifg"), store.shape, store.looks
     )
+    ordinary = open_product(store.root / "unwrap", kind="unwrap")
+    ion = open_product(store.root / "unwrap_ion", kind="unwrap_ion")
+    ordinary_support = ordinary.read("valid_mask")
+    ion_support = ion.read("valid_mask")
+    np.testing.assert_array_equal(ordinary_support, [[True, True], [True, False]])
+    np.testing.assert_array_equal(ion_support, [[True, False], [True, True]])
+    assert not np.array_equal(ordinary_support, ion_support)
     np.testing.assert_array_equal(
-        layers.connected_components.read(), np.full((2, 2), 1, dtype=np.int32)
+        ordinary.read("connected_components"), [[1, 1], [1, 0]]
     )
+    np.testing.assert_array_equal(ion.read("connected_components"), [[9, 0], [9, 9]])
+    np.testing.assert_array_equal(layers.connected_components.read(), [[1, 1], [1, 0]])
     np.testing.assert_array_equal(
-        layers.connected_components_ion.read(), np.full((2, 2), 9, dtype=np.int32)
+        layers.connected_components_ion.read(), [[9, 0], [9, 9]]
     )
     np.testing.assert_allclose(layers.unwrapped_ion.read()[0, 0], -0.4)
 
@@ -169,4 +182,6 @@ def test_missing_named_branch_does_not_fall_back(tmp_path: Path) -> None:
         store.read_layer("complex_ion")
     with pytest.raises(InvalidProcessingStateError, match="unwrap_ion"):
         store.read_unwrapped(source="complex_ion")
-    np.testing.assert_array_equal(store.read_layer("complex"), np.ones((2, 2), dtype=np.complex64))
+    np.testing.assert_array_equal(
+        store.read_layer("complex"), np.ones((2, 2), dtype=np.complex64)
+    )

@@ -42,9 +42,7 @@ def test_stack_dataset_reads_named_fields_from_product(tmp_path: Path) -> None:
     np.testing.assert_array_equal(
         dataset.wrapped_phase, np.zeros((2, 3), dtype=np.float32)
     )
-    np.testing.assert_array_equal(
-        dataset.amplitude, np.ones((2, 3), dtype=np.float32)
-    )
+    np.testing.assert_array_equal(dataset.amplitude, np.ones((2, 3), dtype=np.float32))
     assert dataset.wrapped_phase.dtype == np.float32
     assert dataset.amplitude.dtype == np.float32
     assert dataset.valid_mask.dtype == np.bool_
@@ -54,6 +52,7 @@ def test_stack_dataset_reads_named_fields_from_product(tmp_path: Path) -> None:
         "coherence_20240101-20240113_radar.zarr",
         "complex_20240101-20240113_radar.zarr",
         "item.json",
+        "valid_mask_20240101-20240113_radar.zarr",
     ]
 
 
@@ -64,9 +63,12 @@ def test_stack_dataset_preserves_missing_optional_coherence(tmp_path: Path) -> N
     assert dataset.coherence is None
     np.testing.assert_array_equal(dataset.valid_mask, np.ones((2, 3), dtype=bool))
     assert store.read().coherence is None
-    assert sorted(path.name for path in (tmp_path / "ifg_without_coherence").iterdir()) == [
+    assert sorted(
+        path.name for path in (tmp_path / "ifg_without_coherence").iterdir()
+    ) == [
         "complex_20240101-20240113_radar.zarr",
         "item.json",
+        "valid_mask_20240101-20240113_radar.zarr",
     ]
 
 
@@ -107,7 +109,7 @@ def test_stack_dataset_delegates_failures_to_the_store(tmp_path: Path) -> None:
         shape=(1, 1),
         dtype=np.float32,
     )
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="layers cannot be read"):
         StackInterferogramDataset.from_product(store)
     with pytest.raises(TypeError):
         StackInterferogramDataset.from_product(object())
