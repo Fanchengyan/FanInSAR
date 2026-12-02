@@ -140,8 +140,13 @@ _PROJECTIONS = {
 }
 
 
-def _variable_options(model: Any) -> dict[str, tuple[str, str | None]]:
-    """Describe gridded variables and complex projections without reading pixels."""
+def _variable_options(
+    model: Any, *, single_panel: bool = False
+) -> dict[str, tuple[str, str | None]]:
+    """Describe displayable raster selections without reading pixels.
+
+    ``single_panel`` limits options to individual rasters for the explorer.
+    """
     from faninsar.interferograms.readers._indexed import SceneDataset
 
     dataset = getattr(model, "dataset", None)
@@ -169,9 +174,15 @@ def _variable_options(model: Any) -> dict[str, tuple[str, str | None]]:
     real_names_casefolded = {name.casefold() for name in real_names}
     for name in complex_names:
         for label, projection in _PROJECTIONS.items():
+            if single_panel and projection in {"amplitude_phase", "iq"}:
+                continue
             display = label
-            if len(complex_names) > 1 or label.casefold() in real_names_casefolded:
-                display = f"{label} ({name})"
+            if single_panel and projection == "real":
+                display = "Real (I)"
+            elif single_panel and projection == "imag":
+                display = "Imaginary (Q)"
+            if len(complex_names) > 1 or display.casefold() in real_names_casefolded:
+                display = f"{display} ({name})"
             options[display] = (
                 (projection, None)
                 if name == "slc"
@@ -205,18 +216,11 @@ class DatasetExplorer:
     ) -> None:
         """Initialize the explorer around a shared frame model."""
         import panel as pn
-        from bokeh.models import (
-            BoxZoomTool,
-            ColumnDataSource,
-            CustomJS,
-            DataRange1d,
-            LinearColorMapper,
-        )
-        from bokeh.plotting import figure
 
-        from faninsar.plotting.bokeh_colorbar import BokehHistColorbar
+        from faninsar.plotting.viewer.model import ComparisonModel
 
         self.model = model
+        self.comparison = ComparisonModel(model)
         self._initial_variable = model.variable
         self._custom_cmaps: dict[str, Any] = {}
         self._pn = pn
@@ -230,14 +234,7 @@ class DatasetExplorer:
         self._frame = model.current
         self._categories = None
         self._tile = None
-        self._view_geometry = None
-        self._variable_choices = _variable_options(model)
-        selected = self._selected_variable()
-        self.variable = pn.widgets.Select(
-            name="Variable",
-            options=self._variable_choices,
-            value=selected if selected in self._variable_choices.values() else None,
-        )
+        self._variable_choices = _variable_options(model, single_panel=True)
         self.observation = pn.widgets.Select(name="Observation", options={})
         self.timeline = pn.widgets.IntSlider(name="Timeline", start=0, end=1, value=0)
         self.first = pn.widgets.Button(name="|◀", width=48)
@@ -279,208 +276,42 @@ class DatasetExplorer:
             callback=self._download_png,
         )
         self.export_status = pn.pane.Markdown("")
-        self._views = []
-        for index in range(2):
-            source = ColumnDataSource(
-                data={"image": [], "x": [], "y": [], "dw": [], "dh": []}
+        self._views: list[Any] = []
+        add_choices: dict[str, Any] = {"Choose a variable or pair": None}
+        add_choices.update(self._variable_choices)
+        dataset = getattr(model, "dataset", None)
+        complex_names = [
+            name
+            for name in model.variables
+            if dataset is not None
+            and np.issubdtype(dataset[name].dtype, np.complexfloating)
+        ]
+        for name in complex_names:
+            suffix = f" ({name})" if len(complex_names) > 1 else ""
+            add_choices[f"I/Q{suffix}"] = ("preset", name, "iq")
+            add_choices[f"Amplitude / Phase{suffix}"] = (
+                "preset",
+                name,
+                "amplitude_phase",
             )
-            markers = ColumnDataSource(data={"x": [], "y": [], "color": []})
-            mapper = LinearColorMapper(
-                palette=["#000000", "#ffffff"], low=0, high=1, nan_color="#00000000"
-            )
-            figure_options = {
-                "width": width,
-                "height": height,
-                "tools": "pan,wheel_zoom,box_zoom,reset,save",
-                "active_scroll": "wheel_zoom",
-                "match_aspect": True,
-            }
-            if not index:
-                figure_options.update(
-                    x_range=DataRange1d(range_padding=0),
-                    y_range=DataRange1d(range_padding=0),
-                )
-            if index:
-                figure_options.update(
-                    x_range=self._views[0].figure.x_range,
-                    y_range=self._views[0].figure.y_range,
-                )
-            plot = figure(**figure_options)
-            for tool in plot.toolbar.tools:
-                if isinstance(tool, BoxZoomTool):
-                    tool.match_aspect = True
-            if not index:
-                fit = CustomJS(
-                    args={"plot": plot},
-                    module=True,
-                    code="""
-                    let pending = false;
-                    export default function({plot}) {
-                    if (pending) return;
-                    pending = true;
-                    requestAnimationFrame(() => requestAnimationFrame(() => {
-                        pending = false;
-                        const w = plot.inner_width, h = plot.inner_height;
-                        const x = plot.x_range, y = plot.y_range;
-                        const dx = x.end - x.start, dy = y.end - y.start;
-                        if (!(w > 0 && h > 0 && dx > 0 && dy > 0)) return;
-                        const sx = Math.max(dx, dy * w / h);
-                        const sy = Math.max(dy, dx * h / w);
-                        if (Math.abs(sx / dx - 1) > 1e-6) {
-                            const mid = (x.start + x.end) / 2;
-                            x.setv({start: mid - sx / 2, end: mid + sx / 2});
-                        }
-                        if (Math.abs(sy / dy - 1) > 1e-6) {
-                            const mid = (y.start + y.end) / 2;
-                            y.setv({start: mid - sy / 2, end: mid + sy / 2});
-                        }
-                    }));
-                    }
-                """,
-                )
-                resize = CustomJS(
-                    args={"plot": plot},
-                    module=True,
-                    code="""
-                    let pending = false;
-                    export default function({plot}) {
-                    if (pending) return;
-                    const x = plot.x_range, y = plot.y_range;
-                    const width = plot.inner_width, height = plot.inner_height;
-                    if (!(width > 0 && height > 0)) return;
-                    const scale = Math.max((x.end - x.start) / width,
-                                           (y.end - y.start) / height);
-                    const cx = (x.start + x.end) / 2, cy = (y.start + y.end) / 2;
-                    pending = true;
-                    requestAnimationFrame(() => requestAnimationFrame(() => {
-                        pending = false;
-                        if (!(scale > 0 && plot.inner_width > 0 &&
-                              plot.inner_height > 0)) return;
-                        const dx = scale * plot.inner_width;
-                        const dy = scale * plot.inner_height;
-                        x.setv({start: cx - dx / 2, end: cx + dx / 2});
-                        y.setv({start: cy - dy / 2, end: cy + dy / 2});
-                    }));
-                    }
-                """,
-                )
-                for prop in ("width", "height"):
-                    plot.js_on_change(prop, resize)
-                for axis_range in (plot.x_range, plot.y_range):
-                    axis_range.js_on_change("start", fit)
-                    axis_range.js_on_change("end", fit)
-            raster = plot.image(
-                image="image",
-                x="x",
-                y="y",
-                dw="dw",
-                dh="dh",
-                source=source,
-                color_mapper=mapper,
-            )
-            if not index:
-                plot.x_range.renderers = [raster]
-                plot.y_range.renderers = [raster]
-            plot.scatter(
-                x="x", y="y", color="color", size=8, marker="cross", source=markers
-            )
-            legend = BokehHistColorbar(mapper=mapper, width=width)
-            histogram = legend.figure
-            scale = pn.widgets.Select(
-                name="Mode",
-                options={"Locked": "locked", "Per frame": "per_frame"},
-                value=model.scale_mode,
-            )
-            minimum = pn.widgets.FloatInput(name="Minimum", value=0)
-            maximum = pn.widgets.FloatInput(name="Maximum", value=1)
-            apply_limits = pn.widgets.Button(name="Apply limits")
-            reset_limits = pn.widgets.Button(name="Reset limits")
-            family = pn.widgets.Select(name="Source", options=["All"], value="All")
-            category = pn.widgets.Select(name="Category", options=["All"], value="All")
-            search = pn.widgets.TextInput(name="Search")
-            colormap = pn.widgets.Select(name="Name", options=[])
-            reverse = pn.widgets.Checkbox(name="Reverse")
-            view = SimpleNamespace(
-                source=source,
-                markers=markers,
-                hist_source=legend.source,
-                legend=legend,
-                mapper=mapper,
-                figure=plot,
-                histogram=histogram,
-                scale=scale,
-                minimum=minimum,
-                maximum=maximum,
-                apply_limits=apply_limits,
-                reset_limits=reset_limits,
-                family=family,
-                category=category,
-                search=search,
-                colormap=colormap,
-                reverse=reverse,
-                tile=None,
-            )
-            view.display = pn.Column(
-                pn.pane.Markdown(""),
-                pn.Card(
-                    family,
-                    category,
-                    search,
-                    colormap,
-                    reverse,
-                    title="Colormap",
-                    collapsible=False,
-                    margin=(0, 0, 8, 0),
-                ),
-                pn.Card(
-                    scale,
-                    pn.Row(minimum, maximum),
-                    pn.Row(apply_limits, reset_limits),
-                    title="Scale",
-                    collapsible=False,
-                    margin=0,
-                ),
-                width=width,
-                margin=0,
-            )
-            for widget in (scale, family, category, search, colormap):
-                widget.width = max(60, width - 40)
-            minimum.width = maximum.width = max(30, (width - 50) // 2)
-            view.canvas = pn.Column(plot, histogram)
-            self._views.append(view)
-            for widget, callback in [
-                (scale, self._scale),
-                (colormap, self._color),
-                (reverse, self._color),
-                (family, self._filter),
-                (category, self._filter),
-                (search, self._filter),
-            ]:
-                self._watchers.append(
-                    (
-                        widget,
-                        widget.param.watch(
-                            lambda event, i=index, cb=callback: self._panel_event(
-                                i, cb, event
-                            ),
-                            "value",
-                        ),
-                    )
-                )
-            for button, callback in [
-                (apply_limits, self._apply_limits),
-                (reset_limits, self._reset_limits),
-            ]:
-                self._watchers.append(
-                    (
-                        button,
-                        button.on_click(
-                            lambda event, i=index, cb=callback: self._panel_event(
-                                i, cb, event
-                            )
-                        ),
-                    )
-                )
+        self.preset = pn.widgets.Select(name="Add", options=add_choices, value=None)
+        self.add_panel = pn.widgets.Button(name="Add panel", disabled=True)
+        self._panel_grid = pn.FlexBox(sizing_mode="stretch_width", flex_wrap="wrap")
+        self._display_grid = pn.FlexBox(sizing_mode="stretch_width", flex_wrap="wrap")
+        is_complex = (
+            dataset is not None
+            and model.variable in dataset
+            and np.issubdtype(dataset[model.variable].dtype, np.complexfloating)
+        )
+        if is_complex and getattr(model, "component", None) in {
+            "iq",
+            "amplitude_phase",
+        }:
+            second = "imag" if model.component == "iq" else "phase"
+            self.comparison.add_panel(model.variable, second)
+        for _ in self.comparison.panels:
+            self._add_view()
+        self.variable = self._views[0].variable
         self._activate(0)
         navigation = pn.Row(
             self.first,
@@ -491,10 +322,16 @@ class DatasetExplorer:
             self.position,
         )
         observation_controls = pn.Column(
-            pn.Row(self.variable, self.observation, self.burst, self.reference),
+            pn.Row(
+                self.observation,
+                self.burst,
+                self.reference,
+                self.preset,
+                self.add_panel,
+            ),
             navigation,
         )
-        display_controls = pn.Column(pn.Row(*(v.display for v in self._views)))
+        display_controls = pn.Column(self._display_grid)
         figure_controls = pn.Column(
             pn.Card(
                 pn.Row(self.width, self.height),
@@ -566,9 +403,9 @@ class DatasetExplorer:
             styles={"position": "sticky", "left": "0", "width": "100cqw"},
         )
         self._content = pn.Column(
-            pn.Row(*(v.canvas for v in self._views)),
+            self._panel_grid,
             self.status,
-            width=width,
+            sizing_mode="stretch_width",
             margin=0,
         )
         self.panel = pn.Column(
@@ -576,7 +413,6 @@ class DatasetExplorer:
             self._tab_bar,
             *self._tab_contents,
             sizing_mode="stretch_width",
-            scroll="x-auto",
             margin=0,
             min_width=0,
             styles={
@@ -586,7 +422,6 @@ class DatasetExplorer:
             },
         )
         for widget, callback in [
-            (self.variable, self._variable),
             (self.observation, self._observation),
             (self.timeline, self._timeline),
             (self.burst, self._burst),
@@ -598,10 +433,285 @@ class DatasetExplorer:
             (self.export_scale, self._validate_export_controls),
         ]:
             self._watchers.append((widget, widget.param.watch(callback, "value")))
+        self._watchers.append(
+            (self.add_panel, self.add_panel.on_click(self._add_panel))
+        )
+        self._watchers.append(
+            (self.preset, self.preset.param.watch(self._add_choice, "value"))
+        )
+        self._rebuild_panel_layout()
         self._sync_controls()
         self._refresh()
         if basemap is not None:
             self._set_basemap(basemap)
+
+    def _add_view(self) -> None:
+        """Create one independent raster panel and its controls."""
+        import panel as pn
+        from bokeh.models import (
+            BoxZoomTool,
+            ColumnDataSource,
+            CustomJS,
+            DataRange1d,
+            LinearColorMapper,
+        )
+        from bokeh.plotting import figure
+
+        from faninsar.plotting.bokeh_colorbar import BokehHistColorbar
+
+        model = self.model
+        width, height = self.width.value, self.height.value
+        index = len(self._views)
+        watcher_start = len(self._watchers)
+        source = ColumnDataSource(
+            data={"image": [], "x": [], "y": [], "dw": [], "dh": []}
+        )
+        markers = ColumnDataSource(data={"x": [], "y": [], "color": []})
+        mapper = LinearColorMapper(
+            palette=["#000000", "#ffffff"], low=0, high=1, nan_color="#00000000"
+        )
+        figure_options = {
+            "width": width,
+            "height": height,
+            "tools": "pan,wheel_zoom,box_zoom,reset,save",
+            "active_scroll": "wheel_zoom",
+            "match_aspect": True,
+        }
+        if not index:
+            figure_options.update(
+                x_range=DataRange1d(range_padding=0),
+                y_range=DataRange1d(range_padding=0),
+            )
+        if index:
+            figure_options.update(
+                x_range=self._views[0].figure.x_range,
+                y_range=self._views[0].figure.y_range,
+            )
+        plot = figure(**figure_options)
+        for tool in plot.toolbar.tools:
+            if isinstance(tool, BoxZoomTool):
+                tool.match_aspect = True
+        if not index:
+            fit = CustomJS(
+                args={"plot": plot},
+                module=True,
+                code="""
+                let pending = false;
+                export default function({plot}) {
+                if (pending) return;
+                pending = true;
+                requestAnimationFrame(() => requestAnimationFrame(() => {
+                    pending = false;
+                    const w = plot.inner_width, h = plot.inner_height;
+                    const x = plot.x_range, y = plot.y_range;
+                    const dx = x.end - x.start, dy = y.end - y.start;
+                    if (!(w > 0 && h > 0 && dx > 0 && dy > 0)) return;
+                    const sx = Math.max(dx, dy * w / h);
+                    const sy = Math.max(dy, dx * h / w);
+                    if (Math.abs(sx / dx - 1) > 1e-6) {
+                        const mid = (x.start + x.end) / 2;
+                        x.setv({start: mid - sx / 2, end: mid + sx / 2});
+                    }
+                    if (Math.abs(sy / dy - 1) > 1e-6) {
+                        const mid = (y.start + y.end) / 2;
+                        y.setv({start: mid - sy / 2, end: mid + sy / 2});
+                    }
+                }));
+                }
+            """,
+            )
+            resize = CustomJS(
+                args={"plot": plot},
+                module=True,
+                code="""
+                let pending = false;
+                export default function({plot}) {
+                if (pending) return;
+                const x = plot.x_range, y = plot.y_range;
+                const width = plot.inner_width, height = plot.inner_height;
+                if (!(width > 0 && height > 0)) return;
+                const scale = Math.max((x.end - x.start) / width,
+                                       (y.end - y.start) / height);
+                const cx = (x.start + x.end) / 2, cy = (y.start + y.end) / 2;
+                pending = true;
+                requestAnimationFrame(() => requestAnimationFrame(() => {
+                    pending = false;
+                    if (!(scale > 0 && plot.inner_width > 0 &&
+                          plot.inner_height > 0)) return;
+                    const dx = scale * plot.inner_width;
+                    const dy = scale * plot.inner_height;
+                    x.setv({start: cx - dx / 2, end: cx + dx / 2});
+                    y.setv({start: cy - dy / 2, end: cy + dy / 2});
+                }));
+                }
+            """,
+            )
+            for prop in ("width", "height"):
+                plot.js_on_change(prop, resize)
+            for axis_range in (plot.x_range, plot.y_range):
+                axis_range.js_on_change("start", fit)
+                axis_range.js_on_change("end", fit)
+        raster = plot.image(
+            image="image",
+            x="x",
+            y="y",
+            dw="dw",
+            dh="dh",
+            source=source,
+            color_mapper=mapper,
+        )
+        if not index:
+            plot.x_range.renderers = [raster]
+            plot.y_range.renderers = [raster]
+        plot.scatter(
+            x="x", y="y", color="color", size=8, marker="cross", source=markers
+        )
+        legend = BokehHistColorbar(mapper=mapper, width=width)
+        histogram = legend.figure
+        scale = pn.widgets.Select(
+            name="Mode",
+            options={"Locked": "locked", "Per frame": "per_frame"},
+            value=model.scale_mode,
+        )
+        minimum = pn.widgets.FloatInput(name="Minimum", value=0)
+        maximum = pn.widgets.FloatInput(name="Maximum", value=1)
+        apply_limits = pn.widgets.Button(name="Apply limits")
+        reset_limits = pn.widgets.Button(name="Reset limits")
+        family = pn.widgets.Select(name="Source", options=["All"], value="All")
+        category = pn.widgets.Select(name="Category", options=["All"], value="All")
+        search = pn.widgets.TextInput(name="Search")
+        colormap = pn.widgets.Select(name="Name", options=[])
+        reverse = pn.widgets.Checkbox(name="Reverse")
+        view = SimpleNamespace(
+            source=source,
+            markers=markers,
+            hist_source=legend.source,
+            legend=legend,
+            mapper=mapper,
+            figure=plot,
+            histogram=histogram,
+            scale=scale,
+            minimum=minimum,
+            maximum=maximum,
+            apply_limits=apply_limits,
+            reset_limits=reset_limits,
+            family=family,
+            category=category,
+            search=search,
+            colormap=colormap,
+            reverse=reverse,
+            tile=None,
+            choices={},
+            geometry=None,
+        )
+        view.display = pn.Column(
+            pn.pane.Markdown(""),
+            pn.Card(
+                family,
+                category,
+                search,
+                colormap,
+                reverse,
+                title="Colormap",
+                collapsible=False,
+                margin=(0, 0, 8, 0),
+            ),
+            pn.Card(
+                scale,
+                pn.Row(minimum, maximum),
+                pn.Row(apply_limits, reset_limits),
+                title="Scale",
+                collapsible=False,
+                margin=0,
+            ),
+            width=width,
+            margin=0,
+        )
+        for widget in (scale, family, category, search, colormap):
+            widget.width = max(60, width - 40)
+        minimum.width = maximum.width = max(30, (width - 50) // 2)
+        view.variable = pn.widgets.Select(
+            name="Variable", options=self._variable_choices
+        )
+        view.remove = pn.widgets.Button(name="Remove panel", width=120)
+        view.status = pn.pane.Markdown("")
+        plot.sizing_mode = "stretch_width"
+        histogram.sizing_mode = "stretch_width"
+        view.canvas = pn.Column(
+            plot,
+            view.variable,
+            view.remove,
+            histogram,
+            view.status,
+            sizing_mode="stretch_width",
+            min_width=min(width, 300),
+            max_width=width,
+            styles={"flex": f"1 1 {width}px"},
+        )
+        view.display.sizing_mode = "stretch_width"
+        view.display.min_width = min(width, 300)
+        view.display.max_width = width
+        view.display.styles = {"flex": f"1 1 {width}px"}
+        self._watchers.append(
+            (
+                view.variable,
+                view.variable.param.watch(
+                    lambda event, v=view: self._panel_event(
+                        self._views.index(v), self._variable, event
+                    ),
+                    "value",
+                ),
+            )
+        )
+        self._watchers.append(
+            (
+                view.remove,
+                view.remove.on_click(lambda _event, v=view: self._remove_panel(v)),
+            )
+        )
+        self._views.append(view)
+        raster.glyph.global_alpha = self.opacity.value
+        if self.basemap.value != "None":
+            from bokeh.models import WMTSTileSource
+
+            url, attribution = _TILES[self.basemap.value]
+            view.tile = plot.add_tile(
+                WMTSTileSource(url=url, attribution=attribution), level="underlay"
+            )
+        for widget, callback in [
+            (scale, self._scale),
+            (colormap, self._color),
+            (reverse, self._color),
+            (family, self._filter),
+            (category, self._filter),
+            (search, self._filter),
+        ]:
+            self._watchers.append(
+                (
+                    widget,
+                    widget.param.watch(
+                        lambda event, v=view, cb=callback: self._panel_event(
+                            self._views.index(v), cb, event
+                        ),
+                        "value",
+                    ),
+                )
+            )
+        for button, callback in [
+            (apply_limits, self._apply_limits),
+            (reset_limits, self._reset_limits),
+        ]:
+            self._watchers.append(
+                (
+                    button,
+                    button.on_click(
+                        lambda event, v=view, cb=callback: self._panel_event(
+                            self._views.index(v), cb, event
+                        )
+                    ),
+                )
+            )
+        view.watchers = self._watchers[watcher_start:]
 
     _view_fields = (
         "source",
@@ -621,6 +731,7 @@ class DatasetExplorer:
         "search",
         "colormap",
         "reverse",
+        "variable",
     )
 
     def _activate(self, index: int) -> None:
@@ -628,15 +739,9 @@ class DatasetExplorer:
         view = self._views[index]
         for field in self._view_fields:
             setattr(self, field, getattr(view, field))
-        frames = getattr(self.model, "frames", ())
-        self._frame = (
-            frames[index]
-            if index < len(frames)
-            else (self.model.current if index == 0 else None)
-        )
-        if self._failed:
-            self._frame = None
+        self._frame = self.comparison.panels[index].frame
         self._tile = view.tile
+        self._choices = view.choices
 
     def _panel_event(self, index: int, callback: Any, event: Any) -> None:
         if self._busy or self._closed:
@@ -646,6 +751,112 @@ class DatasetExplorer:
             callback(event)
         finally:
             self._activate(0)
+
+    def _rebuild_panel_layout(self) -> None:
+        """Arrange panels in up to two responsive columns."""
+        self._panel_grid.objects = [view.canvas for view in self._views]
+        self._display_grid.objects = [view.display for view in self._views]
+        self._panel_grid.max_width = self.width.value * 2
+        for view in self._views:
+            view.remove.disabled = len(self._views) == 1
+        self.variable = self._views[0].variable
+
+    def _add_choice(self, event: Any) -> None:
+        """Enable adding only after an explicit selection."""
+        self.add_panel.disabled = event.new is None
+
+    def _add_panel(self, _event: Any) -> None:
+        selection = self.preset.value
+        if self._closed or selection is None:
+            return
+        try:
+            if len(selection) == 2:
+                self.comparison.add_panel(*selection)
+                self._add_view()
+            else:
+                _, name, preset = selection
+                components = (
+                    ("real", "imag") if preset == "iq" else ("amplitude", "phase")
+                )
+                for component in components:
+                    self.comparison.add_panel(name, component)
+                    self._add_view()
+            self._rebuild_panel_layout()
+            self.preset.value = None
+            self.status.object = ""
+            self._refresh()
+        except Exception as exc:
+            self._rebuild_panel_layout()
+            self._refresh()
+            self.status.object = f"**Unable to add panel:** {exc}"
+
+    def _remove_panel(self, view: Any) -> None:
+        if len(self._views) <= 1:
+            return
+        index = self._views.index(view)
+        self.comparison.remove_panel(index)
+        self._views.pop(index)
+        for widget, watcher in view.watchers:
+            widget.param.unwatch(watcher)
+            self._watchers.remove((widget, watcher))
+        if index == 0:
+            self._reanchor_ranges(view)
+        self._rebuild_panel_layout()
+        self._refresh()
+
+    def _reanchor_ranges(self, removed: Any) -> None:
+        """Detach surviving plots from ranges owned by a removed anchor."""
+        from bokeh.models import CustomJS, Range1d
+
+        survivors = [
+            view
+            for view in self._views
+            if view.figure.x_range is removed.figure.x_range
+            and view.figure.y_range is removed.figure.y_range
+        ]
+        if not survivors:
+            return
+        geometry = survivors[0].geometry
+        if geometry is None:
+            return
+        left, right, bottom, top = geometry[:4]
+        old_x, old_y = removed.figure.x_range, removed.figure.y_range
+        x_start, x_end = old_x.start, old_x.end
+        y_start, y_end = old_y.start, old_y.end
+        if not all(
+            isinstance(value, Real) and np.isfinite(value) for value in (x_start, x_end)
+        ):
+            x_start, x_end = left, right
+        if not all(
+            isinstance(value, Real) and np.isfinite(value) for value in (y_start, y_end)
+        ):
+            y_start, y_end = bottom, top
+        x_range = Range1d(x_start, x_end, reset_start=left, reset_end=right)
+        y_range = Range1d(y_start, y_end, reset_start=bottom, reset_end=top)
+        anchor = survivors[0].figure
+        for view in survivors:
+            view.figure.x_range = x_range
+            view.figure.y_range = y_range
+        fit_callbacks = old_x.js_property_callbacks.get("change:start", [])
+        if fit_callbacks:
+            template = fit_callbacks[0]
+            fit = CustomJS(
+                args={"plot": anchor}, code=template.code, module=template.module
+            )
+            for axis_range in (x_range, y_range):
+                axis_range.js_on_change("start", fit)
+                axis_range.js_on_change("end", fit)
+        if not anchor.js_property_callbacks.get("change:width"):
+            resize_callbacks = removed.figure.js_property_callbacks.get(
+                "change:width", []
+            )
+            if resize_callbacks:
+                template = resize_callbacks[0]
+                resize = CustomJS(
+                    args={"plot": anchor}, code=template.code, module=template.module
+                )
+                for prop in ("width", "height"):
+                    anchor.js_on_change(prop, resize)
 
     def _toggle_tab(self, index: int) -> None:
         self._active_tab = None if self._active_tab == index else index
@@ -657,8 +868,8 @@ class DatasetExplorer:
             )
 
     def _navigate(self, target: str) -> None:
-        count = len(self.model.observation_labels)
-        index = self.model.observation_index
+        count = len(self.comparison.observation_labels)
+        index = self.comparison.observation_index
         if not count or index is None:
             return
         destination = {
@@ -668,20 +879,21 @@ class DatasetExplorer:
             "last": count - 1,
         }[target]
         if destination != index:
-            self._change(self.model.set_observation_index, destination)
+            self._change(self.comparison.set_observation_index, destination)
 
     def _resize(self, _event: Any) -> None:
         self._validate_export_controls(_event)
         if not self._valid_dimensions():
             return
-        self._content.width = self.width.value * sum(
-            view.canvas.visible for view in self._views
-        )
+        self._panel_grid.max_width = self.width.value * 2
         self._size_observation_controls()
         for view in self._views:
             view.figure.width, view.figure.height = self.width.value, self.height.value
             view.histogram.width = self.width.value
-            view.display.width = self.width.value
+            view.canvas.max_width = self.width.value
+            view.canvas.styles = {"flex": f"1 1 {self.width.value}px"}
+            view.display.max_width = self.width.value
+            view.display.styles = {"flex": f"1 1 {self.width.value}px"}
             for widget in (
                 view.scale,
                 view.family,
@@ -698,10 +910,8 @@ class DatasetExplorer:
         """Share the visible raster width among visible navigation controls."""
         if not self._valid_dimensions():
             return
-        available = self.width.value * max(
-            1, sum(view.canvas.visible for view in self._views)
-        )
-        selectors = (self.variable, self.observation, self.burst, self.reference)
+        available = self.width.value * min(2, max(1, len(self._views)))
+        selectors = (self.observation, self.burst, self.reference)
         visible = sum(widget.visible for widget in selectors)
         selector_width = min(450, max(80, available // max(visible, 1) - 20))
         for widget in selectors:
@@ -766,9 +976,19 @@ class DatasetExplorer:
             Serializer(deferred=False).serialize(graphs)
         )
         for plots in copies:
+            # Detached plots need fixed sizing without the responsive parent.
+            plots[0].sizing_mode = "fixed"
+            plots[0].width, plots[0].height = self.width.value, self.height.value
+            plots[1].sizing_mode = "fixed"
+            plots[1].width = self.width.value
             # Preserve the live frame gutters while hiding toolbar controls.
             plots[0].toolbar.styles = {"visibility": "hidden"}
-        layout = row(*(column(*plots) for plots in copies))
+        layout = column(
+            *(
+                row(*(column(*plots) for plots in copies[i : i + 2]))
+                for i in range(0, len(copies), 2)
+            )
+        )
         result = get_screenshot_as_png(layout, scale_factor=scale_factor)
         buffer = BytesIO()
         result.save(buffer, format="PNG")
@@ -841,13 +1061,12 @@ class DatasetExplorer:
             self._busy = was_busy
 
     def _selected_variable(self) -> tuple[str, str | None] | None:
-        """Map the current scientific selection to its stable menu value."""
-        name = self.model.variable
+        """Return the active panel's scientific selection."""
+        selection = self.comparison.panels[self._active_index]
         candidates = (
-            (name, getattr(self.model, "component", None)),
-            (name, None),
-            (name, "amplitude_phase"),
-            ("slc", name),
+            (selection.variable, selection.component),
+            (selection.variable, None),
+            ("slc", selection.variable),
         )
         return next(
             (value for value in candidates if value in self._variable_choices.values()),
@@ -857,7 +1076,7 @@ class DatasetExplorer:
     def _sync_controls(self) -> None:
         self._busy = True
         try:
-            labels = [str(x) for x in self.model.observation_labels]
+            labels = [str(x) for x in self.comparison.observation_labels]
             # Select values are positions, so duplicate labels remain selectable.
             options: dict[str, int] = {}
             label_counts = Counter(labels)
@@ -869,7 +1088,7 @@ class DatasetExplorer:
                     display = f"{display} [{position + 1}]"
                 options[display] = position
             self.observation.options = options
-            index = self.model.observation_index
+            index = self.comparison.observation_index
             self.observation.value = index if labels and index is not None else None
             self.timeline.end = max(1, len(labels) - 1)
             self.timeline.value = index if labels and index is not None else 0
@@ -902,8 +1121,8 @@ class DatasetExplorer:
             self.reference.value = self.model.reference_policy
             self._size_observation_controls()
             self.scale.value = (
-                self.model.scale_mode_for(getattr(self._frame, "component", None))
-                if hasattr(self.model, "scale_mode_for")
+                self.comparison.scale_mode_for(self._active_index)
+                if hasattr(self.comparison, "scale_mode_for")
                 else self.model.scale_mode
             )
             selected = self._selected_variable()
@@ -956,35 +1175,15 @@ class DatasetExplorer:
             self._busy = False
 
     def _refresh(self) -> None:
-        frames = getattr(self.model, "frames", None)
-        count = (
-            len(frames) if frames is not None else (1 if self._frame is not None else 0)
-        )
-        if self._failed:
-            count = 0
         for index, view in enumerate(self._views):
-            view.canvas.visible = index < max(count, 1)
-            view.display.visible = index < count
             self._activate(index)
-            if index < count:
-                label = getattr(self._frame, "component", None) or self._frame.variable
-                view.display[0].object = f"**{label}**"
-                self._sync_controls()
-                self._refresh_one()
-            elif index == 0:
-                self._refresh_one()
-            else:
-                view.source.data = {"image": [], "x": [], "y": [], "dw": [], "dh": []}
-                view.markers.data = {"x": [], "y": [], "color": []}
-                view.hist_source.data = {
-                    "left": [],
-                    "right": [],
-                    "top": [],
-                    "color": [],
-                    "label": [],
-                }
+            selection = self.comparison.panels[index]
+            label = selection.component or selection.variable
+            view.display[0].object = f"**{label}**"
+            self._sync_controls()
+            self._refresh_one()
         if self._valid_dimensions():
-            self._content.width = self.width.value * max(count, 1)
+            self._panel_grid.max_width = self.width.value * 2
             self._size_observation_controls()
         self._activate(0)
 
@@ -1001,8 +1200,8 @@ class DatasetExplorer:
                 "color": [],
                 "label": [],
             }
-            self.status.object = (
-                getattr(self.model, "error", None) or "No data available."
+            self._views[self._active_index].status.object = (
+                self.comparison.panels[self._active_index].error or "No data available."
             )
             return
         try:
@@ -1039,11 +1238,25 @@ class DatasetExplorer:
                 frame.values.shape,
                 self.basemap.value,
             )
-            if geometry != self._view_geometry:
-                if self._view_geometry is not None:
-                    self.figure.x_range.start, self.figure.x_range.end = left, right
-                    self.figure.y_range.start, self.figure.y_range.end = bottom, top
-                self._view_geometry = geometry
+            view = self._views[self._active_index]
+            if geometry != view.geometry:
+                from bokeh.models import Range1d
+
+                matching = next(
+                    (
+                        other
+                        for other in self._views
+                        if other is not view and other.geometry == geometry
+                    ),
+                    None,
+                )
+                if matching is not None:
+                    self.figure.x_range = matching.figure.x_range
+                    self.figure.y_range = matching.figure.y_range
+                elif view.geometry is not None or self._active_index:
+                    self.figure.x_range = Range1d(left, right)
+                    self.figure.y_range = Range1d(bottom, top)
+                view.geometry = geometry
             if self._categories is None:
                 self.mapper.low, self.mapper.high = frame.vmin, frame.vmax
             else:
@@ -1087,7 +1300,9 @@ class DatasetExplorer:
                 status.append("Clipped: above maximum.")
             if histogram_error:
                 status.append(histogram_error)
-            self.status.object = " ".join(status)
+            self._views[self._active_index].status.object = " ".join(status)
+            if self._active_index == 0:
+                self.status.object = " ".join(status)
             self._set_colors()
         except Exception as exc:
             self.histogram.visible = False
@@ -1100,7 +1315,9 @@ class DatasetExplorer:
                 "color": [],
                 "label": [],
             }
-            self.status.object = f"**Unable to display frame:** {exc}"
+            self._views[
+                self._active_index
+            ].status.object = f"**Unable to display frame:** {exc}"
 
     def _refresh_markers(self, frame: Any) -> None:
         if frame.reference_markers is None:
@@ -1150,8 +1367,6 @@ class DatasetExplorer:
             self._sync_controls()
             self._refresh()
         except Exception as exc:
-            self._failed = True
-            self._frame = None
             self._sync_controls()
             self._refresh()
             self.status.object = f"**Unable to display frame:** {exc}"
@@ -1160,49 +1375,47 @@ class DatasetExplorer:
         if event.new is None:
             return
         name, component = event.new
-        self._change(self.model.set_display_selection, name, component)
+        self._change(self.comparison.set_selection, self._active_index, name, component)
 
     def _observation(self, event: Any) -> None:
         if (
             not self._busy
             and event.new is not None
-            and event.new != self.model.observation_index
+            and event.new != self.comparison.observation_index
         ):
-            self._change(self.model.set_observation_index, event.new)
+            self._change(self.comparison.set_observation_index, event.new)
 
     def _timeline(self, event: Any) -> None:
-        if event.new != self.model.observation_index:
-            self._change(self.model.set_observation_index, event.new)
+        if event.new != self.comparison.observation_index:
+            self._change(self.comparison.set_observation_index, event.new)
 
     def _burst(self, event: Any) -> None:
         if not self._busy and event.new in self.burst.options:
             self._change(
-                self.model.set_burst,
+                self.comparison.set_burst,
                 self.model.burst_labels[self.burst.options.index(event.new)],
             )
 
     def _reference(self, event: Any) -> None:
-        self._change(self.model.set_reference_policy, event.new)
+        self._change(self.comparison.set_reference_policy, event.new)
 
     def _scale(self, event: Any) -> None:
         self._change(
-            self.model.set_scale_mode,
+            self.comparison.set_scale_mode,
+            self._active_index,
             event.new,
-            component=getattr(self._frame, "component", None),
         )
 
     def _apply_limits(self, _event: Any) -> None:
         self._change(
-            self.model.set_limits,
+            self.comparison.set_limits,
+            self._active_index,
             self.minimum.value,
             self.maximum.value,
-            component=getattr(self._frame, "component", None),
         )
 
     def _reset_limits(self, _event: Any) -> None:
-        self._change(
-            self.model.reset_limits, component=getattr(self._frame, "component", None)
-        )
+        self._change(self.comparison.reset_limits, self._active_index)
 
     def _color(self, _event: Any) -> None:
         if not self._busy and not self._closed:
@@ -1277,9 +1490,7 @@ class DatasetExplorer:
                 "label": [],
             }
         self._frame = None
-        close_model = getattr(self.model, "close", None)
-        if close_model is not None:
-            close_model()
+        self.comparison.close()
 
 
 def explore_dataset(

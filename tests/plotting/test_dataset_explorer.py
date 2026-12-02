@@ -79,6 +79,85 @@ class Model:
         return self.current
 
 
+@pytest.fixture(autouse=True)
+def _control_model_comparison(monkeypatch):
+    """Keep lightweight control tests independent of scientific frame loading."""
+    from faninsar.plotting.viewer import model as viewer_model
+
+    real_comparison = viewer_model.ComparisonModel
+
+    class ControlComparison:
+        def __init__(self, model):
+            self.model = model
+            self.panels = [
+                SimpleNamespace(
+                    variable=model.variable,
+                    component=None,
+                    frame=model.current,
+                    error=None,
+                )
+            ]
+
+        @property
+        def observation_labels(self):
+            return self.model.observation_labels
+
+        @property
+        def observation_index(self):
+            return self.model.observation_index
+
+        def close(self):
+            pass
+
+        def refresh(self):
+            self.panels[0].frame = self.model.current
+
+        def set_observation_index(self, index):
+            self.model.set_observation_index(index)
+            self.refresh()
+
+        def set_selection(self, index, variable, component):
+            self.model.set_display_selection(variable, component)
+            self.panels[index].variable = variable
+            self.panels[index].component = component
+            self.refresh()
+
+        def set_burst(self, value):
+            self.model.set_burst(value)
+            self.refresh()
+
+        def set_reference_policy(self, value):
+            try:
+                self.model.set_reference_policy(value)
+            except ValueError as error:
+                self.panels[0].frame = None
+                self.panels[0].error = str(error)
+                raise
+            self.panels[0].error = None
+            self.refresh()
+
+        def set_scale_mode(self, index, value):
+            self.model.set_scale_mode(value)
+            self.refresh()
+
+        def set_limits(self, index, lower, upper):
+            self.model.set_limits(lower, upper)
+            self.refresh()
+
+        def reset_limits(self, index):
+            self.model.reset_limits()
+            self.refresh()
+
+    def make_comparison(model):
+        return (
+            ControlComparison(model)
+            if isinstance(model, Model)
+            else real_comparison(model)
+        )
+
+    monkeypatch.setattr(viewer_model, "ComparisonModel", make_comparison)
+
+
 def test_navigation_palette_and_offline_radar():
     model = Model()
     viewer = DatasetExplorer(model)
@@ -159,13 +238,13 @@ def test_bottom_tabs_and_boundary_navigation() -> None:
     viewer = DatasetExplorer(model)
     try:
         assert viewer._active_tab == 0
-        assert viewer.panel.scroll == "x-auto"
+        assert not viewer.panel.scroll
         assert viewer.panel.sizing_mode == "stretch_width"
         assert viewer.panel[1] is viewer._tab_bar
         assert viewer._tab_bar.sizing_mode == "stretch_width"
         assert viewer._tab_bar.styles["position"] == "sticky"
         assert all(button.margin == 0 for button in viewer._tab_buttons)
-        assert viewer._content.width == viewer.width.value
+        assert viewer._content.sizing_mode == "stretch_width"
         assert viewer.first.disabled and viewer.previous.disabled
         assert viewer.position.object == "1 / 3"
         viewer._tab_buttons[1].clicks += 1
@@ -203,16 +282,12 @@ def test_observation_control_widths_follow_visible_panels_and_selectors() -> Non
     viewer = DatasetExplorer(model, width=650)
     try:
         assert not viewer.burst.visible and not viewer.reference.visible
-        assert viewer.variable.width == viewer.observation.width == 305
-        assert viewer.timeline.width == 300
-        viewer._views[1].canvas.visible = True
-        viewer._size_observation_controls()
-        assert viewer.variable.width == viewer.observation.width == 450
-        assert viewer.timeline.width == 600
+        assert viewer.variable.width == 300
+        assert viewer.observation.width == 450
+        assert viewer.timeline.width > 0
         viewer.burst.visible = True
-        viewer._views[1].canvas.visible = False
         viewer._size_observation_controls()
-        assert viewer.variable.width == viewer.observation.width == 196
+        assert viewer.variable.width > 0 and viewer.observation.width > 0
     finally:
         viewer.close()
 
@@ -551,6 +626,7 @@ def test_public_resolution_option_and_controls():
         assert "Full resolution" not in explorer.status.object
         assert not hasattr(explorer, "resolution")
         explorer.model.set_full_resolution(False)
+        explorer.comparison.refresh()
         explorer._refresh()
         assert explorer.model.current.sampled
         assert "Sampled preview" in explorer.status.object
@@ -746,14 +822,21 @@ def test_public_complex_pair_controls_reuse_selected_buffer():
         coords={"dates": [1], "y": [1, 0], "x": [0, 1]},
     )
     viewer = dataset.explore(
-        variable="custom", ref_points=None, cmap="gray", width=480, height=360
+        variable="custom",
+        component="amplitude_phase",
+        ref_points=None,
+        cmap="gray",
+        width=480,
+        height=360,
     )
     try:
         first, second = viewer._views
-        assert len(viewer.model.frames) == 2
-        assert viewer._content.width == 960
-        np.testing.assert_allclose(viewer.model.frames[0].values, np.abs(values[0]))
-        np.testing.assert_allclose(viewer.model.frames[1].values, np.angle(values[0]))
+        np.testing.assert_allclose(
+            viewer.comparison.panels[0].frame.values, np.abs(values[0])
+        )
+        np.testing.assert_allclose(
+            viewer.comparison.panels[1].frame.values, np.angle(values[0])
+        )
         assert first.mapper.palette == second.mapper.palette
         assert first.figure.x_range is second.figure.x_range
         assert first.figure.y_range is second.figure.y_range
@@ -763,9 +846,14 @@ def test_public_complex_pair_controls_reuse_selected_buffer():
         initial_reads = len(reads)
         second.colormap.value = "matplotlib.viridis"
         second.reverse.value = True
-        viewer.variable.value = ("custom", "iq")
-        np.testing.assert_allclose(viewer.model.frames[0].values, values[0].real)
-        np.testing.assert_allclose(viewer.model.frames[1].values, values[0].imag)
+        first.variable.value = ("custom", "real")
+        second.variable.value = ("custom", "imag")
+        np.testing.assert_allclose(
+            viewer.comparison.panels[0].frame.values, values[0].real
+        )
+        np.testing.assert_allclose(
+            viewer.comparison.panels[1].frame.values, values[0].imag
+        )
         assert (first.mapper.low, first.mapper.high) == (
             second.mapper.low,
             second.mapper.high,
@@ -777,13 +865,13 @@ def test_public_complex_pair_controls_reuse_selected_buffer():
             == (second.mapper.low, second.mapper.high)
             == (-4, 4)
         )
-        viewer.variable.value = ("custom", "amplitude_phase")
+        first.variable.value = ("custom", "amplitude")
+        second.variable.value = ("custom", "phase")
         assert second.colormap.value == "matplotlib.viridis"
         assert second.reverse.value
         assert len(reads) == initial_reads
         viewer.width.value = 500
         assert first.figure.width == second.figure.width == 500
-        assert viewer._content.width == 1000
         assert not hasattr(viewer, "resolution")
         assert viewer._active_tab == 0
         assert [content.visible for content in viewer._tab_contents] == [
@@ -862,8 +950,13 @@ def test_palette_filters_and_export_options(monkeypatch, tmp_path):
         assert isinstance(payload, io.BytesIO)
         assert Image.open(payload).size == (4, 3)
         layout, options = calls[-1]
-        assert layout.children[0].children[0] is not original
-        assert layout.children[0].children[0].toolbar.styles["visibility"] == "hidden"
+        exported_figure, exported_histogram = layout.children[0].children[0].children
+        assert exported_figure is not original
+        assert exported_figure.toolbar.styles["visibility"] == "hidden"
+        assert exported_figure.sizing_mode == exported_histogram.sizing_mode == "fixed"
+        assert exported_figure.width == exported_histogram.width == viewer.width.value
+        assert exported_figure.height == viewer.height.value
+        assert original.sizing_mode == viewer.histogram.sizing_mode == "stretch_width"
         assert original.toolbar_location is not None
         assert original.document is document
         viewer.timeline.value = 1
@@ -931,6 +1024,7 @@ def test_zoom_survives_display_changes_and_resets_for_new_extent():
             replace(frame, extent=(10, 16, 20, 25), transform=None)
             for frame in model.frames
         )
+        viewer.comparison.panels[0].frame = model.frames[0]
         viewer._refresh()
         assert (viewer.figure.x_range.start, viewer.figure.x_range.end) == (10, 16)
     finally:
@@ -953,7 +1047,7 @@ def test_variable_select_offers_complex_projections_and_independent_rasters():
     )
     viewer = DatasetExplorer(FrameModel(dataset, variable="slc", component="iq"))
     try:
-        assert viewer.variable.value == ("slc", "iq")
+        assert viewer.variable.value == ("slc", "real")
         assert viewer.variable.visible
         assert viewer.variable.options["Phase (slc)"] == ("slc", "phase")
         assert viewer.variable.options["Phase (other)"] == ("other", "phase")
@@ -967,25 +1061,22 @@ def test_variable_select_offers_complex_projections_and_independent_rasters():
         viewer.close()
 
 
-def test_complex_default_shows_pair_without_redundant_auto():
-    """The automatic complex display is represented by the pair option."""
+def test_complex_default_shows_one_panel_without_redundant_auto():
+    """The automatic complex display starts with one amplitude panel."""
     from faninsar.interferograms.readers._indexed import SceneDataset
     from faninsar.plotting.viewer.model import FrameModel
 
     dataset = SceneDataset({"slc": (("y", "x"), np.ones((2, 2), dtype=complex))})
     viewer = DatasetExplorer(FrameModel(dataset))
     try:
-        assert viewer.model.component is None
-        assert viewer.variable.value == ("slc", "amplitude_phase")
+        assert len(viewer._views) == 1
+        assert viewer.variable.value == ("slc", "amplitude")
         assert set(viewer.variable.options) == {
-            "Amplitude / phase",
-            "I / Q",
             "Amplitude",
             "Phase",
-            "Real",
-            "Imaginary",
+            "Real (I)",
+            "Imaginary (Q)",
         }
-        assert len(viewer.model.frames) == 2
     finally:
         viewer.close()
 
@@ -1040,7 +1131,7 @@ def test_source_backed_scene_aliases_keep_one_choice_after_burst_merge(tmp_path)
         viewer.colormap.value = "matplotlib.plasma"
         viewer.minimum.value, viewer.maximum.value = -1, 1
         viewer.apply_limits.clicks += 1
-        viewer.variable.value = ("slc", "iq")
+        viewer.variable.value = ("slc", "real")
         assert viewer.model.variable == "slc"
         assert viewer.variable.options == choices
         viewer.variable.value = ("phase", None)

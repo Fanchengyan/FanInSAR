@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
 import numpy as np
@@ -963,7 +963,8 @@ class FrameModel:
             self.reference_policy,
             self.reference_enabled,
         )
-        cached = self._complex_cache if is_complex else None
+        cache_values = is_complex or getattr(self, "_comparison_cache_enabled", False)
+        cached = self._complex_cache if cache_values else None
         if cached is not None and cached[0] == cache_key:
             _, values, valid, markers, self._reference_status = cached
         else:
@@ -1046,7 +1047,7 @@ class FrameModel:
                 except ValueError as error:
                     self.error = str(error)
                     raise
-            if is_complex:
+            if cache_values:
                 self._complex_cache = (
                     cache_key,
                     values,
@@ -1284,3 +1285,353 @@ class FrameModel:
         self.frames = tuple(frames)
         self.current = self.frames[0]
         return self.current
+
+
+@dataclass(slots=True)
+class _PanelScaleState:
+    """Scale state for one panel and one display selection."""
+
+    mode: Literal["locked", "per_frame"] = "locked"
+    automatic: tuple[float, float] | None = None
+    manual: tuple[float, float] | None = None
+
+
+@dataclass(slots=True)
+class PanelSelection:
+    """One comparison panel's selected projection and current result."""
+
+    variable: str
+    component: Projection | None
+    frame: Frame | None = None
+    error: str | None = None
+    _scales: dict[tuple[str, Projection | None], _PanelScaleState] = field(
+        default_factory=dict
+    )
+
+
+class ComparisonModel:
+    """Coordinate independent panel selections over one scientific frame model."""
+
+    def __init__(self, model: FrameModel) -> None:
+        """Initialize a comparison with the model's first visible projection."""
+        self.model = model
+        current = getattr(model, "current", None)
+        component = getattr(current, "component", None)
+        if current is None and model.variable and hasattr(model, "dataset"):
+            arr = model.dataset[model.variable]
+            if np.issubdtype(arr.dtype, np.complexfloating):
+                selected = getattr(model, "component", None)
+                component = {
+                    None: "amplitude",
+                    "amplitude_phase": "amplitude",
+                    "iq": "real",
+                }.get(selected, selected)
+        self.panels = [
+            PanelSelection(
+                model.variable, component, current, getattr(model, "error", None)
+            )
+        ]
+        self.observation_axis = getattr(model, "observation_axis", None)
+        self.observation_labels = getattr(model, "observation_labels", ())
+        self.observation_index = getattr(model, "observation_index", None)
+        if self.observation_index is None and self.observation_labels:
+            self.observation_index = 0
+        self.observation = (
+            self.observation_labels[self.observation_index]
+            if self.observation_index is not None
+            else None
+        )
+        self._cache: dict[object, Any] = {}
+        model._comparison_cache_enabled = True
+        existing_cache = getattr(model, "_complex_cache", None)
+        if (
+            existing_cache is None
+            and current is not None
+            and component is None
+            and hasattr(model, "dataset")
+        ):
+            key = (
+                model.variable,
+                model.observation_index,
+                model.burst,
+                model.full_resolution,
+                model.reference_policy,
+                model.reference_enabled,
+            )
+            existing_cache = (
+                key,
+                current.values,
+                current.valid_mask,
+                current.reference_markers,
+                current.reference_status,
+            )
+        if existing_cache is not None:
+            self._cache[existing_cache[0]] = existing_cache
+
+    def close(self) -> None:
+        """Release comparison buffers and close the underlying model."""
+        self._cache.clear()
+        for panel in self.panels:
+            panel.frame = None
+        self.model._comparison_cache_enabled = False
+        self.model.close()
+
+    def _axis(self, variable: str) -> str | None:
+        if not variable:
+            return None
+        if variable not in self.model.variables:
+            msg = f"Unknown gridded variable: {variable}"
+            logger.error("%s", msg)
+            raise ValueError(msg)
+        dims = self.model.dataset[variable].dims
+        return next((axis for axis in ("dates", "pairs") if axis in dims), None)
+
+    def _check_selection(self, index: int | None, variable: str) -> None:
+        axis = self._axis(variable)
+        other_axes = {
+            self._axis(panel.variable)
+            for position, panel in enumerate(self.panels)
+            if position != index
+        } - {None}
+        if axis is not None and other_axes and axis not in other_axes:
+            msg = "dates and pairs cannot share an observation selector"
+            logger.error("%s", msg)
+            raise ValueError(msg)
+
+    def _sync_axis(self) -> None:
+        axis = next(
+            (
+                self._axis(panel.variable)
+                for panel in self.panels
+                if self._axis(panel.variable) is not None
+            ),
+            None,
+        )
+        if axis != self.observation_axis:
+            self.observation_axis = axis
+            self.observation_labels = self.model._labels(axis) if axis else ()
+            self.observation_index = 0 if self.observation_labels else None
+            if axis and self.observation_index is not None:
+                variable = next(
+                    panel.variable
+                    for panel in self.panels
+                    if self._axis(panel.variable) == axis
+                )
+                self.model._select_variable(variable)
+                self.observation_index = self.model.observation_index
+                if self.observation_index is None:
+                    self.observation_index = 0
+        self.observation = (
+            self.observation_labels[self.observation_index]
+            if self.observation_index is not None
+            else None
+        )
+
+    def refresh(
+        self, *, skip_static: bool = False, indices: set[int] | None = None
+    ) -> None:
+        """Refresh selected panels at the shared observation and reference state."""
+        previous_axis = self.observation_axis
+        self._sync_axis()
+        if previous_axis != self.observation_axis:
+            indices = None
+        active_variables = {panel.variable for panel in self.panels}
+        self._cache = {
+            key: value
+            for key, value in self._cache.items()
+            if key[0] in active_variables
+            and (key[1] is None or key[1] == self.observation_index)
+            and key[2:]
+            == (
+                self.model.burst,
+                self.model.full_resolution,
+                self.model.reference_policy,
+                self.model.reference_enabled,
+            )
+        }
+        for position, panel in enumerate(self.panels):
+            if indices is not None and position not in indices:
+                continue
+            if not panel.variable:
+                continue
+            if (
+                skip_static
+                and self._axis(panel.variable) is None
+                and panel.frame is not None
+            ):
+                continue
+            self.model._select_variable(panel.variable)
+            self.model.component = panel.component
+            self._load_scale(panel)
+            if self.model.observation_axis:
+                self.model.observation_index = self.observation_index
+                self.model.observation = self.observation
+            key = (
+                panel.variable,
+                self.model.observation_index,
+                self.model.burst,
+                self.model.full_resolution,
+                self.model.reference_policy,
+                self.model.reference_enabled,
+            )
+            self.model._complex_cache = self._cache.get(key)
+            try:
+                panel.frame = self.model._render()
+                panel.error = self.model.error
+            except ValueError as error:
+                panel.frame = None
+                panel.error = str(error)
+            self._save_scale(panel)
+            if self.model._complex_cache is not None:
+                self._cache[key] = self.model._complex_cache
+
+    def add_panel(self, variable: str, component: Projection | None) -> None:
+        """Add a display selection and refresh the new panel."""
+        self._check_selection(None, variable)
+        self.panels.append(PanelSelection(variable, component))
+        self.refresh(indices={len(self.panels) - 1})
+
+    def remove_panel(self, index: int) -> None:
+        """Remove a panel while retaining at least one panel."""
+        if len(self.panels) == 1:
+            msg = "at least one comparison panel is required"
+            logger.error("%s", msg)
+            raise ValueError(msg)
+        self.panels.pop(index)
+        self.refresh(indices=set())
+
+    def set_selection(
+        self, index: int, variable: str, component: Projection | None
+    ) -> None:
+        """Update one panel's variable and projection."""
+        self._check_selection(index, variable)
+        panel = self.panels[index]
+        panel.variable, panel.component = variable, component
+        panel.frame, panel.error = None, None
+        self.refresh(indices={index})
+
+    def set_observation_index(self, index: int) -> None:
+        """Select the shared observation by position, preserving duplicates."""
+        if not 0 <= index < len(self.observation_labels):
+            msg = "observation index is out of range"
+            logger.error("%s: %s", msg, index)
+            raise IndexError(msg)
+        self.observation_index = index
+        self.observation = self.observation_labels[index]
+        self.refresh(skip_static=True)
+
+    def set_burst(self, label: object) -> None:
+        """Select the burst shared by comparison panels."""
+        if label not in self.model.burst_labels:
+            msg = "unknown burst"
+            logger.error("%s: %s", msg, label)
+            raise ValueError(msg)
+        self.model.burst = label
+        self.model._complex_cache = None
+        self.refresh()
+
+    def set_reference_policy(self, policy: Literal["common", "per_image"]) -> None:
+        """Set the reference policy shared by comparison panels."""
+        if policy not in ("common", "per_image"):
+            msg = "reference policy must be common or per_image"
+            logger.error("%s", msg)
+            raise ValueError(msg)
+        self.model.reference_policy = policy
+        self.model._complex_cache = None
+        self.refresh()
+
+    def _state(self, panel: PanelSelection) -> _PanelScaleState:
+        return panel._scales.setdefault(
+            (panel.variable, panel.component), _PanelScaleState()
+        )
+
+    def _load_scale(self, panel: PanelSelection) -> None:
+        if panel.component in {"real", "imag"}:
+            return
+        state = self._state(panel)
+        key = panel.component
+        scale_key = f"{panel.variable}:{key}" if key else panel.variable
+        if state.automatic is None:
+            self.model._limits.pop(scale_key, None)
+        else:
+            self.model._limits[scale_key] = state.automatic
+        if key is None:
+            self.model.scale_mode = state.mode
+            target, manual_key = self.model._manual_limits, panel.variable
+        else:
+            self.model._component_modes[(panel.variable, key)] = state.mode
+            target, manual_key = self.model._component_limits, (panel.variable, key)
+        if state.manual is None:
+            target.pop(manual_key, None)
+        else:
+            target[manual_key] = state.manual
+
+    def _save_scale(self, panel: PanelSelection) -> None:
+        if panel.component in {"real", "imag"}:
+            return
+        state = self._state(panel)
+        key = panel.component
+        scale_key = f"{panel.variable}:{key}" if key else panel.variable
+        state.automatic = self.model._limits.get(scale_key)
+
+    def _matching(self, index: int) -> set[int]:
+        panel = self.panels[index]
+        if panel.component not in {"real", "imag"}:
+            return {index}
+        return {
+            position
+            for position, candidate in enumerate(self.panels)
+            if candidate.variable == panel.variable
+            and candidate.component in {"real", "imag"}
+        }
+
+    def scale_mode_for(self, index: int) -> Literal["locked", "per_frame"]:
+        """Return the selected panel's saved scale policy."""
+        panel = self.panels[index]
+        if panel.component in {"real", "imag"}:
+            return self.model._component_modes.get((panel.variable, "iq"), "locked")
+        return self._state(panel).mode
+
+    def set_scale_mode(self, index: int, mode: Literal["locked", "per_frame"]) -> None:
+        """Update the scale policy of a panel's projection."""
+        if mode not in ("locked", "per_frame"):
+            msg = "scale mode must be locked or per_frame"
+            logger.error("%s", msg)
+            raise ValueError(msg)
+        panel = self.panels[index]
+        if panel.component in {"real", "imag"}:
+            self.model._component_modes[(panel.variable, "iq")] = mode
+        else:
+            self._state(panel).mode = mode
+        self.refresh(indices=self._matching(index))
+
+    def set_limits(self, index: int, vmin: float, vmax: float) -> None:
+        """Update the display limits of a panel's projection."""
+        if (
+            vmin is None
+            or vmax is None
+            or not np.isfinite(vmin)
+            or not np.isfinite(vmax)
+            or vmin >= vmax
+        ):
+            msg = "provide increasing finite display limits"
+            logger.error("%s", msg)
+            raise ValueError(msg)
+        panel = self.panels[index]
+        if panel.component in {"real", "imag"}:
+            bound = max(abs(float(vmin)), abs(float(vmax)))
+            self.model._component_limits[(panel.variable, "iq")] = (-bound, bound)
+        else:
+            self._state(panel).manual = (float(vmin), float(vmax))
+        self.refresh(indices=self._matching(index))
+
+    def reset_limits(self, index: int) -> None:
+        """Reset the display limits of a panel's projection."""
+        panel = self.panels[index]
+        if panel.component in {"real", "imag"}:
+            self.model._component_limits.pop((panel.variable, "iq"), None)
+            self.model._limits.pop(f"{panel.variable}:iq", None)
+        else:
+            state = self._state(panel)
+            state.manual = state.automatic = None
+        self.refresh(indices=self._matching(index))

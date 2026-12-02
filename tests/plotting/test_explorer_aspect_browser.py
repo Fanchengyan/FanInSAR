@@ -21,7 +21,13 @@ def test_explorer_browser_spatial_aspect(tmp_path):
         {"signal": (("dates", "y", "x"), data)},
         coords={"dates": [1, 2], "x": np.arange(40), "y": np.arange(40) * 2},
     )
-    viewer = dataset.explore(variable="signal", ref_points=None, width=650, height=500)
+    viewer = dataset.explore(
+        variable="signal",
+        component="amplitude_phase",
+        ref_points=None,
+        width=650,
+        height=500,
+    )
     try:
         html = tmp_path / "explorer.html"
         html.write_text(file_html(viewer.panel.get_root(), INLINE, "explorer"))

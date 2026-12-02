@@ -235,13 +235,15 @@ finished:
 The explorer is offline by default. Selecting the built-in OpenStreetMap
 basemap explicitly sends tile requests that disclose the view extent and IP
 address to its provider. A basemap requires a real georeferenced grid; radar
-coordinates remain on a native canvas. Both viewers show amplitude and wrapped
-phase together by default for complex rasters. Choose ``component="iq"`` for
-real and imaginary panels, or ``"amplitude"``, ``"phase"``, ``"real"`` or
-``"imag"`` for a single panel. A supplied ``cmap`` applies to both panels;
-their palettes and scales can then be adjusted independently (I/Q share a
-zero-centered scale). A complex pair requires two axes, so a single ``ax``
-is accepted only for an explicit single component. Preview
+coordinates remain on a native canvas. The Matplotlib viewer shows amplitude
+and wrapped phase together by default for complex rasters. The explorer opens
+one panel, initially amplitude for an implicitly selected complex raster.
+Choose ``component="iq"`` or ``component="amplitude_phase"`` to open an
+explicit pair, or ``"amplitude"``, ``"phase"``, ``"real"`` or ``"imag"`` for
+one component. A supplied ``cmap`` applies to both initial panels; their palettes
+can then be adjusted independently (I/Q share a zero-centered scale). A complex
+pair in Matplotlib requires two axes, so a single ``ax`` is accepted only for
+an explicit single component. Preview
 reads depend on the underlying reader: a reader that eagerly opens its data
 cannot provide bounded end-to-end disk I/O. Reference and scale settings in a
 viewer are local to that viewer. The ``FanInSAR[notebook]`` extra installs
@@ -267,12 +269,15 @@ pixels; this can require substantially more I/O and memory. The explorer places
 Observation, Display, Figure and Export tabs below the imagery. One tab is open
 at a time; clicking it again collapses it. Observation controls include first,
 previous, next and last buttons, a frame slider, and a date or pair selector.
-Each displayed component has its own histogram above a horizontal color strip;
-paired components share spatial navigation and have separate display settings.
-In the Display tab, each component groups palette filters and reversal under
-Colormap, and comparison mode and limits under Scale.
-When the container is narrower than the panels, scroll horizontally to reach
-all imagery and controls together. Explorer ``width`` and ``height`` are CSS pixels per panel; its PNG export
+Each panel has a Variable selector directly below the image and a Remove panel
+button. Add panel creates another independently editable panel; the I/Q and
+Amplitude / Phase presets add two panels. Panels share the selected observation,
+and panels on the same grid share spatial navigation. Static variables stay
+unchanged as the observation moves. Each panel has its own histogram above a
+horizontal color strip. In the Display tab, each panel groups palette filters
+and reversal under Colormap, and comparison mode and limits under Scale.
+Panels wrap into two columns where space permits and one column on narrow
+screens. Explorer ``width`` and ``height`` are CSS pixels per panel; its PNG export
 scale multiplies output pixels and requires a Bokeh-compatible browser and
 Selenium. The exported PNG contains the imagery and its legends without the
 controls. The Export tab downloads a PNG through the browser; Python callers
