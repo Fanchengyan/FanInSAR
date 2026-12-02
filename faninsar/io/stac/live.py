@@ -92,29 +92,32 @@ def _connect(root: Path) -> Iterator[sqlite3.Connection]:
     if path.is_symlink():
         raise OSError(f"refusing symlinked STAC database: {path}")
     db = sqlite3.connect(path, timeout=30)
-    path.chmod(0o600)
-    version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version not in (0, 1):
+    try:
+        path.chmod(0o600)
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        if version not in (0, 1):
+            raise _CacheVersionError(f"unsupported STAC cache version: {version}")
+        db.executescript("""
+            CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS candidates
+                (path TEXT PRIMARY KEY, write_id TEXT, item TEXT, inputs TEXT);
+            CREATE TABLE IF NOT EXISTS dependencies
+                (path TEXT NOT NULL, write_id TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS dependency_write_id ON dependencies(write_id);
+            CREATE INDEX IF NOT EXISTS candidate_write_id ON candidates(write_id);
+            CREATE TABLE IF NOT EXISTS records (id TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS exclusions
+                (path TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS changes
+                (revision INTEGER NOT NULL, id TEXT NOT NULL, value TEXT,
+                 PRIMARY KEY(revision, id));
+            CREATE TABLE IF NOT EXISTS intents (path TEXT PRIMARY KEY);
+            CREATE TABLE IF NOT EXISTS revisions (revision INTEGER PRIMARY KEY);
+            PRAGMA user_version=1;
+        """)
+    except BaseException:
         db.close()
-        raise _CacheVersionError(f"unsupported STAC cache version: {version}")
-    db.executescript("""
-        CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS candidates
-            (path TEXT PRIMARY KEY, write_id TEXT, item TEXT, inputs TEXT);
-        CREATE TABLE IF NOT EXISTS dependencies
-            (path TEXT NOT NULL, write_id TEXT NOT NULL);
-        CREATE INDEX IF NOT EXISTS dependency_write_id ON dependencies(write_id);
-        CREATE INDEX IF NOT EXISTS candidate_write_id ON candidates(write_id);
-        CREATE TABLE IF NOT EXISTS records (id TEXT PRIMARY KEY, value TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS exclusions
-            (path TEXT PRIMARY KEY, value TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS changes
-            (revision INTEGER NOT NULL, id TEXT NOT NULL, value TEXT,
-             PRIMARY KEY(revision, id));
-        CREATE TABLE IF NOT EXISTS intents (path TEXT PRIMARY KEY);
-        CREATE TABLE IF NOT EXISTS revisions (revision INTEGER PRIMARY KEY);
-        PRAGMA user_version=1;
-    """)
+        raise
     try:
         with db:
             yield db
@@ -331,9 +334,42 @@ def reconcile(
                 previous = _load(root, db) if _revision(db) else None
             except (ValueError, TypeError, KeyError):
                 previous = None
-            revision = _store(db, index, candidates=candidates)
-            _publish(root, previous, index, None)
-            db.execute("DELETE FROM intents")
+            candidate_rows = {
+                candidate.source_relative_path: (None, None, None)
+                if isinstance(candidate, IndexExclusion)
+                else (
+                    candidate.write_id,
+                    json.dumps(candidate.product.item, allow_nan=False),
+                    json.dumps(candidate.inputs),
+                )
+                for candidate in candidates
+            }
+            stored_candidates = {
+                path: (write_id, item, inputs)
+                for path, write_id, item, inputs in db.execute(
+                    "SELECT path,write_id,item,inputs FROM candidates"
+                )
+            }
+            unchanged = (
+                previous is not None
+                and candidate_rows == stored_candidates
+                and previous.exclusions == index.exclusions
+                and [_pack(record) for record in previous.records]
+                == [_pack(record) for record in index.records]
+            )
+            pending = db.execute("SELECT 1 FROM intents LIMIT 1").fetchone()
+            portable_pending = (root / "stac" / ".faninsar-stac-pending.json").exists()
+            if unchanged:
+                revision = _revision(db)
+                cached = _indexes.get(root)
+                index = cached[0] if cached and cached[1] == revision else previous
+                if pending or portable_pending:
+                    _publish(root, None, index, None)
+                    db.execute("DELETE FROM intents")
+            else:
+                revision = _store(db, index, candidates=candidates)
+                _publish(root, previous, index, None)
+                db.execute("DELETE FROM intents")
         with _session_lock:
             _sessions.add(root)
             _indexes[root] = (index, revision)
@@ -368,7 +404,9 @@ def reconcile(
         return builder(root), None
 
 
-def register(root: Path) -> tuple[StacIndex, int | None]:
+def register(
+    root: Path, *, builder: Callable[[Path], StacIndex] = build_index
+) -> tuple[StacIndex, int | None]:
     """Register an explicit service root and establish its authoritative baseline."""
     root = Path(root).expanduser().resolve()
     try:
@@ -377,7 +415,7 @@ def register(root: Path) -> tuple[StacIndex, int | None]:
         os.close(descriptor)
     except OSError as error:
         logger.warning("STAC root registration failed: %s", error)
-    return reconcile(root)
+    return reconcile(root, builder=builder)
 
 
 def _root(target: Path) -> Path | None:

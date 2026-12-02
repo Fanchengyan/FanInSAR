@@ -149,3 +149,23 @@ def test_same_identity_rewrite_and_collision_rebuild(
     expected = build_index(root)
     assert result.records == expected.records
     assert result.exclusions == expected.exclusions
+
+
+def test_unchanged_reconcile_preserves_revision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An idle reconciliation does not create a new generation or republish."""
+    monkeypatch.setattr(live.Path, "home", lambda: tmp_path / "home")
+    root = tmp_path / "workspace"
+    root.mkdir()
+    _scene(root, "first", 1)
+    first, revision = live.reconcile(root, _recover=False)
+
+    def fail_publish(*_args: Any) -> None:
+        message = "unchanged export was rewritten"
+        raise AssertionError(message)
+
+    monkeypatch.setattr(live, "_publish", fail_publish)
+    second, next_revision = live.reconcile(root, _recover=False)
+    assert next_revision == revision
+    assert second is first
