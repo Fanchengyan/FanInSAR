@@ -289,17 +289,18 @@ def read_scene_geometry(store: CoregisteredSceneStore, name: str) -> np.ndarray:
     return product.read(name)
 
 
-def read_scene_geometry_valid_mask(store: CoregisteredSceneStore) -> np.ndarray:
+def read_scene_geometry_valid_mask(
+    store: CoregisteredSceneStore,
+) -> np.ndarray | None:
     """Read the shared authoritative support for committed geometry fields."""
     if missing_geometry_assets(store):
         store = commit_scene_geometry(store)
     product = _current_geometry_product(store)
     asset = product.assets.get(SCENE_GEOMETRY_VALID_MASK_ASSET)
-    if not isinstance(asset, dict) or asset.get("faninsar:role") != "valid_mask":
-        reject_invalid_state(
-            "scene geometry lacks authoritative valid_mask; "
-            "regenerate with overwrite=True"
-        )
+    if asset is None:
+        return None
+    if not isinstance(asset, dict):
+        reject_invalid_state("scene geometry valid_mask metadata is invalid")
     mask = product.read(SCENE_GEOMETRY_VALID_MASK_ASSET)
     if mask.shape != store.grid_shape or mask.dtype != np.bool_:
         reject_invalid_state("scene geometry valid_mask shape or dtype is invalid")

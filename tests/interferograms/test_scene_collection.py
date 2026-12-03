@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from html import escape
 from typing import TYPE_CHECKING
 
@@ -9,8 +10,8 @@ import numpy as np
 import pytest
 import xarray as xr
 
-from faninsar.io.storage.scene_store import CoregisteredSceneStore, SceneLayers
 from faninsar.interferograms.readers.stack import StackSceneCollection
+from faninsar.io.storage.scene_store import CoregisteredSceneStore, SceneLayers
 from faninsar.processing.errors import InvalidProcessingStateError
 from tests.support.local_stack import LocalStack
 
@@ -128,6 +129,42 @@ def test_scenes_returns_indexed_dataset_with_scientific_variables(
     assert list(selected.data_vars) == ["slc", "amplitude"]
     with pytest.raises((KeyError, TypeError)):
         scenes["20240113"]
+
+
+@pytest.mark.parametrize("keep_mask", [True, False])
+def test_public_scene_reads_pre_profile_support(
+    tmp_path: Path, keep_mask: bool
+) -> None:
+    """Public scene views preserve zero and use only stored legacy support."""
+    stack = _stack_with_scenes(tmp_path)
+    import zarr
+
+    from tests.support.scene_stores import coreg_dir
+
+    root = coreg_dir(stack.config.work_dir, stack.reference)
+    item_path = root / "item.json"
+    item = json.loads(item_path.read_text(encoding="utf-8"))
+    del item["properties"]["faninsar:storage_profile"]
+    tag = "f0_IW1_b0"
+    array = zarr.open(str(root / item["assets"][tag]["href"]), mode="r+")
+    array[0, 0] = 0j
+    array[0, 1] = 7 + 3j
+    mask = zarr.open(str(root / item["assets"][f"{tag}.valid"]["href"]), mode="r+")
+    mask[0, 1] = False
+    if not keep_mask:
+        del item["assets"][f"{tag}.valid"]
+    item_path.write_text(json.dumps(item), encoding="utf-8")
+
+    scene = stack.scenes.default.sel(dates=stack.reference)
+    slc = np.asarray(scene["slc"].values)
+    support = np.asarray(scene["valid_mask"].values)
+    assert slc[0, 0] == 0j
+    assert support[0, 0]
+    assert support[0, 1] == (not keep_mask)
+    if keep_mask:
+        assert np.isnan(slc[0, 1])
+    else:
+        assert slc[0, 1] == 7 + 3j
 
 
 def test_scenes_date_coordinate_and_reference(tmp_path: Path) -> None:

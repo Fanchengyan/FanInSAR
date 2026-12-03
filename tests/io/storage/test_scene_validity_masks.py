@@ -12,7 +12,6 @@ from faninsar.io.storage.scene_store import (
     form_burst_scene_interferogram,
     write_scene,
 )
-from faninsar.processing.errors import InvalidProcessingStateError
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -132,15 +131,23 @@ def test_scene_writer_preserves_p0078_nan_for_declared_unsupported_sample(
     assert np.isnan(payload.real[1, 2])
 
 
-def test_scene_open_rejects_a_missing_storage_profile(tmp_path: Path) -> None:
-    """Pre-profile scene artifacts direct callers to authoritative regeneration."""
+def test_scene_open_accepts_pre_profile_masks_and_missing_masks(tmp_path: Path) -> None:
+    """Older scenes use stored masks when present and otherwise return None."""
     store = _write_date(tmp_path, REFERENCE_ID, _REF_HOLE)
     item_path = store.root / "item.json"
     item = json.loads(item_path.read_text(encoding="utf-8"))
     del item["properties"]["faninsar:storage_profile"]
     item_path.write_text(json.dumps(item), encoding="utf-8")
-    with np.testing.assert_raises_regex(InvalidProcessingStateError, "overwrite=True"):
-        CoregisteredSceneStore.open(store.root)
+    reopened = CoregisteredSceneStore.open(store.root)
+    mask = reopened.read_valid_mask(TAG)
+    assert mask is not None
+    assert not mask[_REF_HOLE]
+    assert mask[4, 4]
+    del item["assets"][f"{TAG}.valid"]
+    item_path.write_text(json.dumps(item), encoding="utf-8")
+    reopened = CoregisteredSceneStore.open(store.root)
+    assert reopened.read_valid_mask(TAG) is None
+    assert reopened.mosaic_slc()[4, 4] == 0
 
 
 def test_ifg_intersects_actual_endpoint_masks_not_reference_only(

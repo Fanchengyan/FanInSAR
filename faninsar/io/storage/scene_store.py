@@ -356,10 +356,9 @@ class CoregisteredSceneStore:
     def mosaic_slc(self, *, full: bool = False) -> np.ndarray:
         """Mosaic the committed units' SLC payloads onto one frame.
 
-        Units composite in ``SceneUnit`` order: a later unit overwrites an
-        earlier one only on samples where the earlier is invalid
-        (``not valid_samples``), so a valid edge sample keeps the first
-        committed value. ``full=True`` writes onto the common grid; the
+        Units composite in ``SceneUnit`` order: a later unit fills samples
+        not supported by an earlier unit. Missing masks leave samples unchanged.
+        ``full=True`` writes onto the common grid; the
         default ``False`` writes onto the inventory's union bounding box.
 
         The store is the complete committed acquisition, so this always
@@ -369,13 +368,16 @@ class CoregisteredSceneStore:
         shape = self.grid_shape if full else self.union_extent()
         origin = (0, 0) if full else self.union_origin()
         out = np.full(shape, np.nan + 1j * np.nan, dtype=np.complex64)
+        occupied = np.zeros(shape, dtype=bool)
         for unit in self.units:
             payload, _ = self.read(unit.tag)
             r0 = unit.row_origin - origin[0]
             c0 = unit.col_origin - origin[1]
             win = out[r0 : r0 + unit.shape[0], c0 : c0 + unit.shape[1]]
-            invalid = ~valid_samples(win)
-            win[invalid] = payload[invalid]
+            filled = occupied[r0 : r0 + unit.shape[0], c0 : c0 + unit.shape[1]]
+            mask = self.read_valid_mask(unit.tag)
+            win[~filled] = payload[~filled]
+            filled |= True if mask is None else mask
         return out
 
     @property
@@ -406,11 +408,6 @@ class CoregisteredSceneStore:
         """
         product = open_product(root, kind=SCENE_KIND)
         properties = dict(product.properties)
-        if properties.get(STORAGE_PROFILE_KEY) != STORAGE_PROFILE:
-            reject_invalid_state(
-                "scene product lacks the explicit-mask-v1 storage profile; "
-                "recoregister with overwrite=True to regenerate authoritative support"
-            )
         date_id = str(properties["faninsar:date"])
         reference_id = str(properties["faninsar:reference"])
         role = properties.get("faninsar:role")
@@ -439,14 +436,8 @@ class CoregisteredSceneStore:
             )
             valid_name = f"{name}.valid"
             valid_asset = product.assets.get(valid_name)
-            if (
-                not isinstance(valid_asset, dict)
-                or valid_asset.get("faninsar:role") != "valid_mask"
-            ):
-                reject_invalid_state(
-                    f"scene unit {name!r} lacks authoritative valid_mask; "
-                    "recoregister with overwrite=True"
-                )
+            if valid_asset is not None and not isinstance(valid_asset, dict):
+                reject_invalid_state(f"scene unit {name!r} has invalid mask metadata")
             unit = SceneUnit(
                 tag=str(name),
                 payload_path=product.asset_path(name),
@@ -467,7 +458,9 @@ class CoregisteredSceneStore:
                     product.asset_path(str(phase_name)) if phase_name else None
                 ),
                 burst_id=burst_id,
-                valid_mask_path=product.asset_path(valid_name),
+                valid_mask_path=product.asset_path(valid_name)
+                if valid_asset is not None
+                else None,
                 absolute_burst_id=absolute_burst_id,
             )
             if (
@@ -642,16 +635,13 @@ class CoregisteredSceneStore:
     ) -> np.ndarray | None:
         """Read one unit's explicit boolean support, if persisted.
 
-        Native scene products always carry this profile-owned support plane.
+        New scene products carry this support plane; older products may omit it.
         """
         unit = self.unit_map().get(tag)
         if unit is None:
             reject_invalid_state(f"scene unit {tag!r} is not in the product")
         if unit.valid_mask_path is None:
-            reject_invalid_state(
-                f"scene unit {tag!r} lacks authoritative valid_mask; "
-                "recoregister with overwrite=True"
-            )
+            return None
         mask = self._current_product().read(f"{tag}.valid", window=window)
         expected = _payload_window_shape(unit.shape, window)
         if mask.shape != expected or mask.dtype != np.bool_:
@@ -2717,16 +2707,17 @@ class SceneLayers:
         units = self._active_units
         shape = self._store.grid_shape if full else self.active_extent()
         origin = (0, 0) if full else self.active_origin()
-        from faninsar.io.storage.scene_store import valid_samples
-
         out = np.full(shape, np.nan + 1j * np.nan, dtype=np.complex64)
+        occupied = np.zeros(shape, dtype=bool)
         for unit in units:
             payload, _ = self._store.read(unit.tag)
             row0 = unit.row_origin - origin[0]
             col0 = unit.col_origin - origin[1]
             window = out[row0 : row0 + unit.shape[0], col0 : col0 + unit.shape[1]]
-            invalid = ~valid_samples(window)
-            window[invalid] = payload[invalid]
+            filled = occupied[row0 : row0 + unit.shape[0], col0 : col0 + unit.shape[1]]
+            mask = self._store.read_valid_mask(unit.tag)
+            window[~filled] = payload[~filled]
+            filled |= True if mask is None else mask
         return out
 
     def _layer(

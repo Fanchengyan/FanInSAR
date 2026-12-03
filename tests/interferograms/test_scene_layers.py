@@ -51,8 +51,18 @@ def test_unit_kind_burst_and_swaths(tmp_path: Path) -> None:
         tmp_path / "s",
         mission="sentinel1",
         units=[
-            {"tag": "f1_iw1_b0", "payload": _payload(0), "row_origin": 0, "col_origin": 0},
-            {"tag": "f1_iw2_b0", "payload": _payload(1), "row_origin": 0, "col_origin": 8},
+            {
+                "tag": "f1_iw1_b0",
+                "payload": _payload(0),
+                "row_origin": 0,
+                "col_origin": 0,
+            },
+            {
+                "tag": "f1_iw2_b0",
+                "payload": _payload(1),
+                "row_origin": 0,
+                "col_origin": 8,
+            },
         ],
     )
     layers = store.layers
@@ -101,8 +111,18 @@ def test_select_bounding_box_and_full(tmp_path: Path) -> None:
         tmp_path / "s",
         mission="sentinel1",
         units=[
-            {"tag": "f1_iw1_b0", "payload": _payload(0), "row_origin": 0, "col_origin": 0},
-            {"tag": "f1_iw2_b0", "payload": _payload(1), "row_origin": 0, "col_origin": 8},
+            {
+                "tag": "f1_iw1_b0",
+                "payload": _payload(0),
+                "row_origin": 0,
+                "col_origin": 0,
+            },
+            {
+                "tag": "f1_iw2_b0",
+                "payload": _payload(1),
+                "row_origin": 0,
+                "col_origin": 8,
+            },
         ],
     )
     sel = store.layers.sel(bursts=("f1_iw1_b0",))
@@ -119,8 +139,18 @@ def test_select_swaths_only(tmp_path: Path) -> None:
         tmp_path / "s",
         mission="sentinel1",
         units=[
-            {"tag": "f1_iw1_b0", "payload": _payload(0), "row_origin": 0, "col_origin": 0},
-            {"tag": "f1_iw2_b0", "payload": _payload(1), "row_origin": 0, "col_origin": 8},
+            {
+                "tag": "f1_iw1_b0",
+                "payload": _payload(0),
+                "row_origin": 0,
+                "col_origin": 0,
+            },
+            {
+                "tag": "f1_iw2_b0",
+                "payload": _payload(1),
+                "row_origin": 0,
+                "col_origin": 8,
+            },
         ],
     )
     sel = store.layers.sel(swaths=("iw1",))
@@ -150,7 +180,12 @@ def test_virtual_layer_derivations(tmp_path: Path) -> None:
     store = _scene(
         tmp_path / "s",
         units=[
-            {"tag": "f1_iw1_b0", "payload": _payload(0), "row_origin": 0, "col_origin": 0},
+            {
+                "tag": "f1_iw1_b0",
+                "payload": _payload(0),
+                "row_origin": 0,
+                "col_origin": 0,
+            },
         ],
         grid_shape=(8, 8),
     )
@@ -171,17 +206,27 @@ def test_mosaic_overlap_first_valid_wins(tmp_path: Path) -> None:
     u0 = np.ones((8, 8), np.complex64)
     u0[6:8, :] = 0.0
     u1 = np.full((8, 8), 2.0 + 0j, np.complex64)
+    support = np.ones((8, 8), dtype=bool)
+    support[7, 0] = False
     store = _scene(
         tmp_path / "s",
         units=[
-            {"tag": "f1_iw1_b0", "payload": u0, "row_origin": 0, "col_origin": 0},
+            {
+                "tag": "f1_iw1_b0",
+                "payload": u0,
+                "row_origin": 0,
+                "col_origin": 0,
+                "valid_mask": support,
+            },
             {"tag": "f1_iw1_b1", "payload": u1, "row_origin": 4, "col_origin": 0},
         ],
         grid_shape=(12, 8),
     )
     mosaic = store.layers.slc.values
     assert np.all(mosaic[4:6, :] == 1.0 + 0j)
-    assert np.all(mosaic[6:8, :] == 2.0 + 0j)
+    assert np.all(mosaic[6, :] == 0j)
+    assert mosaic[7, 0] == 2.0 + 0j
+    assert np.all(mosaic[7, 1:] == 0j)
 
 
 def test_valid_mask_computed(tmp_path: Path) -> None:
@@ -245,7 +290,12 @@ def test_to_xarray_lazy(tmp_path: Path) -> None:
     store = _scene(
         tmp_path / "s",
         units=[
-            {"tag": "f1_iw1_b0", "payload": _payload(0), "row_origin": 0, "col_origin": 0},
+            {
+                "tag": "f1_iw1_b0",
+                "payload": _payload(0),
+                "row_origin": 0,
+                "col_origin": 0,
+            },
         ],
         grid_shape=(8, 8),
     )

@@ -1293,10 +1293,10 @@ def _scene_geometry_sources(
     view = provider._bound(reference)
     committed = set(view.layers)
     product = open_product(reference.root, kind=SCENE_KIND)
-    if SCENE_GEOMETRY_VALID_MASK_ASSET not in product.assets:
-        return {}, {}
-    support_layer = view._layer(
-        SCENE_GEOMETRY_VALID_MASK_ASSET, AssetKind.LABEL, _full_grid=True
+    support_layer = (
+        view._layer(SCENE_GEOMETRY_VALID_MASK_ASSET, AssetKind.LABEL, _full_grid=True)
+        if SCENE_GEOMETRY_VALID_MASK_ASSET in product.assets
+        else None
     )
     sources: dict[str, _ObservationSource] = {}
     specs: dict[str, _VariableSpec] = {}

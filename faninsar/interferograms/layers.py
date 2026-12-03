@@ -951,7 +951,7 @@ class ProductLayer:
             # ``0j`` as invalid, the opposite of what the product committed.
             # The windowed path already reads the committed planes; the full
             # path takes the same route instead of the mosaic shortcut.
-            return self._compose_scene_valid_mask(view, window, mosaic)
+            return self._compose_scene_valid_mask(view, window)
         message = f"unknown scene layer: {name!r}"
         raise FileNotFoundError(message)
 
@@ -968,10 +968,9 @@ class ProductLayer:
 
     def _mosaic_scene_window(self, view: Any, local: Window) -> np.ndarray:
         """Place intersecting unit windows onto one local frame."""
-        from faninsar.io.storage.scene_store import valid_samples
-
         rows, cols = _window_shape(local)
         out = np.full((rows, cols), np.nan + 1j * np.nan, dtype=np.complex64)
+        occupied = np.zeros((rows, cols), dtype=bool)
         grid_window = self._grid_from_local(local)
         for unit in view.selected_units():
             overlap = _overlap_window(grid_window, _unit_grid_box(unit))
@@ -990,25 +989,26 @@ class ProductLayer:
                 overlap[0] - grid_window[0] : overlap[1] - grid_window[0],
                 overlap[2] - grid_window[2] : overlap[3] - grid_window[2],
             ]
-            invalid = ~valid_samples(dest)
-            dest[invalid] = payload[invalid]
+            filled = occupied[
+                overlap[0] - grid_window[0] : overlap[1] - grid_window[0],
+                overlap[2] - grid_window[2] : overlap[3] - grid_window[2],
+            ]
+            mask = view.read_valid_mask(unit.tag, window=unit_window)
+            dest[~filled] = payload[~filled]
+            filled |= True if mask is None else mask
         return out
 
     def _compose_scene_valid_mask(
         self,
         view: Any,
         window: Window | None,
-        mosaic: np.ndarray,
     ) -> np.ndarray:
-        """Read per-unit valid masks, falling back to mosaic support."""
-        from faninsar.io.storage.scene_store import valid_samples
-
+        """Compose stored per-unit masks, treating missing masks as unmasked."""
         local = window if window is not None else (0, self.shape[0], 0, self.shape[1])
         rows, cols = _window_shape(local)
         out = np.zeros((rows, cols), dtype=np.bool_)
         grid_window = self._grid_from_local(local)
         read_valid = getattr(view, "read_valid_mask", None)
-        filled = False
         for unit in view.selected_units():
             overlap = _overlap_window(grid_window, _unit_grid_box(unit))
             if overlap is None:
@@ -1026,17 +1026,12 @@ class ProductLayer:
                 asset = f"{unit.tag}.valid"
                 if asset in self._product.assets:
                     mask = self._read_product_array(asset, unit_window)
-            if mask is None:
-                continue
             dest = out[
                 overlap[0] - grid_window[0] : overlap[1] - grid_window[0],
                 overlap[2] - grid_window[2] : overlap[3] - grid_window[2],
             ]
-            dest |= np.asarray(mask, dtype=np.bool_)
-            filled = True
-        if filled:
-            return out
-        return valid_samples(mosaic)
+            dest |= True if mask is None else np.asarray(mask, dtype=np.bool_)
+        return out
 
     def _merge_scene_window(self, store: Any, local: Window) -> np.ndarray:
         """Apply the shared merge kernel to bounded burst windows."""
@@ -1189,8 +1184,6 @@ class ProductLayer:
         payload: np.ndarray,
     ) -> np.ndarray:
         """Read one selected scene unit's support mask through the view."""
-        from faninsar.io.storage.scene_store import valid_samples
-
         read_valid = getattr(view, "read_valid_mask", None)
         if read_valid is not None:
             mask = read_valid(unit.tag, window=unit_window)
@@ -1201,7 +1194,7 @@ class ProductLayer:
             return np.asarray(
                 self._read_product_array(asset, unit_window), dtype=np.bool_
             )
-        return valid_samples(payload)
+        return np.ones(payload.shape, dtype=np.bool_)
 
     def _layout_for_window(self, local: Window) -> Any:
         """Return the committed merge layout cropped to the local read window."""
@@ -1522,8 +1515,8 @@ class ProductLayer:
     def valid_mask(self) -> np.ndarray | None:
         """Read the persisted finite/invalid support mask.
 
-        Scene layers prefer persisted ``{tag}.valid`` assets; otherwise they
-        compute support from the mosaic. IFG and unwrap products read the
+        Scene layers use persisted ``{tag}.valid`` assets when available.
+        IFG and unwrap products read the
         stored ``valid_mask`` asset. Support is never inferred from sample
         values (phase, amplitude, or connected-component labels); a supported
         ``0j`` or label-``0`` sample stays valid, and an unsupported pixel
@@ -1549,7 +1542,7 @@ class ProductLayer:
                 mask = read_scene_geometry_valid_mask(
                     CoregisteredSceneStore.open(self._product.path)
                 )
-                if local is not None:
+                if local is not None and mask is not None:
                     mask = mask[local[0] : local[1], local[2] : local[3]]
                 return mask
             mask = self._read("valid_mask", window=local)
