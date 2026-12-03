@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 
 import numpy as np
 import pytest
@@ -161,6 +162,45 @@ def test_open_ion_store_rejects_replacement_before_read(tmp_path) -> None:
 
     with pytest.raises(InvalidProcessingStateError, match="replaced after opening"):
         stale.read()
+
+
+@pytest.mark.parametrize("has_mask", [True, False])
+def test_pre_profile_ion_reads_optional_mask(tmp_path, has_mask: bool) -> None:
+    """A legacy product retains its values and applies any persisted support."""
+    import zarr
+
+    root = tmp_path / "ion"
+    _write(root)
+    item_path = root / "item.json"
+    item = json.loads(item_path.read_text())
+    del item["properties"][STORAGE_PROFILE_KEY]
+    if has_mask:
+        mask = zarr.open_array(str(root / "valid_mask.zarr"), mode="r+")
+        mask[0, 1] = False
+    else:
+        del item["assets"]["valid_mask"]
+        shutil.rmtree(root / "valid_mask.zarr")
+    item_path.write_text(json.dumps(item))
+
+    artifact = IonosphereArtifactStore.open(root).read()
+    if has_mask:
+        assert not artifact.valid_mask[0, 1]
+        assert np.isnan(artifact.ionosphere_phase[0, 1])
+    else:
+        assert artifact.valid_mask is None
+        np.testing.assert_array_equal(artifact.ionosphere_phase, _expected_screen())
+
+
+def test_ion_rejects_malformed_optional_mask(tmp_path) -> None:
+    """An existing mask must still have the required boolean dtype."""
+    from faninsar.io.storage._zarr_stac import write_zarr_array
+
+    root = tmp_path / "ion"
+    _write(root)
+    shutil.rmtree(root / "valid_mask.zarr")
+    write_zarr_array(root / "valid_mask.zarr", np.ones((4, 4), dtype=np.uint8))
+    with pytest.raises(InvalidProcessingStateError, match="validity mask"):
+        IonosphereArtifactStore.open(root).read()
 
 
 def test_degraded_metadata_contract(tmp_path) -> None:

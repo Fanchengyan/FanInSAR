@@ -698,8 +698,6 @@ def _read_timeseries(
 
     item_identity = _metadata_identity(Path(path), "item.json") if lazy else None
     product = open_product(path, kind=TIMESERIES_KIND)
-    if product.properties.get(STORAGE_PROFILE_KEY) != STORAGE_PROFILE:
-        reject_invalid_state("time-series product has an incompatible storage profile")
     asset = product.asset_path("timeseries")
     metadata_identities = _pin_metadata_identities(asset) if lazy else {}
     store = ContainedLocalStore(asset) if lazy else str(asset)
@@ -758,21 +756,19 @@ def _read_timeseries(
         reject_invalid_state(f"time-series product is missing arrays: {missing}")
     solution_support = values.get("valid_pixel_mask")
     residual_support = values.get("residual_valid_mask")
-    if (
-        solution_support is None
-        or solution_support.dtype.kind != "b"
+    if solution_support is not None and (
+        solution_support.dtype.kind != "b"
         or solution_support.shape != values["phase_cumulative_rad"].shape[1:]
     ):
         reject_invalid_state("time-series solution support shape or dtype is invalid")
-    if (
-        residual_support is None
-        or residual_support.dtype.kind != "b"
+    if residual_support is not None and (
+        residual_support.dtype.kind != "b"
         or residual_support.shape != values["residual_phase_pairs_rad"].shape
     ):
         reject_invalid_state("time-series residual support shape or dtype is invalid")
     for name in _SOLUTION_ARRAYS:
         field = _ARRAY_FIELDS[name]
-        if field in values:
+        if field in values and solution_support is not None:
             if values[field].shape[1:] != solution_support.shape:
                 reject_invalid_state("time-series solution array shape is incompatible")
             if lazy:
@@ -782,7 +778,7 @@ def _read_timeseries(
                 values[field] = da.where(support, values[field], np.nan)
             else:
                 values[field] = np.where(solution_support, values[field], np.nan)
-    if lazy:
+    if residual_support is not None and lazy:
         import dask.array as da
 
         residual_support = residual_support.rechunk(
@@ -793,7 +789,7 @@ def _read_timeseries(
             values["residual_phase_pairs_rad"],
             np.nan,
         )
-    else:
+    elif residual_support is not None:
         values["residual_phase_pairs_rad"] = np.where(
             residual_support,
             values["residual_phase_pairs_rad"],

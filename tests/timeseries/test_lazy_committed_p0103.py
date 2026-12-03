@@ -55,6 +55,61 @@ def test_lazy_values_equal_eager_and_keep_millimetres(tmp_path: Path) -> None:
     np.testing.assert_array_equal(lazy.valid_mask.compute(), eager.valid_mask)
 
 
+@pytest.mark.parametrize("has_solution_mask", [True, False])
+@pytest.mark.parametrize("has_residual_mask", [True, False])
+@pytest.mark.parametrize("lazy", [True, False])
+def test_pre_profile_product_optional_masks(
+    tmp_path: Path, has_solution_mask: bool, has_residual_mask: bool, lazy: bool
+) -> None:
+    """Legacy support masks are independent and optional on both read paths."""
+    import zarr
+
+    path = write_timeseries_product(_result(), tmp_path / "timeseries")
+    item_path = path / "item.json"
+    item = json.loads(item_path.read_text())
+    del item["properties"]["faninsar:storage_profile"]
+    item_path.write_text(json.dumps(item))
+    group = zarr.open_group(str(path / "timeseries.zarr"), mode="r+")
+    group["residual_valid_mask"][0, 0, 0] = False
+    if not has_solution_mask:
+        del group["valid_pixel_mask"]
+    if not has_residual_mask:
+        del group["residual_valid_mask"]
+    expected_cumulative = np.asarray(group["cumulative"][:])
+    expected_residual = np.asarray(group["residual_pairs"][:])
+    if has_solution_mask:
+        expected_cumulative = np.where(
+            group["valid_pixel_mask"][:], expected_cumulative, np.nan
+        )
+    if has_residual_mask:
+        expected_residual = np.where(
+            group["residual_valid_mask"][:], expected_residual, np.nan
+        )
+
+    result = (read_timeseries_lazy if lazy else read_timeseries)(path)
+    np.testing.assert_allclose(result.phase_cumulative_rad, expected_cumulative)
+    np.testing.assert_allclose(result.residual_phase_pairs_rad, expected_residual)
+    assert (result.valid_pixel_mask is not None) == has_solution_mask
+    assert (result.residual_valid_mask is not None) == has_residual_mask
+
+
+@pytest.mark.parametrize("name", ["valid_pixel_mask", "residual_valid_mask"])
+@pytest.mark.parametrize("lazy", [True, False])
+def test_reader_rejects_malformed_optional_mask(
+    tmp_path: Path, name: str, lazy: bool
+) -> None:
+    """Present masks are validated for eager and lazy products."""
+    import zarr
+
+    path = write_timeseries_product(_result(), tmp_path / "timeseries")
+    group = zarr.open_group(str(path / "timeseries.zarr"), mode="r+")
+    shape = group[name].shape
+    del group[name]
+    group.create_array(name, data=np.ones(shape, dtype=np.uint8))
+    with pytest.raises(Exception, match="support shape or dtype"):
+        (read_timeseries_lazy if lazy else read_timeseries)(path)
+
+
 def test_old_lazy_handle_rejects_replaced_product(tmp_path: Path) -> None:
     """A deferred observation cannot silently read a replacement write ID."""
     path = write_timeseries_product(_result(), tmp_path / "timeseries")

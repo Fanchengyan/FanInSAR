@@ -79,16 +79,17 @@ class IonosphereArtifact:
     weight : numpy.ndarray
         Final per-pixel inverse-variance weights in ``[0, 1]``; larger is
         more confident. Zero is a valid numerical weight.
-    valid_mask : numpy.ndarray
+    valid_mask : numpy.ndarray | None
         Authoritative shared support for the three ion layers. Unsupported
-        samples are restored as NaN in floating compute buffers.
+        samples are restored as NaN in floating compute buffers. Legacy
+        products may omit this mask.
 
     """
 
     ionosphere_phase: np.ndarray
     nondispersive_phase: np.ndarray
     weight: np.ndarray
-    valid_mask: np.ndarray
+    valid_mask: np.ndarray | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -166,8 +167,6 @@ class IonosphereArtifactStore:
         """
         product = open_product(root, kind=ION_KIND)
         p = product.properties
-        if p.get(STORAGE_PROFILE_KEY) != STORAGE_PROFILE:
-            reject_invalid_state("ion artifact has an incompatible storage profile")
         raw_pair = p.get("faninsar:pair")
         if (
             not isinstance(raw_pair, list)
@@ -206,11 +205,7 @@ class IonosphereArtifactStore:
         degraded = p.get("faninsar:degraded")
         if not isinstance(degraded, dict) or not isinstance(degraded.get("flag"), bool):
             reject_invalid_state("ion artifact degraded metadata is invalid")
-        missing = [
-            name
-            for name in (*_ION_LAYERS, _ION_VALID_MASK)
-            if name not in product.assets
-        ]
+        missing = [name for name in _ION_LAYERS if name not in product.assets]
         if missing:
             reject_invalid_state(f"ion product is missing layers: {missing}")
         raw_wavelength = p.get("faninsar:wavelength_m")
@@ -268,16 +263,26 @@ class IonosphereArtifactStore:
             for array in arrays.values()
         ):
             reject_invalid_state("ion artifact layer shapes or dtypes are incompatible")
-        valid_mask = product.read(_ION_VALID_MASK)
-        if valid_mask.shape != self.shape or valid_mask.dtype.kind != "b":
+        valid_mask = (
+            product.read(_ION_VALID_MASK) if _ION_VALID_MASK in product.assets else None
+        )
+        if valid_mask is not None and (
+            valid_mask.shape != self.shape or valid_mask.dtype.kind != "b"
+        ):
             reject_invalid_state(
                 "ion artifact validity mask shape or dtype is incompatible"
             )
         product._require_current_write_identity()
-        restored = {
-            name: np.where(valid_mask, values, np.nan).astype(values.dtype, copy=False)
-            for name, values in arrays.items()
-        }
+        restored = (
+            arrays
+            if valid_mask is None
+            else {
+                name: np.where(valid_mask, values, np.nan).astype(
+                    values.dtype, copy=False
+                )
+                for name, values in arrays.items()
+            }
+        )
         return IonosphereArtifact(**restored, valid_mask=valid_mask)
 
 
