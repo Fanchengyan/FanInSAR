@@ -322,3 +322,31 @@ def test_ifg_display_and_support_do_not_tokenize_reader(
     support = view["complex"].valid_mask.compute()
     assert support.shape == (len(PAIR_NAMES), *SHAPE)
     assert bool(support.all())
+
+
+def test_legacy_ifg_stack_admits_signed_labels_without_mask(tmp_path: Path) -> None:
+    """The public Stack preserves legacy label bytes and does not infer support."""
+    import json
+    import zarr
+
+    stack = _stack_with_committed_ifgs(tmp_path)
+    pair = PAIR_NAMES[0]
+    root = _write_unwrap(stack, pair)
+    item_path = root / "item.json"
+    item = json.loads(item_path.read_text())
+    item["properties"].pop("faninsar:storage_profile", None)
+    item["assets"].pop("valid_mask")
+    labels = np.zeros(SHAPE, dtype=np.int64)
+    labels[0, 0] = -3
+    labels[0, 1] = 2**40
+    asset = item["assets"]["connected_components"]
+    asset["faninsar:dtype"] = "int64"
+    target = zarr.open_array(
+        store=str(root / asset["href"]), mode="w", shape=SHAPE, dtype=labels.dtype
+    )
+    target[:] = labels
+    item_path.write_text(json.dumps(item))
+    view = stack.interferograms.default
+    selected = view.connected_components.sel(pairs=pair)
+    np.testing.assert_array_equal(selected.values, labels)
+    assert selected.valid_mask.values.all()

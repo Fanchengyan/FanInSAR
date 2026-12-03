@@ -655,19 +655,28 @@ def test_unwrap_storage_profile_shares_phase_and_label_mask(tmp_path: Path) -> N
     )
 
 
-def test_ifg_open_rejects_a_native_product_without_the_storage_profile(
-    tmp_path: Path,
+@pytest.mark.parametrize("with_mask", [True, False])
+def test_ifg_opens_legacy_product_with_optional_mask(
+    tmp_path: Path, with_mask: bool
 ) -> None:
-    """Old native IFGs must be regenerated instead of inferring support."""
+    """Legacy products preserve payloads and honor any persisted support."""
     root = _ifg_dir(tmp_path)
-    _write_base(root)
+    mask = np.array([[True, False, True], [True, True, True]])
+    _write_base(root, valid_mask=mask)
     item_path = root / "item.json"
     item = json.loads(item_path.read_text())
     del item["properties"][STORAGE_PROFILE_KEY]
+    if not with_mask:
+        del item["assets"]["valid_mask"]
+        del item["assets"]["coherence"]["faninsar:valid_mask"]
     item_path.write_text(json.dumps(item), encoding="utf-8")
-
-    with pytest.raises(InvalidProcessingStateError, match="storage profile"):
-        InterferogramArtifactStore.open(root)
+    artifact = InterferogramArtifactStore.open(root).read()
+    if with_mask:
+        np.testing.assert_array_equal(artifact.valid_mask, mask)
+        assert np.isnan(artifact.wrapped_phase[0, 1])
+    else:
+        assert artifact.valid_mask is None
+        assert np.isfinite(artifact.wrapped_phase[0, 1])
 
 
 def test_ifg_store_rejects_a_replaced_product_handle_before_reading_its_mask(
@@ -687,21 +696,29 @@ def test_ifg_store_rejects_a_replaced_product_handle_before_reading_its_mask(
         store.read_layer("valid_mask")
 
 
-def test_old_profile_unwrap_is_absent_for_recompute_but_direct_reads_reject(
-    tmp_path: Path,
-) -> None:
-    """An old nested unwrap may be replaced without admitting it for reuse."""
+def test_legacy_unwrap_admitted_and_preserves_signed_labels(tmp_path: Path) -> None:
+    """Old signed labels survive admission and direct reads without a mask."""
+    import zarr
+
     store = _write_base(_ifg_dir(tmp_path))
     _unwrap(store)
-    item_path = unwrap_root(store.root) / "item.json"
+    root = unwrap_root(store.root)
+    item_path = root / "item.json"
     item = json.loads(item_path.read_text())
     item["properties"][STORAGE_PROFILE_KEY] = "legacy-sentinel-v0"
+    del item["assets"]["valid_mask"]
+    labels = np.array([[-1, 0, 2], [3, -9, 5]], dtype=np.int64)
+    asset = item["assets"]["connected_components"]
+    asset["faninsar:dtype"] = "int64"
+    target = zarr.open_array(
+        store=str(root / asset["href"]),
+        mode="w",
+        shape=labels.shape,
+        dtype=labels.dtype,
+    )
+    target[:] = labels
     item_path.write_text(json.dumps(item), encoding="utf-8")
-
-    assert not store.has_unwrapped()
-    with pytest.raises(InvalidProcessingStateError, match="storage profile"):
-        store.unwrap_product()
-    with pytest.raises(InvalidProcessingStateError, match="already exists"):
-        _unwrap(store)
-    _unwrap(store, replace_existing=True)
     assert store.has_unwrapped()
+    artifact = store.read_unwrapped()
+    assert artifact.valid_mask is None
+    np.testing.assert_array_equal(artifact.connected_components, labels)

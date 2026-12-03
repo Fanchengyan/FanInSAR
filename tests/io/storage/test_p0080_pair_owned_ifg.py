@@ -118,7 +118,9 @@ def _write_unwrap(
     write_unwrapped_artifact(
         store.root,
         unwrapped_phase=np.full(store.shape, phase, dtype=np.float32),
-        connected_components=np.full(store.shape, 1 if source == "complex" else 7, dtype=np.int32),
+        connected_components=np.full(
+            store.shape, 1 if source == "complex" else 7, dtype=np.int32
+        ),
         method="SpatialIRLS",
         method_parameters={},
         ifg_manifest_digest=store.write_id,
@@ -185,7 +187,9 @@ def test_ion_grouping_directory_is_not_an_ifg_collection(tmp_path: Path) -> None
 
 def test_ion_persists_and_round_trips_sample_placement(tmp_path: Path) -> None:
     """Ion products record explicit native-pixel anchors and spacing."""
-    store = _write_ion(tmp_path / "work", looks=(4, 2), shape=(3, 5), native_origin=(6, 1))
+    store = _write_ion(
+        tmp_path / "work", looks=(4, 2), shape=(3, 5), native_origin=(6, 1)
+    )
     assert store.sample_center_anchor == (6.5, 2.5)
     assert store.sample_spacing == (2.0, 4.0)
     item = json.loads((store.root / "item.json").read_text())
@@ -284,7 +288,10 @@ def test_sibling_overwrite_independence_and_shared_ion_survival(
     _write_unwrap(fine, phase=0.9, replace_existing=True)
     assert fine.unwrap_product().write_id != ordinary_id
     assert open_product(fine_ion.path, kind="complex_ion").write_id == fine_ion.write_id
-    assert open_product(unwrap_ion_root(fine.root), kind="unwrap_ion").write_id == ion_unwrap_id
+    assert (
+        open_product(unwrap_ion_root(fine.root), kind="unwrap_ion").write_id
+        == ion_unwrap_id
+    )
 
     replaced_complex = write_complex_ion_artifact(
         fine.root,
@@ -320,3 +327,42 @@ def test_sibling_overwrite_independence_and_shared_ion_survival(
     assert not (replaced.root / "complex_ion").exists()
     assert not (replaced.root / "unwrap_ion").exists()
     assert IonosphereArtifactStore.open(new_ion.root).write_id == new_ion.write_id
+
+
+@pytest.mark.parametrize("with_mask", [True, False])
+def test_legacy_ion_siblings_admit_optional_masks(
+    tmp_path: Path, with_mask: bool
+) -> None:
+    """Legacy corrected complex and unwrap siblings remain readable."""
+    work = tmp_path / "work"
+    store = _write_ifg(work)
+    ion = _write_ion(work)
+    mask = np.array([[True, False], [True, True]])
+    write_complex_ion_artifact(
+        store.root,
+        complex_ifg=np.full(store.shape, 2 + 1j, dtype=np.complex64),
+        valid_mask=mask,
+        ion_write_id=ion.write_id,
+        ion_looks=(2, 2),
+        interpolation="masked_bilinear_unwrapped",
+        source_anchor=ion.sample_center_anchor,
+        source_spacing=ion.sample_spacing,
+        target_anchor=(0.0, 0.0),
+        target_spacing=(2.0, 2.0),
+    )
+    _write_unwrap(store, source="complex_ion")
+    for root in (complex_ion_root(store.root), unwrap_ion_root(store.root)):
+        item_path = root / "item.json"
+        item = json.loads(item_path.read_text())
+        item["properties"]["faninsar:storage_profile"] = "legacy"
+        if not with_mask:
+            item["assets"].pop("valid_mask")
+        item_path.write_text(json.dumps(item))
+    assert store.has_unwrap_ion()
+    artifact = store.read_unwrapped(source="complex_ion")
+    assert (artifact.valid_mask is not None) == with_mask
+    wrapped = store.read_layer("wrapped_ion")
+    if with_mask:
+        assert np.isnan(wrapped[0, 1])
+    else:
+        assert np.isfinite(wrapped[0, 1])

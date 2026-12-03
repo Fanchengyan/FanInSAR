@@ -62,7 +62,7 @@ MERGED_REPRESENTATION = "merged"
 BURST_REPRESENTATION = "burst"
 #: Persisted IFG layers; ``wrapped_phase`` and ``amplitude`` are virtual.
 _IFG_LAYERS = ("complex", "coherence", "valid_mask", "coherence_valid_mask")
-_REQUIRED_IFG_LAYERS = ("complex", "valid_mask")
+_REQUIRED_IFG_LAYERS = ("complex",)
 #: Virtual layers derived from the canonical ``complex_ifg``.
 _VIRTUAL_IFG_LAYERS = ("wrapped_phase", "amplitude")
 _UNWRAP_LAYERS = ("unwrapped_phase", "connected_components")
@@ -396,14 +396,6 @@ def _validate_phase_screen_digests(value: object) -> dict[str, dict[str, str]]:
     return result
 
 
-def _require_explicit_mask_profile(product: Product, *, kind: str) -> None:
-    """Require the native explicit-mask profile before exposing a product."""
-    if product.properties.get(STORAGE_PROFILE_KEY) != STORAGE_PROFILE:
-        reject_invalid_state(
-            f"{kind} product storage profile is incompatible; regenerate the product"
-        )
-
-
 @dataclass(frozen=True, slots=True)
 class InterferogramArtifact:
     """Layers of one interferogram product.
@@ -441,8 +433,8 @@ class UnwrappedArtifact:
     ----------
     unwrapped_phase, connected_components : numpy.ndarray
         Zero-filled unwrap result layers.
-    valid_mask : numpy.ndarray
-        Authoritative support shared by phase and connected components.
+    valid_mask : numpy.ndarray or None
+        Authoritative support shared by phase and connected components, if present.
     method : str
         Unwrapping method name.
     method_parameters : dict[str, object]
@@ -456,7 +448,7 @@ class UnwrappedArtifact:
 
     unwrapped_phase: np.ndarray
     connected_components: np.ndarray
-    valid_mask: np.ndarray
+    valid_mask: np.ndarray | None
     method: str
     method_parameters: dict[str, Any]
     ifg_manifest_digest: str
@@ -568,10 +560,6 @@ class InterferogramArtifactStore:
                 f"expected {IFG_KIND!r}"
             )
         p = product.properties
-        if p.get(STORAGE_PROFILE_KEY) != STORAGE_PROFILE:
-            reject_invalid_state(
-                "IFG product storage profile is incompatible; regenerate the product"
-            )
         raw_pair = p.get("faninsar:pair")
         if (
             not isinstance(raw_pair, list)
@@ -638,7 +626,10 @@ class InterferogramArtifactStore:
                 if "coherence_valid_mask" in payloads
                 else "valid_mask"
             )
-            if payloads["coherence"].get("faninsar:valid_mask") != expected_support:
+            binding = payloads["coherence"].get("faninsar:valid_mask")
+            if binding is not None and (
+                binding != expected_support or binding not in payloads
+            ):
                 reject_invalid_state("IFG coherence support binding is invalid")
         raw_wavelength = p.get("faninsar:wavelength_m")
         representation = str(p.get("faninsar:representation", MERGED_REPRESENTATION))
@@ -894,7 +885,6 @@ class InterferogramArtifactStore:
         if not (root / "item.json").is_file():
             reject_invalid_state(f"IFG product {self.root} has no unwrap_ion sibling")
         product = open_product(root, kind=UNWRAP_ION_KIND)
-        _require_explicit_mask_profile(product, kind=UNWRAP_ION_KIND)
         if product.inputs.get("ifg") != self.write_id:
             reject_invalid_state("unwrap_ion is bound to a different IFG")
         complex_ion = self._require_complex_ion()
@@ -933,7 +923,11 @@ class InterferogramArtifactStore:
             if "coherence" in self._payloads
             else None
         )
-        valid_mask = self._read_persisted_layer("valid_mask", window=window)
+        valid_mask = (
+            self._read_persisted_layer("valid_mask", window=window)
+            if "valid_mask" in self._payloads
+            else None
+        )
         coherence_valid_mask = valid_mask
         if coherence is not None and "coherence_valid_mask" in self._payloads:
             coherence_valid_mask = self._read_persisted_layer(
@@ -942,7 +936,8 @@ class InterferogramArtifactStore:
         coherence_view = None
         if coherence is not None:
             coherence_view = np.array(coherence, copy=True)
-            coherence_view[~coherence_valid_mask] = np.nan
+            if coherence_valid_mask is not None:
+                coherence_view[~coherence_valid_mask] = np.nan
         return InterferogramArtifact(
             complex=complex_ifg,
             coherence=coherence_view,
@@ -983,8 +978,6 @@ class InterferogramArtifactStore:
         if not item.is_file():
             return None
         product = open_product(self.unwrap_root, kind=UNWRAP_KIND)
-        if product.properties.get(STORAGE_PROFILE_KEY) != STORAGE_PROFILE:
-            return None
         return product if product.inputs.get("ifg") == self.write_id else None
 
     def has_unwrap_ion(self) -> bool:
@@ -1013,7 +1006,6 @@ class InterferogramArtifactStore:
 
         """
         product = open_product(self.unwrap_root, kind=UNWRAP_KIND)
-        _require_explicit_mask_profile(product, kind=UNWRAP_KIND)
         if product.inputs.get("ifg") != self.write_id:
             reject_invalid_state("unwrap artifact is bound to a different IFG")
         return product
@@ -1059,6 +1051,8 @@ class InterferogramArtifactStore:
         )
         arrays: dict[str, np.ndarray] = {}
         for name in (*_UNWRAP_LAYERS, "valid_mask"):
+            if name == "valid_mask" and name not in product.assets:
+                continue
             if name not in product.assets:
                 reject_invalid_state(f"unwrap product is missing layer {name}")
             array = product.read(name)
@@ -1068,7 +1062,7 @@ class InterferogramArtifactStore:
         if (
             arrays["unwrapped_phase"].dtype.kind != "f"
             or arrays["connected_components"].dtype.kind not in "iu"
-            or arrays["valid_mask"].dtype != np.bool_
+            or ("valid_mask" in arrays and arrays["valid_mask"].dtype != np.bool_)
         ):
             reject_invalid_state("unwrap artifact layer dtypes are incompatible")
         method = product.properties.get("faninsar:method")
@@ -1077,7 +1071,7 @@ class InterferogramArtifactStore:
         return UnwrappedArtifact(
             unwrapped_phase=arrays["unwrapped_phase"],
             connected_components=arrays["connected_components"],
-            valid_mask=arrays["valid_mask"],
+            valid_mask=arrays.get("valid_mask"),
             method=str(method["name"]),
             method_parameters=_canonical_parameters(
                 method.get("parameters", {}), "unwrap method parameters"

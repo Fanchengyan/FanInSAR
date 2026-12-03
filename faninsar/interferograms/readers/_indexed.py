@@ -368,7 +368,7 @@ class _ObservationSource:
         return out
 
     def support(self, window: Window) -> np.ndarray:
-        """Return authoritative support, falling back to finite samples."""
+        """Return authoritative support, falling back to the source footprint."""
         if self.support_layer is not None:
             explicit = self._read(self.support_layer, window, fill=False)
             if explicit is None:
@@ -378,12 +378,21 @@ class _ObservationSource:
                     "explicit native support layer must have boolean dtype"
                 )
             return explicit
-        fallback = self._read(
-            self.support_base or self.base or self.layer, window, fill=np.nan
-        )
-        if fallback is None:
-            return np.zeros(_window_shape(window), dtype=bool)
-        return _finite_support(fallback)
+        # Without a support asset, preserve every sample inside the source footprint.
+        layer = self.support_base or self.base or self.layer
+        result = np.zeros(_window_shape(window), dtype=bool)
+        if layer is None:
+            return result
+        row0, col0 = self.origin
+        row1, col1 = row0 + layer.shape[0], col0 + layer.shape[1]
+        top, bottom = max(window[0], row0), min(window[1], row1)
+        left, right = max(window[2], col0), min(window[3], col1)
+        if top < bottom and left < right:
+            result[
+                top - window[0] : bottom - window[0],
+                left - window[2] : right - window[2],
+            ] = True
+        return result
 
     def values(self, window: Window) -> np.ndarray | None:
         """Read the persisted or derived value layer of this source."""
@@ -1810,8 +1819,8 @@ def _ifg_specs(
     }
     if float_dtype.kind != "f" or complex_dtype.kind != "c":
         reject_invalid_state("IFG collection dtypes must be floating and complex")
-    if label_dtype.kind != "u":
-        reject_invalid_state("connected-component collection dtype must be unsigned")
+    if label_dtype.kind not in "iu":
+        reject_invalid_state("connected-component collection dtype must be integer")
     optional = {
         "coherence": (float_dtype, float_dtype.type(np.nan), {"units": "1"}),
         "unwrapped_phase": (float_dtype, float_dtype.type(np.nan), {"units": "rad"}),
@@ -1854,18 +1863,24 @@ def _source_label_dtype(
             if not isinstance(asset, Mapping):
                 reject_invalid_state(f"native {name} asset metadata is invalid")
             declared = asset.get("faninsar:dtype")
-            if declared is None:
-                reject_invalid_state(
-                    f"native {name} asset has no declared dtype; regenerate the product"
-                )
             try:
-                dtype = np.dtype(declared)
-            except TypeError:
+                dtype = (
+                    np.dtype(declared)
+                    if declared is not None
+                    else source.layer._product.read(
+                        source.layer.name, window=(0, 1, 0, 1)
+                    ).dtype
+                )
+            except (TypeError, ValueError):
                 reject_invalid_state(f"native {name} asset declares an invalid dtype")
-            if dtype.kind != "u":
-                reject_invalid_state(f"native {name} asset dtype must be unsigned")
-            if dtype.itemsize > widest.itemsize:
-                widest = dtype
+            if dtype.kind not in "iu":
+                reject_invalid_state(f"native {name} asset dtype must be integer")
+            promoted = np.promote_types(widest, dtype)
+            if promoted.kind == "f":
+                reject_invalid_state(
+                    "connected-component dtypes have no exact common integer dtype"
+                )
+            widest = promoted
     return widest
 
 
@@ -2015,8 +2030,8 @@ def _ifg_source(
             crs=crs,
             multilook=layers.multilook,
         )
-        if coherence_support is None:
-            reject_invalid_state("coherence product has no authoritative valid_mask")
+        if coherence_support is None and "faninsar:valid_mask" in coherence_asset:
+            reject_invalid_state("coherence support binding names a missing asset")
         sources["coherence"] = _ObservationSource(
             layer=layers.coherence,
             base=complex_layer,
@@ -2050,10 +2065,6 @@ def _ifg_source(
             multilook=layers.multilook,
             upstream=(product,),
         )
-        if unwrap_support is None:
-            reject_invalid_state(
-                "unwrap product has no authoritative valid_mask; regenerate the product"
-            )
         sources["unwrapped_phase"] = _ObservationSource(
             layer=unwrap_layer,
             support_layer=unwrap_support,
@@ -2114,11 +2125,6 @@ def _ifg_source(
                 multilook=layers.multilook,
                 upstream=(ion_product, product),
             )
-            if ion_unwrap_support is None:
-                reject_invalid_state(
-                    "ion unwrap product has no authoritative valid_mask; "
-                    "regenerate the product"
-                )
             sources["unwrapped_ion"] = _ObservationSource(
                 layer=ion_unwrap,
                 support_layer=ion_unwrap_support,
