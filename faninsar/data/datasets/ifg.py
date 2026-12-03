@@ -57,8 +57,8 @@ class StackInterferogramDataset:
         Wrapped phase in radians, derived as ``angle(complex_ifg)``.
     amplitude : numpy.ndarray
         IFG amplitude in the same raster grid, derived as ``abs(complex_ifg)``.
-    valid_mask : numpy.ndarray
-        Boolean authoritative support mask.
+    valid_mask : numpy.ndarray or None
+        Boolean authoritative support mask, if persisted.
 
     Notes
     -----
@@ -67,8 +67,7 @@ class StackInterferogramDataset:
     expected in ``[0, 1]``; amplitude and complex IFG use the product's native
     normalized units. ``wrapped_phase`` and ``amplitude`` are virtual layers
     and never materialize their own stores; samples where a persisted
-    ``valid_mask`` is False are NaN in both derived layers. The native
-    explicit-mask profile requires that persisted ``valid_mask.zarr``.
+    ``valid_mask`` is False are NaN in both derived layers.
 
     """
 
@@ -76,7 +75,7 @@ class StackInterferogramDataset:
     coherence: np.ndarray | None
     wrapped_phase: np.ndarray
     amplitude: np.ndarray
-    valid_mask: np.ndarray
+    valid_mask: np.ndarray | None
 
     @classmethod
     def from_product(cls, store: object) -> StackInterferogramDataset:
@@ -125,8 +124,12 @@ class StackInterferogramDataset:
         coherence = artifact.coherence
         wrapped_phase = artifact.wrapped_phase
         amplitude = artifact.amplitude
-        valid_mask = np.asarray(artifact.valid_mask)
-        if valid_mask.dtype != np.bool_ or valid_mask.shape != complex_ifg.shape:
+        valid_mask = (
+            np.asarray(artifact.valid_mask) if artifact.valid_mask is not None else None
+        )
+        if valid_mask is not None and (
+            valid_mask.dtype != np.bool_ or valid_mask.shape != complex_ifg.shape
+        ):
             reject(
                 "Stack IFG Dataset requires a matching boolean valid_mask",
                 ValueError,

@@ -1864,13 +1864,16 @@ def _source_label_dtype(
                 reject_invalid_state(f"native {name} asset metadata is invalid")
             declared = asset.get("faninsar:dtype")
             try:
-                dtype = (
-                    np.dtype(declared)
-                    if declared is not None
-                    else source.layer._product.read(
-                        source.layer.name, window=(0, 1, 0, 1)
-                    ).dtype
-                )
+                if declared is None:
+                    from faninsar.io.storage._zarr_stac import (
+                        inspect_zarr_array_metadata,
+                    )
+
+                    _, dtype = inspect_zarr_array_metadata(
+                        source.layer._product.asset_path(source.layer.name)
+                    )
+                else:
+                    dtype = np.dtype(declared)
             except (TypeError, ValueError):
                 reject_invalid_state(f"native {name} asset declares an invalid dtype")
             if dtype.kind not in "iu":

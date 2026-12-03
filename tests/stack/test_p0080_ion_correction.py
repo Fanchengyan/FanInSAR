@@ -553,3 +553,35 @@ def test_stale_unwrap_ion_layer_handle_raises_invalid_state(tmp_path: Path) -> N
         _ = ifg.unwrapped_ion
     with pytest.raises(InvalidProcessingStateError):
         _ = ifg.connected_components_ion
+
+
+@pytest.mark.parametrize("source", ["complex", "complex_ion"])
+def test_legacy_without_masks_supports_stack_unwrap_and_inversion(
+    tmp_path: Path, source: str
+) -> None:
+    """An absent legacy mask does not prevent a new unwrap or inversion."""
+    stack = _stack_with_ifg(tmp_path)
+    pair_root = stack.config.work_dir / "ifg" / "ml_1x1" / _PAIR_ID
+    if source == "complex_ion":
+        _write_ion(stack, looks=(1, 1), shape=(2, 2))
+        stack.apply_ionosphere_correction(ion_multilook=(1, 1))
+    source_root = pair_root if source == "complex" else pair_root / "complex_ion"
+    item_path = source_root / "item.json"
+    item = json.loads(item_path.read_text())
+    item["properties"].pop("faninsar:storage_profile", None)
+    item["assets"].pop("valid_mask")
+    if source == "complex":
+        item["assets"]["coherence"].pop("faninsar:valid_mask", None)
+    item_path.write_text(json.dumps(item))
+    stack.unwrap(_IdentityUnwrapper(), source=source)
+    unwrap_root = pair_root / ("unwrap" if source == "complex" else "unwrap_ion")
+    unwrap_item_path = unwrap_root / "item.json"
+    unwrap_item = json.loads(unwrap_item_path.read_text())
+    unwrap_item["properties"].pop("faninsar:storage_profile", None)
+    unwrap_item["assets"].pop("valid_mask")
+    unwrap_item_path.write_text(json.dumps(unwrap_item))
+    result = stack.invert_timeseries(
+        phase="unwrapped" if source == "complex" else "unwrapped_ion"
+    )
+    expected = 0.3 if source == "complex" else 0.2
+    np.testing.assert_allclose(result.phase_cumulative_rad[-1], expected, atol=1e-5)

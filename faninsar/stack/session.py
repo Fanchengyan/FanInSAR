@@ -7747,14 +7747,22 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, ABC):
                             store.read_layer("wrapped_ion"), dtype=np.float32
                         )
                         complex_ion = store.complex_ion_product()
-                        valid_np = np.asarray(complex_ion.read("valid_mask"))
+                        valid_np = (
+                            np.asarray(complex_ion.read("valid_mask"))
+                            if "valid_mask" in complex_ion.assets
+                            else np.ones(store.shape, dtype=bool)
+                        )
                         if valid_np.dtype != np.bool_ or valid_np.shape != store.shape:
                             reject_invalid_state(
                                 "complex_ion requires a matching boolean valid_mask"
                             )
                     else:
                         wrapped_np = np.asarray(dataset.wrapped_phase, dtype=np.float32)
-                        valid_np = np.asarray(dataset.valid_mask, dtype=bool)
+                        valid_np = (
+                            dataset.valid_mask
+                            if dataset.valid_mask is not None
+                            else np.ones(store.shape, dtype=bool)
+                        )
                     wrapped_phase = torch.as_tensor(
                         wrapped_np,
                         dtype=torch.float32,
@@ -8077,13 +8085,18 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, ABC):
             reject_invalid_state("Stack IFG products use mixed wavelengths")
         raw_phases: dict[str, np.ndarray] = {}
         for pair_id, source in sources.items():
-            valid_mask = np.asarray(source.read("valid_mask"))
             phase_values = np.asarray(source.read("unwrapped_phase"))
-            if valid_mask.dtype != np.bool_ or valid_mask.shape != phase_values.shape:
-                reject_invalid_state(
-                    f"Pair {pair_id} unwrap has no matching boolean valid_mask"
-                )
-            raw_phases[pair_id] = np.where(valid_mask, phase_values, np.nan)
+            if "valid_mask" in source.assets:
+                valid_mask = np.asarray(source.read("valid_mask"))
+                if (
+                    valid_mask.dtype != np.bool_
+                    or valid_mask.shape != phase_values.shape
+                ):
+                    reject_invalid_state(
+                        f"Pair {pair_id} unwrap has no matching boolean valid_mask"
+                    )
+                phase_values = np.where(valid_mask, phase_values, np.nan)
+            raw_phases[pair_id] = phase_values
         phases = raw_phases
         record = None
         if resolved_points is not None:

@@ -340,7 +340,7 @@ def test_legacy_ifg_stack_admits_signed_labels_without_mask(tmp_path: Path) -> N
     labels[0, 0] = -3
     labels[0, 1] = 2**40
     asset = item["assets"]["connected_components"]
-    asset["faninsar:dtype"] = "int64"
+    asset.pop("faninsar:dtype")
     target = zarr.open_array(
         store=str(root / asset["href"]), mode="w", shape=SHAPE, dtype=labels.dtype
     )

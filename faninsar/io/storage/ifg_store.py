@@ -827,6 +827,19 @@ class InterferogramArtifactStore:
             if "valid_mask" in product.assets
             else None
         )
+        expected = (
+            self.shape
+            if window is None
+            else (window[1] - window[0], window[3] - window[2])
+        )
+        if array.shape != expected or array.dtype.kind != "c":
+            reject_invalid_state("complex_ion layer shape or dtype is incompatible")
+        if valid_mask is not None and (
+            valid_mask.shape != expected or valid_mask.dtype != np.bool_
+        ):
+            reject_invalid_state(
+                "complex_ion valid_mask shape or dtype is incompatible"
+            )
         if resolved.derivation == "identity":
             return array
         derived_name = (
@@ -1587,7 +1600,11 @@ def write_unwrapped_artifact(
         target = store.unwrap_root
         kind = UNWRAP_KIND
         inputs: dict[str, str] = {"ifg": store.write_id}
-        source_support = store._read_persisted_layer("valid_mask")
+        source_support = (
+            store._read_persisted_layer("valid_mask")
+            if "valid_mask" in store._payloads
+            else np.ones(store.shape, dtype=bool)
+        )
     else:
         complex_ion = store._require_complex_ion()
         target = unwrap_ion_root(store.root)
@@ -1600,7 +1617,7 @@ def write_unwrapped_artifact(
         source_support = (
             complex_ion.read("valid_mask")
             if "valid_mask" in complex_ion.assets
-            else store._read_persisted_layer("valid_mask")
+            else np.ones(store.shape, dtype=bool)
         )
     source_support = np.asarray(source_support)
     if source_support.dtype != np.bool_ or source_support.shape != store.shape:
