@@ -166,6 +166,12 @@ def test_public_scene_reads_pre_profile_support(
     else:
         assert slc[0, 1] == 7 + 3j
 
+    viewer = stack.scenes.default.explore(variable="phase", ref_points=None)
+    try:
+        assert viewer.model.variable == "phase"
+    finally:
+        viewer.close()
+
 
 def test_scenes_date_coordinate_and_reference(tmp_path: Path) -> None:
     """Dates live on the dates axis; reference is the registration coordinate."""
