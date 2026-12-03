@@ -568,7 +568,6 @@ def test_legacy_without_masks_supports_stack_unwrap_and_inversion(
     source_root = pair_root if source == "complex" else pair_root / "complex_ion"
     item_path = source_root / "item.json"
     item = json.loads(item_path.read_text())
-    item["properties"].pop("faninsar:storage_profile", None)
     item["assets"].pop("valid_mask")
     if source == "complex":
         item["assets"]["coherence"].pop("faninsar:valid_mask", None)
@@ -577,7 +576,6 @@ def test_legacy_without_masks_supports_stack_unwrap_and_inversion(
     unwrap_root = pair_root / ("unwrap" if source == "complex" else "unwrap_ion")
     unwrap_item_path = unwrap_root / "item.json"
     unwrap_item = json.loads(unwrap_item_path.read_text())
-    unwrap_item["properties"].pop("faninsar:storage_profile", None)
     unwrap_item["assets"].pop("valid_mask")
     unwrap_item_path.write_text(json.dumps(unwrap_item))
     result = stack.invert_timeseries(

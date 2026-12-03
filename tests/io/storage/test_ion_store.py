@@ -9,7 +9,6 @@ import numpy as np
 import pytest
 
 from faninsar.core.sar_tools import Look
-from faninsar.io.storage._validity import STORAGE_PROFILE, STORAGE_PROFILE_KEY
 from faninsar.io.storage._zarr_stac import read_zarr_array
 from faninsar.io.storage.ifg_store import (
     InterferogramArtifactStore,
@@ -104,7 +103,6 @@ def test_ion_artifact_roundtrip(tmp_path) -> None:
     np.testing.assert_allclose(artifact.weight, 1.0)
     item = json.loads((root / "item.json").read_text())
     assert item["properties"]["faninsar:kind"] == "ion"
-    assert item["properties"][STORAGE_PROFILE_KEY] == STORAGE_PROFILE
     assert item["properties"]["faninsar:sample_center_anchor"] == [0.0, 0.0]
     assert item["properties"]["faninsar:sample_spacing"] == [1.0, 1.0]
     with pytest.raises(InvalidProcessingStateError, match="already exists"):
@@ -165,15 +163,14 @@ def test_open_ion_store_rejects_replacement_before_read(tmp_path) -> None:
 
 
 @pytest.mark.parametrize("has_mask", [True, False])
-def test_pre_profile_ion_reads_optional_mask(tmp_path, has_mask: bool) -> None:
-    """A legacy product retains its values and applies any persisted support."""
+def test_ion_reads_optional_mask(tmp_path, has_mask: bool) -> None:
+    """A product retains its values and applies any persisted support."""
     import zarr
 
     root = tmp_path / "ion"
     _write(root)
     item_path = root / "item.json"
     item = json.loads(item_path.read_text())
-    del item["properties"][STORAGE_PROFILE_KEY]
     if has_mask:
         mask = zarr.open_array(str(root / "valid_mask.zarr"), mode="r+")
         mask[0, 1] = False

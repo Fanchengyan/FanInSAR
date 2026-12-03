@@ -11,7 +11,6 @@ import zarr
 if TYPE_CHECKING:
     from pathlib import Path
 
-from faninsar.io.storage._validity import STORAGE_PROFILE, STORAGE_PROFILE_KEY
 from faninsar.io.storage.product import open_product
 from faninsar.processing.errors import InvalidProcessingStateError
 from faninsar.timeseries import TimeSeries, invert_unwrapped_pairs
@@ -85,9 +84,6 @@ def test_timeseries_roundtrip_preserves_solution_and_residual_support(
     path = write_timeseries_product(result, tmp_path / "timeseries")
     reopened = read_timeseries(path)
 
-    assert open_product(path, kind="timeseries").properties[STORAGE_PROFILE_KEY] == (
-        STORAGE_PROFILE
-    )
     np.testing.assert_array_equal(reopened.valid_pixel_mask, solution_support)
     np.testing.assert_array_equal(reopened.residual_valid_mask, residual_support)
     assert reopened.phase_cumulative_rad[0, 0, 0] == 0.0

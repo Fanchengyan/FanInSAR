@@ -26,8 +26,6 @@ import numpy as np
 from faninsar.core.sar_tools import Look, coerce_looks
 from faninsar.io.naming import date_token, zarr_name
 from faninsar.io.storage._validity import (
-    STORAGE_PROFILE,
-    STORAGE_PROFILE_KEY,
     compact_labels,
     prepare_raster,
     validate_raster,
@@ -1316,7 +1314,6 @@ def write_ifg_artifact(
         inputs["layout"] = str(layout_id)
     runtime = {name: value for name, value in sources.items() if name not in inputs}
     properties: dict[str, object] = {
-        STORAGE_PROFILE_KEY: STORAGE_PROFILE,
         "faninsar:pair": list(pair),
         "faninsar:range_looks": looks.range,
         "faninsar:azimuth_looks": looks.azimuth,
@@ -1463,7 +1460,6 @@ def write_complex_ion_artifact(
     if not _is_source_identity(ion_write_id):
         reject_invalid_state("complex_ion ion binding is invalid")
     item_properties: dict[str, object] = {
-        STORAGE_PROFILE_KEY: STORAGE_PROFILE,
         "faninsar:pair": list(store.pair),
         "faninsar:range_looks": store.looks.range,
         "faninsar:azimuth_looks": store.looks.azimuth,
@@ -1632,7 +1628,6 @@ def write_unwrapped_artifact(
     phase, support = prepare_raster(phase, support, name="unwrapped_phase")
     components, _ = compact_labels(components, support)
     item_properties: dict[str, object] = {
-        STORAGE_PROFILE_KEY: STORAGE_PROFILE,
         "faninsar:pair": list(store.pair),
         "faninsar:range_looks": store.looks.range,
         "faninsar:azimuth_looks": store.looks.azimuth,

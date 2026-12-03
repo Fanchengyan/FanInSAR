@@ -1,4 +1,4 @@
-"""Tests for the native explicit-validity storage profile."""
+"""Tests for native explicit-validity storage helpers."""
 
 from __future__ import annotations
 
@@ -6,8 +6,6 @@ import numpy as np
 import pytest
 
 from faninsar.io.storage._validity import (
-    STORAGE_PROFILE,
-    STORAGE_PROFILE_KEY,
     compact_labels,
     prepare_raster,
     validate_raster,
@@ -25,8 +23,6 @@ def test_prepare_raster_preserves_supported_values_and_zero_fills_unsupported() 
     assert payload.dtype == np.dtype(np.float32)
     np.testing.assert_array_equal(payload, [[0.0, 0.0], [-2.5, 0.0]])
     np.testing.assert_array_equal(support, mask)
-    assert STORAGE_PROFILE_KEY == "faninsar:storage_profile"
-    assert STORAGE_PROFILE == "explicit-mask-v1"
 
 
 def test_prepare_raster_derives_support_from_finite_values_only_when_omitted() -> None:

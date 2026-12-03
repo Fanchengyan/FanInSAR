@@ -58,17 +58,13 @@ def test_lazy_values_equal_eager_and_keep_millimetres(tmp_path: Path) -> None:
 @pytest.mark.parametrize("has_solution_mask", [True, False])
 @pytest.mark.parametrize("has_residual_mask", [True, False])
 @pytest.mark.parametrize("lazy", [True, False])
-def test_pre_profile_product_optional_masks(
+def test_product_optional_masks(
     tmp_path: Path, has_solution_mask: bool, has_residual_mask: bool, lazy: bool
 ) -> None:
-    """Legacy support masks are independent and optional on both read paths."""
+    """Support masks are independent and optional on both read paths."""
     import zarr
 
     path = write_timeseries_product(_result(), tmp_path / "timeseries")
-    item_path = path / "item.json"
-    item = json.loads(item_path.read_text())
-    del item["properties"]["faninsar:storage_profile"]
-    item_path.write_text(json.dumps(item))
     group = zarr.open_group(str(path / "timeseries.zarr"), mode="r+")
     group["residual_valid_mask"][0, 0, 0] = False
     if not has_solution_mask:

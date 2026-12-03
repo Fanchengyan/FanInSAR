@@ -14,8 +14,6 @@ import numpy as np
 from faninsar.core.sar_tools import Look, coerce_looks
 from faninsar.io.naming import date_token, zarr_name
 from faninsar.io.storage._validity import (
-    STORAGE_PROFILE,
-    STORAGE_PROFILE_KEY,
     prepare_raster,
 )
 from faninsar.io.storage._zarr_stac import (
@@ -989,7 +987,6 @@ class SceneWriter:
                 )
             self._writer.add_asset(tag, unit.slc_href, **fields)
         header: dict[str, object] = {
-            STORAGE_PROFILE_KEY: STORAGE_PROFILE,
             "faninsar:date": self.date_id,
             "faninsar:reference": self.reference_id,
             "faninsar:role": _scene_role(self.date_id, self.reference_id),

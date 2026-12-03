@@ -132,10 +132,10 @@ def test_scenes_returns_indexed_dataset_with_scientific_variables(
 
 
 @pytest.mark.parametrize("keep_mask", [True, False])
-def test_public_scene_reads_pre_profile_support(
+def test_public_scene_reads_optional_support(
     tmp_path: Path, keep_mask: bool
 ) -> None:
-    """Public scene views preserve zero and use only stored legacy support."""
+    """Public scene views preserve zero and use stored support when present."""
     stack = _stack_with_scenes(tmp_path)
     import zarr
 
@@ -144,7 +144,6 @@ def test_public_scene_reads_pre_profile_support(
     root = coreg_dir(stack.config.work_dir, stack.reference)
     item_path = root / "item.json"
     item = json.loads(item_path.read_text(encoding="utf-8"))
-    del item["properties"]["faninsar:storage_profile"]
     tag = "f0_IW1_b0"
     array = zarr.open(str(root / item["assets"][tag]["href"]), mode="r+")
     array[0, 0] = 0j

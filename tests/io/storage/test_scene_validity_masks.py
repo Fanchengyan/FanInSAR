@@ -131,13 +131,11 @@ def test_scene_writer_preserves_p0078_nan_for_declared_unsupported_sample(
     assert np.isnan(payload.real[1, 2])
 
 
-def test_scene_open_accepts_pre_profile_masks_and_missing_masks(tmp_path: Path) -> None:
-    """Older scenes use stored masks when present and otherwise return None."""
+def test_scene_open_reads_optional_masks(tmp_path: Path) -> None:
+    """Scenes use stored masks when present and otherwise return None."""
     store = _write_date(tmp_path, REFERENCE_ID, _REF_HOLE)
     item_path = store.root / "item.json"
     item = json.loads(item_path.read_text(encoding="utf-8"))
-    del item["properties"]["faninsar:storage_profile"]
-    item_path.write_text(json.dumps(item), encoding="utf-8")
     reopened = CoregisteredSceneStore.open(store.root)
     mask = reopened.read_valid_mask(TAG)
     assert mask is not None

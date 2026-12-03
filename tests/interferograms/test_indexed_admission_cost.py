@@ -334,7 +334,6 @@ def test_legacy_ifg_stack_admits_signed_labels_without_mask(tmp_path: Path) -> N
     root = _write_unwrap(stack, pair)
     item_path = root / "item.json"
     item = json.loads(item_path.read_text())
-    item["properties"].pop("faninsar:storage_profile", None)
     item["assets"].pop("valid_mask")
     labels = np.zeros(SHAPE, dtype=np.int64)
     labels[0, 0] = -3

@@ -1,8 +1,7 @@
 """Explicit validity helpers for native scientific raster storage.
 
-The ``explicit-mask-v1`` profile stores zero-filled payloads beside one
-authoritative boolean support array. Native readers must consume both arrays;
-zero, NaN, and an integer sentinel never encode validity on disk.
+Writers may store zero-filled payloads beside a boolean support array.
+When a support array is present, readers use it to determine validity.
 """
 
 from __future__ import annotations
@@ -16,15 +15,7 @@ from faninsar.processing.errors import reject_invalid_state
 if TYPE_CHECKING:
     from numpy.typing import NDArray
 
-STORAGE_PROFILE_KEY = "faninsar:storage_profile"
-"""STAC property naming the native raster storage profile."""
-
-STORAGE_PROFILE = "explicit-mask-v1"
-"""Versioned native raster storage profile implemented by this module."""
-
 __all__ = [
-    "STORAGE_PROFILE",
-    "STORAGE_PROFILE_KEY",
     "compact_labels",
     "prepare_raster",
     "validate_raster",

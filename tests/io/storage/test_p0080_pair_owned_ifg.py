@@ -330,7 +330,7 @@ def test_sibling_overwrite_independence_and_shared_ion_survival(
 
 
 @pytest.mark.parametrize("with_mask", [True, False])
-def test_legacy_ion_siblings_admit_optional_masks(
+def test_ion_siblings_admit_optional_masks(
     tmp_path: Path, with_mask: bool
 ) -> None:
     """Legacy corrected complex and unwrap siblings remain readable."""
@@ -354,7 +354,6 @@ def test_legacy_ion_siblings_admit_optional_masks(
     for root in (complex_ion_root(store.root), unwrap_ion_root(store.root)):
         item_path = root / "item.json"
         item = json.loads(item_path.read_text())
-        item["properties"]["faninsar:storage_profile"] = "legacy"
         if not with_mask:
             item["assets"].pop("valid_mask")
         item_path.write_text(json.dumps(item))

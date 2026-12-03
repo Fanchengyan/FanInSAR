@@ -11,7 +11,6 @@ import pytest
 
 from faninsar.core.sar_tools import Look
 from faninsar.interferograms.layers import InterferogramLayers
-from faninsar.io.storage._validity import STORAGE_PROFILE, STORAGE_PROFILE_KEY
 from faninsar.io.storage.ifg_store import (
     IFG_KIND,
     InterferogramArtifactStore,
@@ -551,7 +550,7 @@ def test_earlier_layout_fails_with_rebuild_message(tmp_path: Path) -> None:
         InterferogramArtifactStore.open(root)
 
 
-def test_ifg_storage_profile_writes_one_authoritative_zero_filled_mask(
+def test_ifg_writes_one_authoritative_zero_filled_mask(
     tmp_path: Path,
 ) -> None:
     """Native IFG payloads use their explicit mask instead of sentinels."""
@@ -562,7 +561,6 @@ def test_ifg_storage_profile_writes_one_authoritative_zero_filled_mask(
     store = _write_base(root, complex_ifg=complex_ifg, coherence=coherence)
     item = json.loads((root / "item.json").read_text())
 
-    assert item["properties"][STORAGE_PROFILE_KEY] == STORAGE_PROFILE
     assert set(item["assets"]) == {"complex", "coherence", "valid_mask"}
     artifact = store.read()
     np.testing.assert_array_equal(artifact.valid_mask, [[True, False]])
@@ -621,7 +619,7 @@ def test_unwrap_omitted_mask_cannot_expand_upstream_ifg_support(tmp_path: Path) 
     assert artifact.unwrapped_phase[0, 1] == 0.0
 
 
-def test_unwrap_storage_profile_shares_phase_and_label_mask(tmp_path: Path) -> None:
+def test_unwrap_shares_phase_and_label_mask(tmp_path: Path) -> None:
     """Unwrap payloads retain valid zero without persisting a label sentinel."""
     store = _write_base(_ifg_dir(tmp_path))
     write_unwrapped_artifact(
@@ -636,7 +634,6 @@ def test_unwrap_storage_profile_shares_phase_and_label_mask(tmp_path: Path) -> N
     )
 
     unwrap = open_product(unwrap_root(store.root), kind="unwrap")
-    assert unwrap.properties[STORAGE_PROFILE_KEY] == STORAGE_PROFILE
     assert set(unwrap.assets) == {
         "connected_components",
         "unwrapped_phase",
@@ -656,16 +653,15 @@ def test_unwrap_storage_profile_shares_phase_and_label_mask(tmp_path: Path) -> N
 
 
 @pytest.mark.parametrize("with_mask", [True, False])
-def test_ifg_opens_legacy_product_with_optional_mask(
+def test_ifg_opens_product_with_optional_mask(
     tmp_path: Path, with_mask: bool
 ) -> None:
-    """Legacy products preserve payloads and honor any persisted support."""
+    """Products preserve payloads and honor any persisted support."""
     root = _ifg_dir(tmp_path)
     mask = np.array([[True, False, True], [True, True, True]])
     _write_base(root, valid_mask=mask)
     item_path = root / "item.json"
     item = json.loads(item_path.read_text())
-    del item["properties"][STORAGE_PROFILE_KEY]
     if not with_mask:
         del item["assets"]["valid_mask"]
         del item["assets"]["coherence"]["faninsar:valid_mask"]
@@ -697,7 +693,7 @@ def test_ifg_store_rejects_a_replaced_product_handle_before_reading_its_mask(
 
 
 def test_legacy_unwrap_admitted_and_preserves_signed_labels(tmp_path: Path) -> None:
-    """Old signed labels survive admission and direct reads without a mask."""
+    """A previously marked product preserves signed labels without a mask."""
     import zarr
 
     store = _write_base(_ifg_dir(tmp_path))
@@ -705,7 +701,7 @@ def test_legacy_unwrap_admitted_and_preserves_signed_labels(tmp_path: Path) -> N
     root = unwrap_root(store.root)
     item_path = root / "item.json"
     item = json.loads(item_path.read_text())
-    item["properties"][STORAGE_PROFILE_KEY] = "legacy-sentinel-v0"
+    item["properties"]["faninsar:storage_profile"] = "explicit-mask-v1"
     del item["assets"]["valid_mask"]
     labels = np.array([[-1, 0, 2], [3, -9, 5]], dtype=np.int64)
     asset = item["assets"]["connected_components"]

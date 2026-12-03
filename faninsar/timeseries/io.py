@@ -18,8 +18,6 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from faninsar.io.storage._validity import (
-    STORAGE_PROFILE,
-    STORAGE_PROFILE_KEY,
     prepare_raster,
 )
 from faninsar.io.storage.product import open_product, publish_product
@@ -416,7 +414,6 @@ def write_timeseries_product(
         properties={
             **timeseries_properties(result),
             **dict(properties or {}),
-            STORAGE_PROFILE_KEY: STORAGE_PROFILE,
         },
         write_payloads=write,
         inputs=dict(inputs or {}),

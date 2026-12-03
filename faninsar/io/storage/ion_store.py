@@ -20,8 +20,6 @@ import numpy as np
 
 from faninsar.core.sar_tools import Look, coerce_looks
 from faninsar.io.storage._validity import (
-    STORAGE_PROFILE,
-    STORAGE_PROFILE_KEY,
     prepare_raster,
 )
 from faninsar.io.storage._zarr_stac import write_zarr_array
@@ -441,7 +439,6 @@ def write_ionosphere_artifact(
         "faninsar:degraded": {"flag": bool(degraded), "reason": degradation_reason},
         "faninsar:runtime_fingerprint": runtime_fingerprint,
         "faninsar:devices": list(devices_tuple),
-        STORAGE_PROFILE_KEY: STORAGE_PROFILE,
     }
 
     def write(staging: Path) -> dict[str, dict[str, Any]]:
