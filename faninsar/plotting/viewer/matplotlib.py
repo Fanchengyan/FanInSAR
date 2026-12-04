@@ -7,6 +7,7 @@ import io
 import sys
 from collections import Counter
 from html import escape
+from threading import RLock, get_ident
 from typing import Any, Literal
 
 import matplotlib as mpl
@@ -27,6 +28,7 @@ from faninsar.plotting.colormaps.picker import (
 )
 
 logger = setup_logger(__name__)
+_IPYMPL_IMPORT_LOCK = RLock()
 
 
 def _set_control_visible(control: Any, visible: bool) -> None:
@@ -52,6 +54,38 @@ def _notebook() -> bool:
     except ImportError:
         return False
     return getattr(get_ipython(), "kernel", None) is not None
+
+
+def _ipympl_canvas(figure: Figure) -> Any:
+    """Create an unregistered widget manager without changing pyplot's backend."""
+    # ipympl 0.10's package initializer calls matplotlib.use unconditionally
+    # when matplotlib is already imported. Suppress that call during import;
+    # switching back afterwards would destroy existing pyplot figures.
+    with _IPYMPL_IMPORT_LOCK:
+        if "ipympl" in sys.modules:
+            from ipympl.backend_nbagg import Canvas, FigureManager
+        else:
+            original_use = mpl.use
+            importing_thread = get_ident()
+
+            def use_without_ipympl_switch(
+                backend: Any, *args: Any, **kwargs: Any
+            ) -> Any:
+                if (
+                    get_ident() == importing_thread
+                    and backend == "module://ipympl.backend_nbagg"
+                    and sys._getframe(1).f_globals.get("__name__") == "ipympl"
+                ):
+                    return None
+                return original_use(backend, *args, **kwargs)
+
+            try:
+                mpl.use = use_without_ipympl_switch
+                from ipympl.backend_nbagg import Canvas, FigureManager
+            finally:
+                mpl.use = original_use
+    canvas = Canvas(figure)
+    return FigureManager(canvas, 0)
 
 
 class DatasetPlot:
@@ -116,7 +150,8 @@ class DatasetPlot:
             else None
         )
         backend = str(mpl.get_backend()).lower()
-        self._widget_backend = "ipympl" in backend or backend == "widget"
+        self._widget_backend = False
+        self._local_widget_manager = None
         noninteractive = backend in {"agg", "pdf", "ps", "svg", "cairo", "template"}
         self._interactive = (
             interactive
@@ -144,11 +179,20 @@ class DatasetPlot:
         if provided_ax is not None:
             self.ax = provided_ax
             self.figure = provided_ax.figure
-        elif self._notebook and self._widget_backend:
-            import matplotlib.pyplot as plt
+            self._widget_backend = type(self.figure.canvas).__module__.startswith(
+                "ipympl."
+            )
+        elif self._notebook and self._interactive:
+            self.figure = Figure(figsize=figsize, dpi=screen_dpi)
+            try:
+                self._local_widget_manager = _ipympl_canvas(self.figure)
+            except ImportError:
+                from matplotlib.backends.backend_agg import FigureCanvasAgg
 
-            with plt.ioff():
-                self.figure, self.ax = plt.subplots(figsize=figsize, dpi=screen_dpi)
+                FigureCanvasAgg(self.figure)
+            else:
+                self._widget_backend = True
+            self.ax = self.figure.subplots()
         elif self._notebook or not self._interactive or noninteractive:
             from matplotlib.backends.backend_agg import FigureCanvasAgg
 
@@ -1259,18 +1303,15 @@ class DatasetPlot:
                 self._sections,
             ]
         )
+        self._top_controls = widgets.VBox(
+            [self._add_variable, self._panel_selector_row]
+        )
+        self._bottom_controls = widgets.VBox([self._sections, self._message])
         self._plot_content = widgets.VBox(
-            [
-                self._add_variable,
-                self._panel_selector_row,
-                self._preview_viewport,
-                self._sections,
-                self._message,
-            ],
+            [self._top_controls, self._preview_viewport, self._bottom_controls],
             layout=widgets.Layout(
-                width="100%",
-                min_width="700px",
-                flex="1 0 auto",
+                flex="0 0 auto",
+                margin="0 auto",
             ),
         )
         self.widget = widgets.HBox(
@@ -1408,7 +1449,9 @@ class DatasetPlot:
             size = self._notebook_output_size
             columns = min(count, 2)
             rows = (count + 1) // 2
-            row_preview = _preview_size((size[0] * columns, size[1]), count)
+            row_height = max(size[1], size[0]) if columns > 1 else size[1]
+            row_width = size[0] * columns * (0.8 if columns > 1 else 1)
+            row_preview = _preview_size((row_width, row_height), count)
             preview = (row_preview[0], row_preview[1] * rows)
             self.figure.set_size_inches(*preview, forward=self._widget_backend)
             self._preview_canvas.layout.width = f"{preview[0] * 100:g}px"
@@ -1416,6 +1459,34 @@ class DatasetPlot:
             self._preview_panel_count = count
             self.figure.canvas.draw_idle()
             self._refresh_image_widget()
+        # Use rendered bounds so equal-aspect images and their histogram labels,
+        # rather than the full canvas, determine the width of the controls.
+        renderer = self.figure._get_renderer()
+        bounds = []
+        for state in self._panel_states:
+            axes = [state["ax"]]
+            colorbar = state.get("hist_colorbar")
+            if colorbar is not None:
+                axes.extend((colorbar.ax, colorbar.ax_cbar, colorbar.ax_hist))
+            bounds.extend(ax.get_tightbbox(renderer) for ax in axes if ax.get_visible())
+        bounds = [box for box in bounds if box is not None]
+        canvas_width = self.figure.get_figwidth() * 100
+        scale = 100 / self.figure.dpi
+        left = min((box.x0 * scale for box in bounds), default=0)
+        right = max((box.x1 * scale for box in bounds), default=canvas_width)
+        control_width = max(right - left + 24, 520 if count == 1 else 560)
+        content_width = max(canvas_width, control_width)
+        canvas_offset = (content_width - canvas_width) / 2
+        control_center = canvas_offset + (left + right) / 2
+        control_left = max(
+            0, min(content_width - control_width, control_center - control_width / 2)
+        )
+        self._notebook_control_width = control_width
+        self._notebook_control_left = control_left
+        self._plot_content.layout.width = f"{content_width:g}px"
+        for group in (self._top_controls, self._bottom_controls):
+            group.layout.width = f"{control_width:g}px"
+            group.layout.margin = f"0 0 0 {control_left:g}px"
         for controls in self._panel_controls:
             controls["box"].layout.width = "320px"
             controls["box"].layout.min_width = "280px"
@@ -2271,6 +2342,10 @@ class DatasetPlot:
             self._comparison.close()
         elif hasattr(self.model, "close"):
             self.model.close()
+        if self._local_widget_manager is not None:
+            self._local_widget_manager.toolbar.close()
+            self._local_widget_manager.destroy()
+            self._local_widget_manager = None
         if not self._owns_figure:
             if self.image is not None:
                 self.image.remove()

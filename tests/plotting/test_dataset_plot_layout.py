@@ -1,9 +1,12 @@
 """Regressions for the plot-first notebook viewer layout."""
 
 import numpy as np
+import pytest
 
 
-def test_notebook_position_navigation_and_panel_layout(monkeypatch):
+def test_notebook_position_navigation_and_panel_layout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Duplicate dates remain individually selectable and controls follow frames."""
     import IPython.display
     import xarray as xr
@@ -12,7 +15,7 @@ def test_notebook_position_navigation_and_panel_layout(monkeypatch):
     from faninsar.plotting.viewer import matplotlib as viewer
 
     monkeypatch.setattr(viewer, "_notebook", lambda: True)
-    monkeypatch.setattr(IPython.display, "display", lambda *args: None)
+    monkeypatch.setattr(IPython.display, "display", lambda *_args: None)
     values = np.array([np.full((3, 4), 1 + 2j), np.full((3, 4), 3 + 4j)])
     ds = SceneDataset.from_dataset(
         xr.Dataset(
@@ -42,7 +45,7 @@ def test_notebook_position_navigation_and_panel_layout(monkeypatch):
             True,
         ]
         assert plot.widget.layout.overflow == "auto hidden"
-        assert plot._plot_content.layout.width == "100%"
+        assert plot._plot_content.layout.width.endswith("px")
         assert plot._preview_viewport.layout.height == "auto"
         np.testing.assert_allclose(plot.images[0].get_array(), 5)
         plot._navigation_buttons[0].click()
@@ -62,14 +65,14 @@ def test_notebook_position_navigation_and_panel_layout(monkeypatch):
             for control in plot._controls
             if getattr(control, "description", "") == "Apply figure settings"
         ).click()
-        assert plot._plot_content.layout.width == "100%"
+        assert plot._plot_content.layout.width.endswith("px")
         plot._panel_controls[0]["variable"].value = ("slc", "real")
         assert plot._panel_selections()[0] == ("slc", "real")
     finally:
         plot.close()
 
 
-def test_horizontal_histogram_tracks_each_image():
+def test_horizontal_histogram_tracks_each_image() -> None:
     """Static paired images keep the histogram and color strip below each image."""
     import xarray as xr
 
@@ -93,7 +96,9 @@ def test_horizontal_histogram_tracks_each_image():
         plot.close()
 
 
-def test_notebook_hides_empty_navigation_and_closes_detached_sections(monkeypatch):
+def test_notebook_hides_empty_navigation_and_closes_detached_sections(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """No date axis hides navigation; close releases controls from every tab."""
     import IPython.display
     import xarray as xr
@@ -102,7 +107,7 @@ def test_notebook_hides_empty_navigation_and_closes_detached_sections(monkeypatc
     from faninsar.plotting.viewer import matplotlib as viewer
 
     monkeypatch.setattr(viewer, "_notebook", lambda: True)
-    monkeypatch.setattr(IPython.display, "display", lambda *args: None)
+    monkeypatch.setattr(IPython.display, "display", lambda *_args: None)
     ds = SceneDataset.from_dataset(
         xr.Dataset({"slc": (("y", "x"), np.ones((2, 2), complex))})
     )
@@ -121,7 +126,7 @@ def test_notebook_hides_empty_navigation_and_closes_detached_sections(monkeypatc
     assert palette.comm is None
 
 
-def test_notebook_add_select_and_remove_panels(monkeypatch):
+def test_notebook_add_select_and_remove_panels(monkeypatch: pytest.MonkeyPatch) -> None:
     """Controls create empty panels and preserve the remaining selection."""
     import IPython.display
     import xarray as xr
@@ -130,7 +135,7 @@ def test_notebook_add_select_and_remove_panels(monkeypatch):
     from faninsar.plotting.viewer import matplotlib as viewer
 
     monkeypatch.setattr(viewer, "_notebook", lambda: True)
-    monkeypatch.setattr(IPython.display, "display", lambda *args: None)
+    monkeypatch.setattr(IPython.display, "display", lambda *_args: None)
     dataset = SceneDataset.from_dataset(
         xr.Dataset(
             {
@@ -179,7 +184,9 @@ def test_notebook_add_select_and_remove_panels(monkeypatch):
         plot.close()
 
 
-def test_notebook_caller_axes_only_offers_single_panels(monkeypatch):
+def test_notebook_caller_axes_only_offers_single_panels(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A caller-owned axis cannot be expanded to a pair or extra panel."""
     import IPython.display
     import matplotlib.pyplot as plt
@@ -189,7 +196,7 @@ def test_notebook_caller_axes_only_offers_single_panels(monkeypatch):
     from faninsar.plotting.viewer import matplotlib as viewer
 
     monkeypatch.setattr(viewer, "_notebook", lambda: True)
-    monkeypatch.setattr(IPython.display, "display", lambda *args: None)
+    monkeypatch.setattr(IPython.display, "display", lambda *_args: None)
     dataset = SceneDataset.from_dataset(
         xr.Dataset({"slc": (("y", "x"), np.full((2, 2), 1 + 2j))})
     )
@@ -208,3 +215,60 @@ def test_notebook_caller_axes_only_offers_single_panels(monkeypatch):
     finally:
         plot.close()
         plt.close(figure)
+
+
+def test_notebook_controls_follow_square_raster_bounds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Single and paired controls follow rendered rasters through panel changes."""
+    import IPython.display
+    import xarray as xr
+
+    from faninsar.interferograms.readers._indexed import SceneDataset
+    from faninsar.plotting.viewer import matplotlib as viewer
+
+    monkeypatch.setattr(viewer, "_notebook", lambda: True)
+    monkeypatch.setattr(IPython.display, "display", lambda *_args: None)
+    data = np.arange(400).reshape(20, 20)
+    dataset = SceneDataset.from_dataset(
+        xr.Dataset({"first": (("y", "x"), data), "second": (("y", "x"), data + 1)})
+    )
+    plot = dataset.plot(variable="first", interactive=True)
+
+    def check_bounds() -> None:
+        plot.figure.canvas.draw()
+        renderer = plot.figure.canvas.get_renderer()
+        scale = 100 / plot.figure.dpi
+        boxes = [ax.get_tightbbox(renderer) for ax in plot.axes]
+        left = min(box.x0 for box in boxes) * scale
+        right = max(box.x1 for box in boxes) * scale
+        canvas_width = plot.figure.get_figwidth() * 100
+        content_width = float(plot._plot_content.layout.width.removesuffix("px"))
+        offset = (content_width - canvas_width) / 2
+        controls_left = plot._notebook_control_left
+        controls_width = plot._notebook_control_width
+        assert controls_width >= right - left
+        assert (
+            abs(controls_left + controls_width / 2 - (offset + (left + right) / 2)) < 25
+        )
+        assert plot._top_controls.layout.width == plot._bottom_controls.layout.width
+        assert plot._top_controls.layout.margin == plot._bottom_controls.layout.margin
+        assert float(
+            plot._bottom_controls.layout.width.removesuffix("px")
+        ) == pytest.approx(controls_width, abs=0.01)
+
+    try:
+        check_bounds()
+        first_width = plot._notebook_control_width
+        plot._add_variable.click()
+        plot._panel_controls[1]["variable"].value = ("second", None)
+        check_bounds()
+        assert plot._notebook_control_width > first_width
+        np.testing.assert_array_equal(plot.images[0].get_array(), data)
+        np.testing.assert_array_equal(plot.images[1].get_array(), data + 1)
+        plot._panel_controls[1]["remove"].click()
+        check_bounds()
+        assert plot._notebook_control_width == pytest.approx(first_width)
+        np.testing.assert_array_equal(plot.images[0].get_array(), data)
+    finally:
+        plot.close()

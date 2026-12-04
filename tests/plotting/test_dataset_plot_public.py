@@ -5,6 +5,11 @@ import numpy as np
 from faninsar.timeseries.dataset import TimeSeriesDataset
 
 
+def _missing_ipympl(_figure: object) -> None:
+    """Exercise the inline preview when ipympl cannot be imported."""
+    raise ImportError
+
+
 def test_clipped_histogram_counts_remain_visible() -> None:
     """Clipping both ends leaves in-range histogram bars visible."""
     values = np.array([[[-1.0, 0.5], [1.0, 3.0]]])
@@ -123,6 +128,7 @@ def test_notebook_controls_are_independent_and_filter_palettes(monkeypatch):
     from faninsar.plotting.viewer import matplotlib as viewer
 
     monkeypatch.setattr(viewer, "_notebook", lambda: True)
+    monkeypatch.setattr(viewer, "_ipympl_canvas", _missing_ipympl)
     monkeypatch.setattr(IPython.display, "display", lambda *args: None)
     ds = SceneDataset.from_dataset(
         xr.Dataset({"slc": (("y", "x"), np.array([[1 + 2j, 2 + 3j]]))})
@@ -261,6 +267,7 @@ def test_notebook_export_uses_dpi_set_through_widgets(monkeypatch):
     from faninsar.plotting.viewer import matplotlib as viewer
 
     monkeypatch.setattr(viewer, "_notebook", lambda: True)
+    monkeypatch.setattr(viewer, "_ipympl_canvas", _missing_ipympl)
     monkeypatch.setattr(IPython.display, "display", lambda *args: None)
     ds = SceneDataset.from_dataset(
         xr.Dataset({"slc": (("y", "x"), np.array([[1 + 2j, 2 + 3j]]))})
