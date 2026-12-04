@@ -951,6 +951,51 @@ def test_public_multilook_missing_variable_recovers(tmp_path, monkeypatch):
         plot.close()
 
 
+def test_public_multilook_initial_missing_variable_recovers(tmp_path, monkeypatch):
+    """An initial unavailable variable stays selected without reading a raster."""
+    import IPython.display
+
+    from faninsar.interferograms.layers import ProductLayer
+    from faninsar.plotting.viewer import matplotlib as viewer
+
+    inventory = _public_multilook_inventory(tmp_path).isel(looks=[1, 0])
+    monkeypatch.setattr(viewer, "_notebook", lambda: True)
+    monkeypatch.setattr(IPython.display, "display", lambda *args: None)
+    reads = []
+    original_read = ProductLayer.read
+
+    def record_read(layer, *args, **kwargs):
+        reads.append(layer)
+        return original_read(layer, *args, **kwargs)
+
+    monkeypatch.setattr(ProductLayer, "read", record_read)
+    plot = inventory.plot(variable="coherence", ref_points=None, interactive=True)
+    try:
+        controls = plot._panel_controls[0]
+        assert reads == []
+        assert plot.images[0] is None
+        assert plot._comparison.panels[0].variable == "coherence"
+        assert "unavailable" in plot.axes[0].get_title()
+        assert controls["variable"].options
+        controls["looks"].value = controls["looks"].options[1][1]
+        assert plot.images[0] is not None
+        assert plot._comparison.panels[0].variable == "coherence"
+        np.testing.assert_allclose(plot.images[0].get_array()[1:, :], 0.5)
+        assert controls["variable"].value == ("coherence", None)
+    finally:
+        plot.close()
+    with pytest.raises(ValueError, match="Unknown gridded variable"):
+        inventory.plot(variable="not_a_variable", ref_points=None)
+    with pytest.raises(ValueError, match="Unknown gridded variable"):
+        inventory.sel(looks=(2, 2)).plot(variable="coherence", ref_points=None)
+    plot = inventory.plot(variable="coherence", ref_points=None, interactive=False)
+    try:
+        assert plot.images[0] is None
+        assert "unavailable" in plot.axes[0].get_title()
+    finally:
+        plot.close()
+
+
 def test_public_multilook_missing_pair_duplicate_navigation(tmp_path, monkeypatch):
     """Repeated pair labels keep their positions across unavailable native grids."""
     import IPython.display

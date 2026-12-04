@@ -109,11 +109,16 @@ class DatasetPlot:
         self.model = model
         inventory = kwargs.pop("_looks_inventory", None)
         model_options = kwargs.pop("_looks_model_options", {})
+        unavailable_selection = kwargs.pop("_unavailable_selection", None)
         self._comparison = None
         if inventory is not None:
             from .model import MultiLookComparison
 
             self._comparison = MultiLookComparison(model, inventory, model_options)
+            if unavailable_selection is not None:
+                panel = self._comparison.panels[0]
+                panel.variable, panel.component = unavailable_selection
+                self._comparison.refresh(indices={0})
             for frame in model.frames[1:]:
                 self._comparison.add_panel()
                 panel = self._comparison.panels[-1]
@@ -123,7 +128,9 @@ class DatasetPlot:
                     frame,
                 )
         self._linking_axes = False
-        self._initial_variable = model.variable
+        self._initial_variable = (
+            unavailable_selection[0] if unavailable_selection else model.variable
+        )
         self._closed = False
         self._markers: list[Any] = []
         self._controls: list[Any] = []
@@ -2562,6 +2569,13 @@ def plot_dataset(
     if leaves is not None and len(leaves) > 1:
         inventory = dataset
         dataset = dataset.sel(looks=next(iter(leaves)))
+    unavailable_selection = None
+    if inventory is not None and variable is not None and variable not in dataset:
+        for look in leaves:
+            leaf = inventory.sel(looks=look)
+            if variable in leaf and {"y", "x"}.issubset(leaf[variable].dims):
+                unavailable_selection = (variable, component)
+                break
     names = (variable,) if variable is not None else tuple(dataset.data_vars)
     if len(names) == 1 and names[0] in dataset.data_vars:
         array = dataset[names[0]]
@@ -2575,16 +2589,21 @@ def plot_dataset(
             ):
                 display_name = None
             return ProfilePlot(array, display_name=display_name, **kwargs)
+    model = FrameModel(
+        dataset,
+        variable=None if unavailable_selection else variable,
+        ref_points=ref_points,
+        component=component,
+        full_resolution=full_resolution,
+        _defer_render=unavailable_selection is not None,
+    )
+    if unavailable_selection is not None:
+        model.error = f"{variable} is unavailable on this looks grid"
     return DatasetPlot(
-        FrameModel(
-            dataset,
-            variable=variable,
-            ref_points=ref_points,
-            component=component,
-            full_resolution=full_resolution,
-        ),
+        model,
         interactive=interactive,
         _looks_inventory=inventory if kwargs.get("ax") is None else None,
+        _unavailable_selection=unavailable_selection,
         _looks_model_options={
             "ref_points": ref_points,
             "full_resolution": full_resolution,
