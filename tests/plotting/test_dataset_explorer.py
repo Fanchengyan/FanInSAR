@@ -755,7 +755,7 @@ def test_colorbar_endpoint_overflow_indicators_change_without_renderer_growth():
         viewer.close()
 
 
-def _public_multilook_inventory(tmp_path):
+def _public_multilook_inventory(tmp_path, *, extra_pair=False):
     """Create two committed grids with distinct native samples and support."""
     from faninsar.io.storage.ifg_store import write_ifg_artifact
     from tests.stack.test_indexed_stack import _stack_with_ifg
@@ -777,6 +777,52 @@ def _public_multilook_inventory(tmp_path):
         complex_ifg=np.full((6, 8), 2, dtype=np.complex64),
         valid_mask=np.ones((6, 8), dtype=bool),
     )
+    if extra_pair:
+        from faninsar import Pairs
+        from faninsar.io.storage.scene_store import write_scene
+        from faninsar.stack.catalog import SceneCatalog
+        from tests.stack.test_indexed_stack import _S1LocalStack
+
+        day = "20240125"
+        safe = tmp_path / f"S1A_IW_SLC__1SDV_{day}T000000.SAFE"
+        safe.mkdir()
+        third = write_scene(
+            stack.config.work_dir / "coreg" / day,
+            date_id=day,
+            reference_id="20240101",
+            domain="radar",
+            grid_shape=(12, 16),
+            units=[
+                {
+                    "tag": "f0_IW1_b0",
+                    "payload": np.ones((12, 16), np.complex64),
+                    "row_origin": 0,
+                    "col_origin": 0,
+                }
+            ],
+            inputs={"reference": reference.write_id},
+        )
+        write_ifg_artifact(
+            stack.config.work_dir / "ifg" / "ml_1x1" / "20240113_20240125",
+            pair=("20240113", "20240125"),
+            looks=(1, 1),
+            grid_identity=reference.grid_identity,
+            filter_name="none",
+            filter_parameters={},
+            source_manifest_digests={
+                "primary": secondary.write_id,
+                "secondary": third.write_id,
+            },
+            complex_ifg=np.full((12, 16), np.exp(1.1j), dtype=np.complex64),
+            valid_mask=np.ones((12, 16), dtype=bool),
+        )
+        stack = _S1LocalStack(
+            catalog=SceneCatalog.from_paths(sorted(tmp_path.glob("*.SAFE"))),
+            config=stack.config,
+            pairs=Pairs.from_names(["20240101_20240113", "20240113_20240125"]),
+            misreg_pairs=Pairs.from_names([]),
+            reference="20240101",
+        )
     return stack.interferograms
 
 
@@ -901,6 +947,45 @@ def test_public_multilook_missing_variable_recovers(tmp_path, monkeypatch):
         controls["looks"].value = first_look
         assert plot.images[0] is not None
         np.testing.assert_allclose(plot.images[0].get_array()[1:, :], 0.5)
+    finally:
+        plot.close()
+
+
+def test_public_multilook_missing_pair_duplicate_navigation(tmp_path, monkeypatch):
+    """Repeated pair labels keep their positions across unavailable native grids."""
+    import IPython.display
+
+    from faninsar.plotting.viewer import matplotlib as viewer
+
+    inventory = _public_multilook_inventory(tmp_path, extra_pair=True).isel(
+        pairs=[1, 0, 1]
+    )
+    monkeypatch.setattr(viewer, "_notebook", lambda: True)
+    monkeypatch.setattr(IPython.display, "display", lambda *args: None)
+    plot = inventory.plot(variable="wrapped_phase", ref_points=None, interactive=True)
+    try:
+        controls = plot._panel_controls[0]
+        first_look = controls["looks"].value
+        other_look = next(
+            value for _, value in controls["looks"].options if value != first_look
+        )
+        assert plot._navigation_model.observation_index == 0
+        np.testing.assert_allclose(plot.images[0].get_array(), 1.1, rtol=1e-5)
+        controls["looks"].value = other_look
+        assert plot._navigation_model.observation_index == 0
+        assert plot.images[0] is None
+        assert plot._comparison.panels[0].error
+        assert controls["variable"].options
+        plot._observation_widget.value = 1
+        assert plot._navigation_model.observation_index == 1
+        assert plot.images[0].get_array().shape == (6, 8)
+        np.testing.assert_allclose(plot.images[0].get_array(), 0)
+        plot._observation_widget.value = 2
+        assert plot._navigation_model.observation_index == 2
+        assert plot.images[0] is None
+        controls["looks"].value = first_look
+        assert plot._navigation_model.observation_index == 2
+        np.testing.assert_allclose(plot.images[0].get_array(), 1.1, rtol=1e-5)
     finally:
         plot.close()
 
