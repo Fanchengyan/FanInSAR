@@ -341,3 +341,69 @@ def test_zoom_survives_projection_and_palette_changes():
             np.testing.assert_allclose(plot.ax.get_ylim(), (4, 2))
     finally:
         plot.close()
+
+
+def test_comparison_preserves_axes_view_and_independent_panel_settings() -> None:
+    """Adding, configuring and removing panels preserves independent settings."""
+    from faninsar.interferograms.readers._indexed import SceneDataset
+    from faninsar.plotting.viewer.model import FrameModel
+
+    dataset = SceneDataset(
+        {
+            "first": (("y", "x"), np.arange(30, dtype=float).reshape(5, 6)),
+            "second": (("y", "x"), np.arange(30, dtype=float).reshape(5, 6) * 2),
+        }
+    )
+    plot = DatasetPlot(FrameModel(dataset, variable="first"), interactive=False)
+    try:
+        original_ax = plot.ax
+        original_ax.set_xlim(1, 3)
+        plot._add_panel()
+        assert plot.axes[0] is original_ax
+        assert plot._frames()[1] is None
+        plot._select_panel(1, "second", None)
+        assert plot.axes[0].get_xlim() == (1, 3)
+        assert plot.axes[1].get_xlim() == (1, 3)
+        plot.set_palette("matplotlib", "plasma", panel=1)
+        assert plot.images[1].get_cmap().name == "plasma"
+        assert plot.images[0].get_cmap().name != "plasma"
+        plot._apply("set_limits", 2, 8, panel=1)
+        assert plot.images[1].get_clim() == (2, 8)
+        assert plot.images[0].get_clim() != (2, 8)
+        plot.axes[1].set_xlim(2, 4)
+        assert plot.axes[0].get_xlim() == (2, 4)
+        plot._remove_panel(1)
+        assert plot.ax is original_ax
+        assert plot.ax.get_xlim() == (2, 4)
+    finally:
+        plot.close()
+
+
+def test_inserting_pair_preserves_following_panel() -> None:
+    """A pair inserted before an existing panel retains its artists and palette."""
+    from faninsar.interferograms.readers._indexed import SceneDataset
+    from faninsar.plotting.viewer.model import FrameModel
+
+    dataset = SceneDataset(
+        {
+            "slc": (("y", "x"), np.ones((4, 5), dtype=complex) * (1 + 2j)),
+            "other": (("y", "x"), np.arange(20, dtype=float).reshape(4, 5)),
+        }
+    )
+    plot = DatasetPlot(FrameModel(dataset, variable="other"), interactive=False)
+    try:
+        plot._add_panel()
+        plot._select_panel(1, "other", None)
+        plot.set_palette("matplotlib", "plasma", panel=1)
+        ax = plot.axes[1]
+        plot._select_panel(0, "slc", "iq")
+        assert len(plot.axes) == 3
+        assert plot.axes[2] is ax
+        assert plot.images[2].get_cmap().name == "plasma"
+        assert plot._panel_selections() == [
+            ("slc", "real"),
+            ("slc", "imag"),
+            ("other", None),
+        ]
+    finally:
+        plot.close()

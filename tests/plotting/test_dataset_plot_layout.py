@@ -42,8 +42,8 @@ def test_notebook_position_navigation_and_panel_layout(monkeypatch):
             True,
         ]
         assert plot.widget.layout.overflow == "auto hidden"
-        assert plot._plot_content.layout.width == "800px"
-        assert plot._preview_viewport.layout.height == "500px"
+        assert plot._plot_content.layout.width == "100%"
+        assert plot._preview_viewport.layout.height == "auto"
         np.testing.assert_allclose(plot.images[0].get_array(), 5)
         plot._navigation_buttons[0].click()
         assert plot._label_widget.value == plot._observation_widget.value == 0
@@ -55,19 +55,16 @@ def test_notebook_position_navigation_and_panel_layout(monkeypatch):
         ]
         plot._navigation_buttons[3].click()
         assert plot._label_widget.value == plot._observation_widget.value == 1
-        _assert_columns_centered(plot)
-        assert all(c["box"].layout.width == "360.000px" for c in plot._panel_controls)
+        assert all(c["box"].layout.min_width == "280px" for c in plot._panel_controls)
         plot._width_widget.value = 8
         next(
             control
             for control in plot._controls
             if getattr(control, "description", "") == "Apply figure settings"
         ).click()
-        _assert_columns_centered(plot)
-        assert plot._plot_content.layout.width == "800px"
-        plot._variable_widget.value = ("slc", "phase")
-        _assert_columns_centered(plot)
-        assert plot._panel_controls[1]["box"].layout.display == "none"
+        assert plot._plot_content.layout.width == "100%"
+        plot._panel_controls[0]["variable"].value = ("slc", "real")
+        assert plot._panel_selections()[0] == ("slc", "real")
     finally:
         plot.close()
 
@@ -124,16 +121,90 @@ def test_notebook_hides_empty_navigation_and_closes_detached_sections(monkeypatc
     assert palette.comm is None
 
 
-def _assert_columns_centered(plot):
-    """Measure the browser layout in figure pixels without a widget frontend."""
-    figure_width = 800
-    previous_right = 0.0
-    for index, controls in enumerate(plot._panel_controls[: len(plot.axes)]):
-        layout = controls["box"].layout
-        margin = float(layout.margin.split()[-1].removesuffix("px"))
-        width = float(layout.width.removesuffix("px"))
-        left = previous_right + margin
-        expected = figure_width * (index + 0.5) / len(plot.axes)
-        assert np.isclose(left + width / 2, expected, atol=0.01)
-        assert width <= 360
-        previous_right = left + width
+def test_notebook_add_select_and_remove_panels(monkeypatch):
+    """Controls create empty panels and preserve the remaining selection."""
+    import IPython.display
+    import xarray as xr
+
+    from faninsar.interferograms.readers._indexed import SceneDataset
+    from faninsar.plotting.viewer import matplotlib as viewer
+
+    monkeypatch.setattr(viewer, "_notebook", lambda: True)
+    monkeypatch.setattr(IPython.display, "display", lambda *args: None)
+    dataset = SceneDataset.from_dataset(
+        xr.Dataset(
+            {
+                "first": (("dates", "y", "x"), np.ones((2, 3, 4))),
+                "second": (("dates", "y", "x"), np.full((2, 3, 4), 7.0)),
+            },
+            coords={"dates": ["a", "b"]},
+        )
+    )
+    plot = dataset.plot(variable="first", interactive=True)
+    try:
+        plot._add_variable.click()
+        assert plot._panel_selections() == [("first", None), ("", None)]
+        assert plot.images[1] is None
+        two_panel_size = plot.figure.get_size_inches().copy()
+        plot._add_variable.click()
+        three_panel_size = plot.figure.get_size_inches().copy()
+        np.testing.assert_allclose(three_panel_size, two_panel_size * [1, 2])
+        plot._panel_controls[2]["remove"].click()
+        np.testing.assert_allclose(plot.figure.get_size_inches(), two_panel_size)
+        plot._panel_controls[1]["variable"].value = ("second", None)
+        np.testing.assert_array_equal(plot.images[1].get_array(), 7)
+        first, second = plot._panel_controls[:2]
+        first["palette"].value = "matplotlib:plasma"
+        second["palette"].value = "matplotlib:viridis"
+        second["reverse"].value = True
+        observer_count = len(plot._widget_observers)
+        plot._observation_widget.value = 1
+        assert plot._navigation_model.observation_index == 1
+        assert first["palette"].value == "matplotlib:plasma"
+        assert second["palette"].value == "matplotlib:viridis"
+        assert second["reverse"].value
+        assert plot.images[0].get_cmap().name == "plasma"
+        assert plot.images[1].get_cmap().name == "viridis_r"
+        plot._panel_controls[0]["remove"].click()
+        assert plot._panel_selections() == [("second", None)]
+        np.testing.assert_array_equal(plot.images[0].get_array(), 7)
+        for _ in range(3):
+            plot._add_variable.click()
+            assert len(plot._panel_selector_row.children) == 2
+            plot._panel_controls[1]["remove"].click()
+            assert len(plot._panel_selector_row.children) == 1
+        # A third panel was already allocated and is reused on later additions.
+        assert len(plot._widget_observers) == observer_count
+    finally:
+        plot.close()
+
+
+def test_notebook_caller_axes_only_offers_single_panels(monkeypatch):
+    """A caller-owned axis cannot be expanded to a pair or extra panel."""
+    import IPython.display
+    import matplotlib.pyplot as plt
+    import xarray as xr
+
+    from faninsar.interferograms.readers._indexed import SceneDataset
+    from faninsar.plotting.viewer import matplotlib as viewer
+
+    monkeypatch.setattr(viewer, "_notebook", lambda: True)
+    monkeypatch.setattr(IPython.display, "display", lambda *args: None)
+    dataset = SceneDataset.from_dataset(
+        xr.Dataset({"slc": (("y", "x"), np.full((2, 2), 1 + 2j))})
+    )
+    figure, ax = plt.subplots()
+    plot = dataset.plot(component="amplitude", ax=ax, interactive=True)
+    try:
+        variable = plot._panel_controls[0]["variable"]
+        assert variable.value == ("slc", "amplitude")
+        options = [value for _, value in variable.options]
+        assert ("slc", "iq") not in options
+        assert ("slc", "amplitude_phase") not in options
+        assert plot._add_variable.disabled
+        variable.value = ("slc", "phase")
+        assert plot._panel_selections() == [("slc", "phase")]
+        assert plot.ax is ax
+    finally:
+        plot.close()
+        plt.close(figure)

@@ -138,6 +138,8 @@ def test_notebook_controls_are_independent_and_filter_palettes(monkeypatch):
             "Export",
         )
         left, right = plot._panel_controls
+        assert left["variable"].value == ("slc", "amplitude")
+        assert right["variable"].value == ("slc", "phase")
         for controls in (left, right):
             colormap, scale = controls["box"].children[1:3]
             assert colormap.children[0].value == "<strong>Colormap</strong>"
@@ -172,8 +174,8 @@ def test_notebook_controls_are_independent_and_filter_palettes(monkeypatch):
         right["reverse"].value = True
         assert plot.images[1].get_cmap().name == "viridis_r"
         assert plot.images[0].get_cmap().name != "viridis_r"
-        plot._variable_widget.value = ("slc", "iq")
-        assert len(plot.images) == 2
+        plot._panel_controls[0]["variable"].value = ("slc", "iq")
+        assert len(plot.images) == 3
         assert plot.images[0].get_clim() == plot.images[1].get_clim()
     finally:
         plot.close()
@@ -266,7 +268,7 @@ def test_notebook_export_uses_dpi_set_through_widgets(monkeypatch):
     plot = ds.plot(interactive=True, figsize=(5, 4), dpi=90)
     try:
         with Image.open(io.BytesIO(plot._image_widget.value)) as image:
-            assert image.size == (625, 500)
+            assert image.size == (875, 700)
         plot._width_widget.value = 8
         plot._height_widget.value = 6
         plot._dpi_widget.value = 120
@@ -277,8 +279,8 @@ def test_notebook_export_uses_dpi_set_through_widgets(monkeypatch):
             and c.description == "Apply figure settings"
         ).click()
         with Image.open(io.BytesIO(plot._image_widget.value)) as image:
-            assert image.size == (666, 500)
-        np.testing.assert_allclose(plot.figure.get_size_inches(), (20 / 3, 5))
+            assert image.size == (933, 700)
+        np.testing.assert_allclose(plot.figure.get_size_inches(), (28 / 3, 7))
         default_out = io.BytesIO()
         plot.figure.savefig(default_out, format="png")
         with Image.open(default_out) as image:
@@ -287,7 +289,7 @@ def test_notebook_export_uses_dpi_set_through_widgets(monkeypatch):
         plot.figure.savefig(out, format="png", dpi=200)
         with Image.open(out) as image:
             assert image.size == (1600, 1200)
-        np.testing.assert_allclose(plot.figure.get_size_inches(), (20 / 3, 5))
+        np.testing.assert_allclose(plot.figure.get_size_inches(), (28 / 3, 7))
         apply = next(
             c
             for c in plot._controls

@@ -37,9 +37,11 @@ def _set_control_visible(control: Any, visible: bool) -> None:
     control.set_active(visible)
 
 
-def _preview_size(size: tuple[float, float]) -> tuple[float, float]:
+def _preview_size(
+    size: tuple[float, float], panel_count: int = 1
+) -> tuple[float, float]:
     """Fit output proportions into the notebook preview viewport."""
-    scale = min(8 / size[0], 5 / size[1])
+    scale = min((14 if panel_count > 1 else 10) / size[0], 7 / size[1])
     return size[0] * scale, size[1] * scale
 
 
@@ -71,6 +73,8 @@ class DatasetPlot:
     ) -> None:
         """Create a plot for the model's currently selected frame."""
         self.model = model
+        self._comparison = None
+        self._linking_axes = False
         self._initial_variable = model.variable
         self._closed = False
         self._markers: list[Any] = []
@@ -88,6 +92,7 @@ class DatasetPlot:
         self._hist_enabled = kwargs.pop("hist_colorbar", True)
         provided_ax = kwargs.pop("ax", None)
         figsize = kwargs.pop("figsize", None)
+        self._notebook_explicit_size = figsize is not None
         dpi = kwargs.pop("dpi", None)
         if dpi is None and provided_ax is None:
             dpi = 300
@@ -130,7 +135,10 @@ class DatasetPlot:
             self._notebook_output_size = tuple(
                 figsize or mpl.rcParams["figure.figsize"]
             )
-            figsize, screen_dpi = _preview_size(self._notebook_output_size), 100
+            preview_output = self._notebook_output_size
+            if len(frames) > 1 and not self._notebook_explicit_size:
+                preview_output = (10.0, 5.0)
+            figsize, screen_dpi = _preview_size(preview_output, len(frames)), 100
         else:
             screen_dpi = dpi
         if provided_ax is not None:
@@ -222,40 +230,150 @@ class DatasetPlot:
                 "_palette_base",
                 "_role",
                 "_variable",
+                "_palette_choices",
             )
         }
 
     def _load_panel(self, state: dict[str, Any]) -> None:
         """Bind the single-frame renderer to one panel."""
         for name, value in state.items():
-            setattr(self, name, value)
+            if name != "_geometry":
+                setattr(self, name, value)
 
-    def _draw_frames(self) -> None:
-        """Render cached projections and preserve panel state."""
-        frames = tuple(
+    @property
+    def _navigation_model(self) -> Any:
+        """Return the model that owns the shared observation selection."""
+        return self._comparison or self.model
+
+    def _frames(self) -> tuple[Any, ...]:
+        """Return one cached frame per visible panel, including empty panels."""
+        if self._comparison is not None:
+            return tuple(panel.frame for panel in self._comparison.panels)
+        return tuple(
             getattr(self.model, "frames", ())
             or ((self.model.current,) if self.model.current is not None else ())
         )
-        count = max(1, len(frames))
-        frame = frames[0] if frames else None
-        geometry = (
-            (
-                tuple(frame.extent) if frame.extent is not None else None,
-                tuple(frame.transform) if frame.transform is not None else None,
-                str(getattr(frame, "crs", None)),
-                frame.values.shape,
+
+    def _panel_selections(self) -> list[tuple[str, str | None]]:
+        """Return the configured variable and projection for each panel."""
+        if self._comparison is not None:
+            return [
+                (panel.variable, panel.component) for panel in self._comparison.panels
+            ]
+        frames = self._frames()
+        if frames:
+            return [
+                (frame.variable, getattr(frame, "component", None)) for frame in frames
+            ]
+        return [(self.model.variable, None)]
+
+    def _ensure_comparison(self) -> None:
+        """Promote existing projections to independent comparison panels."""
+        if self._comparison is not None:
+            return
+        from faninsar.plotting.viewer.model import ComparisonModel
+
+        frames = self._frames()
+        self._comparison = ComparisonModel(self.model)
+        for frame in frames[1:]:
+            self._comparison.add_panel()
+            panel = self._comparison.panels[-1]
+            panel.variable = frame.variable
+            panel.component = getattr(frame, "component", None)
+            panel.frame = frame
+
+    def _add_panel(self) -> None:
+        """Append an empty comparison slot."""
+        if not self._owns_figure:
+            reject(
+                "Cannot add a panel when an axes was supplied",
+                ValueError,
+                logger=logger,
             )
-            if frame is not None
-            else None
+        self._ensure_comparison()
+        self._comparison.add_panel()
+        self._draw_frames()
+        self._sync_notebook_controls()
+        self._sync_desktop_controls()
+
+    def _remove_panel(self, index: int) -> None:
+        """Remove a comparison panel and retain the other panel settings."""
+        if self._comparison is None:
+            self._ensure_comparison()
+        self._comparison.remove_panel(index)
+        # Retain each surviving panel's palette when axes are rebuilt.
+        if index < len(self._panel_states):
+            state = self._panel_states.pop(index)
+            if state["hist_colorbar"] is not None:
+                state["hist_colorbar"].remove()
+            state["_overflow"].remove()
+            state["ax"].remove()
+            self._layout_changed = True
+        self._draw_frames()
+        self._sync_notebook_controls()
+        self._sync_desktop_controls()
+
+    def _select_panel(self, index: int, variable: str, component: str | None) -> None:
+        """Update the selection of a single panel."""
+        self._ensure_comparison()
+        if component in {"amplitude_phase", "iq"}:
+            first, second = (
+                ("amplitude", "phase")
+                if component == "amplitude_phase"
+                else ("real", "imag")
+            )
+            self._apply("set_pair", index, variable, first, second)
+        else:
+            self._apply("set_selection", index, variable, component)
+
+    @staticmethod
+    def _frame_geometry(frame: Any) -> Any:
+        """Identify compatible spatial grids for shared navigation."""
+        if frame is None:
+            return None
+        return (
+            tuple(frame.extent) if frame.extent is not None else None,
+            tuple(frame.transform) if frame.transform is not None else None,
+            str(getattr(frame, "crs", None)),
+            frame.values.shape,
         )
-        limits = (
-            (self.ax.get_xlim(), self.ax.get_ylim())
-            if (geometry is not None and geometry == self._view_geometry)
-            else None
-        )
+
+    def _link_view(self, source: Any) -> None:
+        """Propagate a viewport only to panels displaying the same grid."""
+        if self._linking_axes:
+            return
+        frames = self._frames()
+        axes = [state["ax"] for state in self._panel_states]
+        if source not in axes:
+            return
+        index = axes.index(source)
+        if index >= len(frames):
+            return
+        geometry = self._frame_geometry(frames[index])
+        if geometry is None:
+            return
+        self._linking_axes = True
+        try:
+            for other, frame in zip(axes, frames, strict=False):
+                if other is not source and self._frame_geometry(frame) == geometry:
+                    other.set_xlim(source.get_xlim(), emit=False)
+                    other.set_ylim(source.get_ylim(), emit=False)
+        finally:
+            self._linking_axes = False
+
+    def _draw_frames(self) -> None:
+        """Render cached projections and preserve panel state and viewports."""
+        frames = self._frames()
+        count = max(1, len(frames))
         if not self._panel_states:
             self._panel_states = [self._save_panel()]
-        if len(self._panel_states) != count:
+        old_views = {
+            state.get("_geometry"): (state["ax"].get_xlim(), state["ax"].get_ylim())
+            for state in self._panel_states
+            if state.get("_geometry") is not None
+        }
+        if len(self._panel_states) != count or getattr(self, "_layout_changed", False):
+            self._layout_changed = False
             if not self._owns_figure:
                 reject(
                     "A complex pair requires two axes; "
@@ -263,55 +381,82 @@ class DatasetPlot:
                     ValueError,
                     logger=logger,
                 )
+            # Keep image axes alive so external references remain valid.
             for state in self._panel_states:
                 if state["hist_colorbar"] is not None:
                     state["hist_colorbar"].remove()
-            for state in self._panel_states:
+                    state["hist_colorbar"] = None
+            toolbar = getattr(self.figure.canvas, "toolbar", None)
+            if toolbar is not None and hasattr(toolbar, "_nav_stack"):
+                toolbar._nav_stack.clear()
+            columns = min(2, count)
+            rows = (count + columns - 1) // columns
+            grid = self.figure.add_gridspec(rows, columns, hspace=0.45, wspace=0.30)
+            while len(self._panel_states) > count:
+                state = self._panel_states.pop()
                 state["_overflow"].remove()
                 state["ax"].remove()
-            axes = self.figure.subplots(
-                1, count, sharex=True, sharey=True, squeeze=False
-            )[0]
-            if count > 1:
-                self.figure.subplots_adjust(wspace=0.30)
-            self._panel_states = []
-            for ax in axes:
+            while len(self._panel_states) < count:
+                index = len(self._panel_states)
+                ax = self.figure.add_subplot(grid[index // columns, index % columns])
+                ax.callbacks.connect("xlim_changed", self._link_view)
+                ax.callbacks.connect("ylim_changed", self._link_view)
                 self._panel_states.append(
                     {
                         "ax": ax,
                         "image": None,
                         "hist_colorbar": None,
                         "_overflow": self.figure.text(
-                            0.02,
-                            0.01,
-                            "",
-                            fontsize=8,
-                            va="bottom",
+                            0.02, 0.01, "", fontsize=8, va="bottom"
                         ),
                         "_markers": [],
                         "_palette_base": None,
                         "_role": None,
                         "_variable": None,
+                        "_palette_choices": {},
                     }
                 )
-        for state in self._panel_states:
-            state["_overflow"].set_visible(False)
-        for index, state in enumerate(self._panel_states):
-            self._load_panel(state)
-            self._draw_frame(frames[index] if frames else None)
-            if index:
-                self._overflow.set_visible(False)
-            self._panel_states[index] = self._save_panel()
+            for index, state in enumerate(self._panel_states):
+                state["ax"].set_subplotspec(grid[index // columns, index % columns])
+            if not hasattr(self, "_initial_axis_linked"):
+                self._panel_states[0]["ax"].callbacks.connect(
+                    "xlim_changed", self._link_view
+                )
+                self._panel_states[0]["ax"].callbacks.connect(
+                    "ylim_changed", self._link_view
+                )
+                self._initial_axis_linked = True
+        elif not hasattr(self, "_initial_axis_linked"):
+            self.ax.callbacks.connect("xlim_changed", self._link_view)
+            self.ax.callbacks.connect("ylim_changed", self._link_view)
+            self._initial_axis_linked = True
+        self._linking_axes = True
+        try:
+            for index, state in enumerate(self._panel_states):
+                self._load_panel(state)
+                frame = frames[index] if index < len(frames) else None
+                self._draw_frame(frame)
+                if frame is None and self._comparison is not None:
+                    panel = self._comparison.panels[index]
+                    self.ax.set_title(panel.error or "Select a variable")
+                geometry = self._frame_geometry(frame)
+                if geometry in old_views:
+                    self.ax.set_xlim(*old_views[geometry][0])
+                    self.ax.set_ylim(*old_views[geometry][1])
+                if index:
+                    self._overflow.set_visible(False)
+                self._panel_states[index] = self._save_panel()
+                self._panel_states[index]["_geometry"] = geometry
+        finally:
+            self._linking_axes = False
         self._load_panel(self._panel_states[0])
-        if limits is not None:
-            self.ax.set_xlim(*limits[0])
-            self.ax.set_ylim(*limits[1])
-        self._view_geometry = geometry
         self.axes = tuple(state["ax"] for state in self._panel_states)
         self.images = tuple(state["image"] for state in self._panel_states)
         self.hist_colorbars = tuple(
             state["hist_colorbar"] for state in self._panel_states
         )
+        self.figure.canvas.draw_idle()
+        self._refresh_image_widget()
 
     def _draw_frame(self, frame: Any) -> None:
         """Update owned artists using only a frame already loaded by the model."""
@@ -325,8 +470,6 @@ class DatasetPlot:
             self._markers.clear()
             self._overflow.set_text("")
             self.ax.set_title(str(getattr(self.model, "error", None) or "No data"))
-            self.figure.canvas.draw_idle()
-            self._refresh_image_widget()
             return
         transform = frame.transform
         values = np.ma.array(
@@ -423,6 +566,16 @@ class DatasetPlot:
             if self.hist_colorbar is not None:
                 self.hist_colorbar.update_data(values.compressed())
                 self.hist_colorbar.set_cbar_label(label)
+        if self._hist_enabled and self.hist_colorbar is None:
+            self.hist_colorbar = HistColorbar(
+                values.compressed(),
+                self.image,
+                ax=self.ax,
+                label=label,
+                use_gridspec=self._owns_figure,
+                location="bottom",
+                pad=0.12,
+            )
         if transform is not None:
             a, b, c, d, e, f = transform
             self.image.set_transform(
@@ -465,8 +618,6 @@ class DatasetPlot:
                     )
         self._overflow.set_visible(bool(self._overflow.get_text()))
         self.ax.set_title(frame.title)
-        self.figure.canvas.draw_idle()
-        self._refresh_image_widget()
 
     def _refresh_colorbar_ticks(self, frame: Any) -> None:
         """Reapply literal and overflow ticks after mappable callbacks."""
@@ -514,24 +665,56 @@ class DatasetPlot:
             self._image_widget.value = buf.getvalue()
 
     def _apply(self, method: str, *args: Any, **kwargs: Any) -> None:
+        """Apply a selection or scale operation and refresh all frontends."""
+        panel = kwargs.pop("panel", 0)
         try:
-            frame = getattr(self.model, method)(*args, **kwargs)
+            if self._comparison is None:
+                if method in {"set_limits", "reset_limits", "set_scale_mode"}:
+                    frames = self._frames()
+                    if panel < len(frames) and frames[panel] is not None:
+                        kwargs.setdefault(
+                            "component", getattr(frames[panel], "component", None)
+                        )
+                frame = getattr(self.model, method)(*args, **kwargs)
+            else:
+                target = self._comparison
+                if method in {"set_limits", "reset_limits", "set_scale_mode"}:
+                    kwargs.pop("component", None)
+                    args = (panel, *args)
+                frame = getattr(target, method)(*args, **kwargs)
+                if method == "set_pair":
+                    # Insert a fresh artist slot at the same position as the model.
+                    index = args[0] + 1
+                    ax = self.figure.add_axes([0, 0, 0.1, 0.1])
+                    ax.callbacks.connect("xlim_changed", self._link_view)
+                    ax.callbacks.connect("ylim_changed", self._link_view)
+                    self._panel_states.insert(
+                        index,
+                        {
+                            "ax": ax,
+                            "image": None,
+                            "hist_colorbar": None,
+                            "_overflow": self.figure.text(
+                                0.02, 0.01, "", fontsize=8, va="bottom"
+                            ),
+                            "_markers": [],
+                            "_palette_base": None,
+                            "_role": None,
+                            "_variable": None,
+                            "_palette_choices": {},
+                        },
+                    )
+                    self._layout_changed = True
             self._draw_frames()
             if frame is not None and hasattr(self, "_desktop_palette"):
-                choice = self._palette_choices.get(frame.variable)
+                choice = self._palette_choices.get(self._panel_key(frame))
                 if choice is not None:
                     self._desktop_palette = (choice[1], choice[2], choice[3])
-                else:
-                    entry = favorites(
-                        frame.role, component=getattr(frame, "component", None)
-                    )[0]
-                    self._desktop_palette = (entry.family, entry.name, False)
             if self._message is not None:
                 self._message.value = ""
         except (ValueError, IndexError) as error:
             logger.warning("Cannot update viewer: %s", error)
-            if self.model.current is None:
-                self._draw_frames()
+            self._draw_frames()
             if self._message is not None:
                 self._message.value = str(error)
             if hasattr(self, "_desktop_status"):
@@ -546,6 +729,7 @@ class DatasetPlot:
         *,
         reverse: bool = False,
         component: str | None = None,
+        panel: int | None = None,
     ) -> None:
         """Change colors without reading the scientific source again.
 
@@ -560,38 +744,51 @@ class DatasetPlot:
         component : str or None, optional
             Displayed projection to customize; None selects the first panel.
 
+        panel : int or None, optional
+            Index of the panel to customize.
+
         Raises
         ------
         ValueError
             If the requested palette is unknown.
 
         """
-        frames = tuple(
-            getattr(self.model, "frames", ())
-            or ((self.model.current,) if self.model.current is not None else ())
-        )
+        frames = self._frames()
         index = (
-            next(
-                (
-                    i
-                    for i, frame in enumerate(frames)
-                    if getattr(frame, "component", None) == component
-                ),
-                0,
+            panel
+            if panel is not None
+            else (
+                next(
+                    (
+                        i
+                        for i, frame in enumerate(frames)
+                        if getattr(frame, "component", None) == component
+                    ),
+                    0,
+                )
+                if component is not None
+                else 0
             )
-            if component is not None
-            else 0
         )
-        if component is not None and (
-            index >= len(frames)
-            or getattr(frames[index], "component", None) != component
+        if index < 0 or index >= len(frames):
+            reject("Panel index is out of range", IndexError, logger=logger)
+        if (
+            component is not None
+            and panel is None
+            and (
+                index >= len(frames)
+                or getattr(frames[index], "component", None) != component
+            )
         ):
             reject(
                 f"Component {component!r} is not displayed", ValueError, logger=logger
             )
+        geometry = self._panel_states[0].get("_geometry")
         self._panel_states[0] = self._save_panel()
+        self._panel_states[0]["_geometry"] = geometry
         self._load_panel(self._panel_states[index])
         if self.image is None:
+            self._load_panel(self._panel_states[0])
             return
         if (
             family == "custom"
@@ -620,7 +817,9 @@ class DatasetPlot:
             self._refresh_colorbar_ticks(frames[index])
         self.figure.canvas.draw_idle()
         self._refresh_image_widget()
+        geometry = self._panel_states[index].get("_geometry")
         self._panel_states[index] = self._save_panel()
+        self._panel_states[index]["_geometry"] = geometry
         self._load_panel(self._panel_states[0])
 
     def _make_notebook_controls(self) -> None:
@@ -639,9 +838,6 @@ class DatasetPlot:
             value=str(getattr(self.model, "error", None) or "")
         )
         self._variable_choices = _variable_options(self.model)
-        self._variable_widget = widgets.Dropdown(
-            options=self._variable_choices, description="Variable"
-        )
         self._observation_widget = widgets.IntSlider(
             min=0,
             max=max(0, len(self.model.observation_labels) - 1),
@@ -691,8 +887,8 @@ class DatasetPlot:
         self._preview_viewport = widgets.Box(
             [canvas],
             layout=widgets.Layout(
-                width="800px",
-                height="500px",
+                width="100%",
+                height="auto",
                 align_items="center",
                 justify_content="center",
             ),
@@ -702,11 +898,6 @@ class DatasetPlot:
             widget.observe(callback, names="value")
             self._widget_observers.append((widget, callback))
 
-        def select_variable(change: Any) -> None:
-            if not self._syncing and change["new"] is not None:
-                self._apply("set_display_selection", *change["new"])
-
-        watch(self._variable_widget, select_variable)
         watch(
             self._observation_widget,
             lambda c: (
@@ -739,10 +930,10 @@ class DatasetPlot:
         )
 
         def move(index: int) -> None:
-            if self.model.observation_labels:
+            labels = self._navigation_model.observation_labels
+            if labels:
                 self._apply(
-                    "set_observation_index",
-                    max(0, min(index, len(self.model.observation_labels) - 1)),
+                    "set_observation_index", max(0, min(index, len(labels) - 1))
                 )
 
         first, previous, following, last = [
@@ -759,14 +950,39 @@ class DatasetPlot:
             )
         ]
         first.on_click(lambda _: move(0))
-        previous.on_click(lambda _: move((self.model.observation_index or 0) - 1))
-        following.on_click(lambda _: move((self.model.observation_index or 0) + 1))
-        last.on_click(lambda _: move(len(self.model.observation_labels) - 1))
+        previous.on_click(
+            lambda _: move((self._navigation_model.observation_index or 0) - 1)
+        )
+        following.on_click(
+            lambda _: move((self._navigation_model.observation_index or 0) + 1)
+        )
+        last.on_click(
+            lambda _: move(len(self._navigation_model.observation_labels) - 1)
+        )
         self._navigation_buttons = (first, previous, following, last)
         self._panel_controls = []
         available = catalog()
         all_names = tuple(f"{p.family}:{p.name}" for p in available)
-        for _index in range(2):
+
+        def make_panel_controls(index: int) -> None:
+            variable = widgets.Dropdown(description="Variable")
+            remove = widgets.Button(
+                description="Remove", layout=widgets.Layout(width="90px")
+            )
+            selector = widgets.HBox(
+                [variable, remove],
+                layout=widgets.Layout(min_width="280px", flex="1 0 280px"),
+            )
+            variable.layout.width = "100%"
+            watch(
+                variable,
+                lambda c: (
+                    None
+                    if self._syncing or c["new"] is None
+                    else self._select_panel(index, *c["new"])
+                ),
+            )
+            remove.on_click(lambda _: self._remove_panel(index))
             family = widgets.Dropdown(
                 options=["All", *sorted({p.family for p in available})],
                 description="Source",
@@ -823,6 +1039,9 @@ class DatasetPlot:
                 widget.layout.min_width = "0"
             controls = {
                 "box": box,
+                "selector": selector,
+                "variable": variable,
+                "remove": remove,
                 "title": title,
                 "family": family,
                 "category": category,
@@ -864,7 +1083,7 @@ class DatasetPlot:
                         family_name,
                         name,
                         reverse=controls["reverse"].value,
-                        component=controls["component"],
+                        panel=index,
                     )
 
             for widget in (family, category, search):
@@ -873,12 +1092,10 @@ class DatasetPlot:
                 watch(widget, palette_changed)
             watch(
                 scale,
-                lambda c, controls=controls: (
+                lambda c: (
                     None
                     if self._syncing
-                    else self._apply(
-                        "set_scale_mode", c["new"], component=controls["component"]
-                    )
+                    else self._apply("set_scale_mode", c["new"], panel=index)
                 ),
             )
             apply.on_click(
@@ -886,7 +1103,7 @@ class DatasetPlot:
                     "set_limits",
                     controls["low"].value,
                     controls["high"].value,
-                    component=controls["component"],
+                    panel=index,
                 )
             )
             reset.on_click(
@@ -896,6 +1113,9 @@ class DatasetPlot:
             )
             self._controls.extend(
                 [
+                    variable,
+                    remove,
+                    selector,
                     family,
                     category,
                     search,
@@ -910,6 +1130,18 @@ class DatasetPlot:
                 ]
             )
 
+        self._make_panel_control = make_panel_controls
+        self._panel_selector_row = widgets.HBox(
+            layout=widgets.Layout(width="100%", overflow="auto hidden")
+        )
+        self._display_controls = widgets.HBox(
+            layout=widgets.Layout(width="100%", overflow="auto hidden")
+        )
+        self._add_variable = widgets.Button(
+            description="Add variable", disabled=not self._owns_figure
+        )
+        self._add_variable.on_click(lambda _: self._add_panel())
+
         def resize(_button: Any) -> None:
             size = (float(self._width_widget.value), float(self._height_widget.value))
             dpi = float(self._dpi_widget.value)
@@ -921,10 +1153,11 @@ class DatasetPlot:
                 self.figure.set_dpi(dpi)
             else:
                 self._notebook_output_size = size
-                preview = _preview_size(size)
+                preview = _preview_size(size, len(self._panel_selections()))
                 self.figure.set_size_inches(*preview, forward=self._widget_backend)
                 self._preview_canvas.layout.width = f"{preview[0] * 100:g}px"
                 self._preview_canvas.layout.height = f"{preview[1] * 100:g}px"
+            self._notebook_explicit_size = True
             self._export_dpi = dpi
             self.figure.canvas.draw_idle()
             self._layout_notebook_panels()
@@ -956,17 +1189,13 @@ class DatasetPlot:
         )
         observation = widgets.VBox(
             [
-                self._variable_widget,
                 self._label_widget,
                 self._navigation_row,
                 self._burst_widget,
                 self._reference_widget,
             ]
         )
-        display_controls = widgets.HBox(
-            [controls["box"] for controls in self._panel_controls],
-            layout=widgets.Layout(width="100%", flex_flow="row nowrap"),
-        )
+        display_controls = self._display_controls
         figure_controls = widgets.VBox(
             [
                 widgets.HTML("<strong>Output size</strong>"),
@@ -1011,7 +1240,8 @@ class DatasetPlot:
         )
         self._controls.extend(
             [
-                self._variable_widget,
+                self._add_variable,
+                self._panel_selector_row,
                 self._observation_widget,
                 self._label_widget,
                 self._burst_widget,
@@ -1030,10 +1260,17 @@ class DatasetPlot:
             ]
         )
         self._plot_content = widgets.VBox(
-            [self._preview_viewport, self._sections, self._message],
+            [
+                self._add_variable,
+                self._panel_selector_row,
+                self._preview_viewport,
+                self._sections,
+                self._message,
+            ],
             layout=widgets.Layout(
-                width="800px",
-                flex="0 0 auto",
+                width="100%",
+                min_width="700px",
+                flex="1 0 auto",
             ),
         )
         self.widget = widgets.HBox(
@@ -1051,35 +1288,46 @@ class DatasetPlot:
 
         self._syncing = True
         try:
-            self._variable_choices = _variable_options(self.model)
-            self._variable_widget.options = self._variable_choices
-            name, component = (
-                self.model.variable,
-                getattr(self.model, "component", None),
+            self._variable_choices = _variable_options(
+                self.model, single_panel=not self._owns_figure
             )
-            candidates = [
-                (name, component),
-                (name, None),
-                (name, "amplitude_phase"),
-                ("slc", name),
-            ]
-            selected = next(
-                (
-                    value
-                    for value in candidates
-                    if value in self._variable_choices.values()
-                ),
-                None,
+            selections = self._panel_selections()
+            while len(self._panel_controls) < len(selections):
+                self._make_panel_control(len(self._panel_controls))
+            visible_controls = self._panel_controls[: len(selections)]
+            self._panel_selector_row.children = tuple(
+                c["selector"] for c in visible_controls
             )
-            self._variable_widget.value = selected
-            labels = [str(v) for v in self.model.observation_labels]
+            self._display_controls.children = tuple(c["box"] for c in visible_controls)
+            for controls, (name, component) in zip(
+                visible_controls, selections, strict=True
+            ):
+                choices = self._variable_choices
+                controls["variable"].options = [
+                    ("Select variable", None),
+                    *choices.items(),
+                ]
+                candidates = [
+                    (name, component),
+                    (name, None),
+                    (name, "amplitude_phase"),
+                    ("slc", name),
+                ]
+                controls["variable"].value = next(
+                    (value for value in candidates if value in choices.values()), None
+                )
+                controls["remove"].layout.display = (
+                    "" if len(selections) > 1 else "none"
+                )
+            navigation = self._navigation_model
+            labels = [str(v) for v in navigation.observation_labels]
             counts = Counter(labels)
             options = [
                 (label if counts[label] == 1 else f"{label} [{i + 1}]", i)
                 for i, label in enumerate(labels)
             ]
             self._label_widget.options = options
-            index = self.model.observation_index
+            index = navigation.observation_index
             self._label_widget.value = index if labels and index is not None else None
             self._label_widget.layout.display = "" if labels else "none"
             self._observation_widget.max = max(0, len(labels) - 1)
@@ -1112,22 +1360,20 @@ class DatasetPlot:
             self._reference_widget.layout.display = (
                 "" if self.model.reference_enabled else "none"
             )
-            frames = tuple(
-                getattr(self.model, "frames", ())
-                or ((self.model.current,) if self.model.current is not None else ())
-            )
-            for index, controls in enumerate(self._panel_controls):
-                visible = index < len(frames)
-                controls["box"].layout.display = "" if visible else "none"
-                if not visible:
+            frames = self._frames()
+            for index, controls in enumerate(visible_controls):
+                frame = frames[index] if index < len(frames) else None
+                controls["box"].layout.display = "" if frame is not None else "none"
+                if frame is None:
                     continue
-                frame = frames[index]
                 component = getattr(frame, "component", None)
                 controls["component"] = component
                 controls[
                     "title"
                 ].value = f"<b>{escape(str(component or frame.variable))}</b>"
-                choice = self._palette_choices.get(self._panel_key(frame))
+                choice = self._panel_states[index]["_palette_choices"].get(
+                    self._panel_key(frame)
+                )
                 if choice and choice[1] is not None:
                     qualified, reverse = f"{choice[1]}:{choice[2]}", choice[3]
                 else:
@@ -1141,7 +1387,9 @@ class DatasetPlot:
                 controls["palette"].value = qualified
                 controls["reverse"].value = reverse
                 controls["low"].value, controls["high"].value = frame.vmin, frame.vmax
-                if hasattr(self.model, "scale_mode_for"):
+                if self._comparison is not None:
+                    controls["scale"].value = self._comparison.scale_mode_for(index)
+                elif hasattr(self.model, "scale_mode_for"):
                     controls["scale"].value = self.model.scale_mode_for(component)
         finally:
             self._syncing = False
@@ -1151,13 +1399,27 @@ class DatasetPlot:
         """Align compact control columns to the current image axes in CSS pixels."""
         if not hasattr(self, "_panel_controls"):
             return
-        slot_width = 800.0 / len(self.axes)
-        column_width = min(360.0, slot_width)
-        margin = (slot_width - column_width) / 2
-        for index in range(len(self.axes)):
-            layout = self._panel_controls[index]["box"].layout
-            layout.width = f"{column_width:.3f}px"
-            layout.margin = f"0 0 0 {margin if index == 0 else 2 * margin:.3f}px"
+        count = len(self._panel_selections())
+        if (
+            self._notebook_output_size is not None
+            and not self._notebook_explicit_size
+            and getattr(self, "_preview_panel_count", None) != count
+        ):
+            size = self._notebook_output_size
+            columns = min(count, 2)
+            rows = (count + 1) // 2
+            row_preview = _preview_size((size[0] * columns, size[1]), count)
+            preview = (row_preview[0], row_preview[1] * rows)
+            self.figure.set_size_inches(*preview, forward=self._widget_backend)
+            self._preview_canvas.layout.width = f"{preview[0] * 100:g}px"
+            self._preview_canvas.layout.height = f"{preview[1] * 100:g}px"
+            self._preview_panel_count = count
+            self.figure.canvas.draw_idle()
+            self._refresh_image_widget()
+        for controls in self._panel_controls:
+            controls["box"].layout.width = "320px"
+            controls["box"].layout.min_width = "280px"
+            controls["box"].layout.flex = "1 0 280px"
 
     def _png(self) -> bytes:
         buf = io.BytesIO()
@@ -1167,31 +1429,43 @@ class DatasetPlot:
     def _make_desktop_controls(self) -> None:
         from matplotlib.widgets import Button, Slider, TextBox
 
-        self.figure.subplots_adjust(bottom=0.50)
+        self.figure.subplots_adjust(bottom=0.40)
         self._desktop_status = self.figure.text(0.03, 0.005, "", fontsize=7)
-        first = Button(self.figure.add_axes([0.04, 0.265, 0.07, 0.045]), "|<")
-        previous = Button(self.figure.add_axes([0.12, 0.265, 0.07, 0.045]), "<")
+        first = Button(self.figure.add_axes([0.04, 0.225, 0.07, 0.04]), "|<")
+        previous = Button(self.figure.add_axes([0.12, 0.225, 0.07, 0.04]), "<")
         slider = Slider(
-            self.figure.add_axes([0.22, 0.275, 0.38, 0.025]),
+            self.figure.add_axes([0.22, 0.235, 0.38, 0.02]),
             "",
             0,
-            max(1, len(self.model.observation_labels) - 1),
+            max(1, len(self._navigation_model.observation_labels) - 1),
             valinit=0,
             valstep=1,
             valfmt="%d",
         )
-        following = Button(self.figure.add_axes([0.65, 0.265, 0.07, 0.045]), ">")
-        last = Button(self.figure.add_axes([0.73, 0.265, 0.07, 0.045]), ">|")
+        following = Button(self.figure.add_axes([0.65, 0.225, 0.07, 0.04]), ">")
+        last = Button(self.figure.add_axes([0.73, 0.225, 0.07, 0.04]), ">|")
         observation_choice = Button(
-            self.figure.add_axes([0.12, 0.19, 0.68, 0.045]), "Observation"
+            self.figure.add_axes([0.12, 0.17, 0.68, 0.04]), "Observation"
         )
-        count = self.figure.text(0.83, 0.20, "", fontsize=8)
+        count = self.figure.text(0.83, 0.18, "", fontsize=8)
         self._desktop_navigation = (first, previous, following, last)
         self._desktop_slider = slider
         self._desktop_observation_choice = observation_choice
         self._desktop_count = count
         variable = Button(self.figure.add_axes([0.12, 0.115, 0.68, 0.045]), "Variable")
         self._desktop_variable = variable
+        self._desktop_panel_index = 0
+        panel_target = Button(self.figure.add_axes([0.04, 0.06, 0.17, 0.04]), "Panel 1")
+        add_panel = Button(
+            self.figure.add_axes([0.22, 0.015, 0.27, 0.04]), "Add variable"
+        )
+        remove_panel = Button(
+            self.figure.add_axes([0.51, 0.015, 0.27, 0.04]), "Remove panel"
+        )
+        variable.ax.set_position([0.23, 0.06, 0.57, 0.04])
+        self._desktop_panel_target = panel_target
+        self._desktop_add_panel = add_panel
+        self._desktop_remove_panel = remove_panel
         burst = TextBox(
             self.figure.add_axes([0.32, 0.30, 0.12, 0.04]),
             "Burst ",
@@ -1203,12 +1477,12 @@ class DatasetPlot:
         )
 
         def move(step: int) -> None:
-            if self.model.observation_index is not None:
+            if self._navigation_model.observation_index is not None:
                 index = max(
                     0,
                     min(
-                        len(self.model.observation_labels) - 1,
-                        self.model.observation_index + step,
+                        len(self._navigation_model.observation_labels) - 1,
+                        self._navigation_model.observation_index + step,
                     ),
                 )
                 self._apply("set_observation_index", index)
@@ -1226,7 +1500,7 @@ class DatasetPlot:
                     last.on_clicked(
                         lambda _: self._apply(
                             "set_observation_index",
-                            len(self.model.observation_labels) - 1,
+                            len(self._navigation_model.observation_labels) - 1,
                         )
                     ),
                 ),
@@ -1300,7 +1574,7 @@ class DatasetPlot:
         def choose_observation(_event: Any) -> None:
             labels = tuple(
                 f"{i + 1}: {label}"
-                for i, label in enumerate(self.model.observation_labels)
+                for i, label in enumerate(self._navigation_model.observation_labels)
             )
             open_choices(
                 labels, lambda index: self._apply("set_observation_index", index)
@@ -1311,12 +1585,45 @@ class DatasetPlot:
 
             options = _variable_options(self.model)
             labels = tuple(options)
-            open_choices(
-                labels,
-                lambda index: self._apply(
-                    "set_display_selection", *options[labels[index]]
-                ),
+
+            def select(index: int) -> None:
+                variable, component = options[labels[index]]
+                if self._comparison is None and component in {"amplitude_phase", "iq"}:
+                    self._apply("set_display_selection", variable, component)
+                else:
+                    self._select_panel(self._desktop_panel_index, variable, component)
+
+            open_choices(labels, select)
+
+        def choose_panel(_event: Any) -> None:
+            selections = self._panel_selections()
+            labels = tuple(
+                f"Panel {index + 1}: {variable or 'Choose variable'}"
+                + (f" ({component})" if component else "")
+                for index, (variable, component) in enumerate(selections)
             )
+
+            def select(index: int) -> None:
+                self._desktop_panel_index = index
+                self._sync_desktop_controls()
+                self.figure.canvas.draw_idle()
+
+            open_choices(labels, select)
+
+        def add_variable(_event: Any) -> None:
+            self._add_panel()
+            self._desktop_panel_index = len(self._panel_selections()) - 1
+            self._sync_desktop_controls()
+            choose_variable(_event)
+
+        def remove_variable(_event: Any) -> None:
+            if len(self._panel_selections()) <= 1:
+                return
+            self._remove_panel(self._desktop_panel_index)
+            self._desktop_panel_index = min(
+                self._desktop_panel_index, len(self._panel_selections()) - 1
+            )
+            self._sync_desktop_controls()
 
         def select_burst(value: str) -> None:
             matches = [
@@ -1340,6 +1647,9 @@ class DatasetPlot:
             [
                 (observation_choice, observation_choice.on_clicked(choose_observation)),
                 (variable, variable.on_clicked(choose_variable)),
+                (panel_target, panel_target.on_clicked(choose_panel)),
+                (add_panel, add_panel.on_clicked(add_variable)),
+                (remove_panel, remove_panel.on_clicked(remove_variable)),
                 (burst, burst.on_submit(select_burst)),
                 (reference, reference.on_clicked(change_reference)),
             ]
@@ -1352,6 +1662,9 @@ class DatasetPlot:
             previous,
             following,
             variable,
+            panel_target,
+            add_panel,
+            remove_panel,
             burst,
             reference,
         ]
@@ -1394,8 +1707,8 @@ class DatasetPlot:
         display_button.ax.set_position([0.27, 0.36, 0.21, 0.04])
         figure_button.ax.set_position([0.50, 0.36, 0.21, 0.04])
         export_button.ax.set_position([0.73, 0.36, 0.21, 0.04])
-        burst.ax.set_position([0.18, 0.045, 0.26, 0.04])
-        reference.ax.set_position([0.53, 0.045, 0.27, 0.04])
+        burst.ax.set_position([0.18, 0.115, 0.26, 0.04])
+        reference.ax.set_position([0.53, 0.115, 0.27, 0.04])
         self._desktop_tabs = {
             "observation": observation_button,
             "display": display_button,
@@ -1419,13 +1732,14 @@ class DatasetPlot:
             self._controls.extend(controls)
 
             def selected(i: int = index) -> Any:
-                frames = tuple(getattr(self.model, "frames", ()))
-                return frames[i] if i < len(frames) else None
+                frames = self._frames()
+                target = self._desktop_display_index(i)
+                return frames[target] if target < len(frames) else None
 
             def palette_click(_event: Any, i: int = index) -> None:
                 frame = selected(i)
                 if frame is not None:
-                    self._open_palette_browser(component=frame.component)
+                    self._open_palette_browser(panel=self._desktop_display_index(i))
 
             def reverse_click(_event: Any, i: int = index) -> None:
                 frame = selected(i)
@@ -1438,16 +1752,22 @@ class DatasetPlot:
                     entry = favorites(frame.role, component=frame.component)[0]
                     family, name, reversed_ = entry.family, entry.name, False
                 self.set_palette(
-                    family, name, reverse=not reversed_, component=frame.component
+                    family,
+                    name,
+                    reverse=not reversed_,
+                    panel=self._desktop_display_index(i),
                 )
 
             def mode_click(_event: Any, i: int = index) -> None:
                 frame = selected(i)
                 if frame is not None:
-                    current = self.model.scale_mode_for(frame.component)
+                    current = self._panel_scale_mode(
+                        self._desktop_display_index(i), frame
+                    )
                     self._apply(
                         "set_scale_mode",
                         "per_frame" if current == "locked" else "locked",
+                        panel=self._desktop_display_index(i),
                         component=frame.component,
                     )
 
@@ -1461,6 +1781,7 @@ class DatasetPlot:
                         "set_limits",
                         float(fields[3].text),
                         float(fields[4].text),
+                        panel=self._desktop_display_index(i),
                         component=frame.component,
                     )
                 except ValueError:
@@ -1470,7 +1791,11 @@ class DatasetPlot:
             def reset_click(_event: Any, i: int = index) -> None:
                 frame = selected(i)
                 if frame is not None:
-                    self._apply("reset_limits", component=frame.component)
+                    self._apply(
+                        "reset_limits",
+                        panel=self._desktop_display_index(i),
+                        component=frame.component,
+                    )
 
             for control, callback in (
                 (palette, palette_click),
@@ -1490,6 +1815,9 @@ class DatasetPlot:
                 last,
                 observation_choice,
                 variable,
+                panel_target,
+                add_panel,
+                remove_panel,
                 burst,
                 reference,
             ],
@@ -1509,7 +1837,7 @@ class DatasetPlot:
         def show_menu(name: str) -> None:
             self._desktop_menu = None if self._desktop_menu == name else name
             self.figure.subplots_adjust(
-                bottom=0.16 if self._desktop_menu is None else 0.50
+                bottom=0.16 if self._desktop_menu is None else 0.40
             )
             for menu_name, controls in menus.items():
                 for control in controls:
@@ -1637,7 +1965,7 @@ class DatasetPlot:
             "close_event", close_browser
         )
 
-    def _open_palette_browser(self, *, component: str | None = None) -> None:
+    def _open_palette_browser(self, *, panel: int = 0) -> None:
         """Open a backend-neutral, directly selectable palette catalog."""
         import matplotlib.pyplot as plt
         from matplotlib.widgets import Button, TextBox
@@ -1651,17 +1979,12 @@ class DatasetPlot:
         entries = catalog()
         families = ("All", *sorted({entry.family for entry in entries}))
         categories = ("All", *sorted({entry.category for entry in entries}))
-        frames = tuple(
-            getattr(self.model, "frames", ())
-            or ((self.model.current,) if self.model.current is not None else ())
-        )
-        components = tuple(getattr(frame, "component", None) for frame in frames) or (
-            None,
-        )
+        selections = self._panel_selections()
+        panels = tuple(range(len(selections)))
         selection = {
             "family": 0,
             "category": 0,
-            "component": components.index(component) if component in components else 0,
+            "panel": min(panel, len(panels) - 1),
             "page": 0,
         }
         search = TextBox(figure.add_axes([0.18, 0.91, 0.75, 0.05]), "Search ")
@@ -1704,9 +2027,16 @@ class DatasetPlot:
                     )
             family.label.set_text("Source: " + family_name)
             category.label.set_text("Category: " + category_name)
-            panel.label.set_text(
-                "Panel: " + (components[selection["component"]] or "primary")
-            )
+            selected_index = selection["panel"]
+            variable, component = selections[selected_index]
+            if self._comparison is None:
+                panel_label = f"Panel: {component or 'primary'}"
+            else:
+                label = variable or "Choose variable"
+                panel_label = f"Panel {selected_index + 1}: {label}"
+                if component:
+                    panel_label += f" ({component})"
+            panel.label.set_text(panel_label)
             status.set_text(
                 f"{len(matches)} maps · page {selection['page'] + 1} / {max_page + 1}"
             )
@@ -1727,13 +2057,13 @@ class DatasetPlot:
                 self.set_palette(
                     entry.family,
                     entry.name,
-                    component=components[selection["component"]],
+                    panel=selection["panel"],
                 )
 
         search.on_submit(lambda _: (selection.update(page=0), refresh()))
         family.on_clicked(lambda _: cycle("family", families))
         category.on_clicked(lambda _: cycle("category", categories))
-        panel.on_clicked(lambda _: cycle("component", components))
+        panel.on_clicked(lambda _: cycle("panel", panels))
         previous.on_clicked(lambda _: move(-1))
         following.on_clicked(lambda _: move(1))
         for index, button in enumerate(choices):
@@ -1749,20 +2079,44 @@ class DatasetPlot:
         }:
             figure.show()
 
+    def _desktop_display_index(self, index: int) -> int:
+        """Map the display controls to a panel when there are many panels."""
+        if len(self._frames()) > 2 and index == 0:
+            return self._desktop_panel_index
+        return index
+
+    def _panel_scale_mode(self, index: int, frame: Any) -> str:
+        """Return the scale mode for a displayed panel."""
+        if self._comparison is not None:
+            return self._comparison.scale_mode_for(index)
+        return self.model.scale_mode_for(frame.component)
+
     def _sync_desktop_controls(self) -> None:
         """Synchronize positional navigation and menu visibility."""
         if not hasattr(self, "_desktop_selectors"):
             return
         variable, burst, reference = self._desktop_selectors
         active = self._desktop_menu == "observation"
-        labels = self.model.observation_labels
+        labels = self._navigation_model.observation_labels
         for control in self._desktop_menus["observation"]:
             _set_control_visible(control, active and bool(labels))
         _set_control_visible(variable, active)
         from faninsar.plotting.viewer.explorer import _variable_options
 
         options = _variable_options(self.model)
-        selected = (self.model.variable, getattr(self.model, "component", None))
+        selections = self._panel_selections()
+        self._desktop_panel_index = min(self._desktop_panel_index, len(selections) - 1)
+        selected = selections[self._desktop_panel_index]
+        self._desktop_panel_target.label.set_text(
+            f"Panel {self._desktop_panel_index + 1}"
+        )
+        for control in (
+            self._desktop_panel_target,
+            self._desktop_add_panel,
+            self._desktop_remove_panel,
+        ):
+            _set_control_visible(control, active)
+        self._desktop_remove_panel.set_active(active and len(selections) > 1)
         label = next(
             (name for name, value in options.items() if value == selected), None
         )
@@ -1779,7 +2133,7 @@ class DatasetPlot:
         _set_control_visible(burst, active and bool(self.model.burst_labels))
         _set_control_visible(reference, active and self.model.reference_enabled)
         self._desktop_count.set_visible(active and bool(labels))
-        index = self.model.observation_index or 0
+        index = self._navigation_model.observation_index or 0
         self._desktop_count.set_text(
             f"{index + 1} / {len(labels)}" if labels else "0 / 0"
         )
@@ -1798,7 +2152,7 @@ class DatasetPlot:
         slider = self._desktop_slider
         slider.set_active(active and len(labels) > 1)
         slider.ax.set_alpha(1.0 if len(labels) > 1 else 0.35)
-        tab_y = 0.34 if self._desktop_menu is not None else 0.025
+        tab_y = 0.29 if self._desktop_menu is not None else 0.025
         for i, (name, button) in enumerate(self._desktop_tabs.items()):
             button.ax.set_position([0.04 + i * 0.23, tab_y, 0.21, 0.04])
             chosen = name == self._desktop_menu
@@ -1813,34 +2167,45 @@ class DatasetPlot:
             slider.set_val(index)
         finally:
             self._syncing = False
-        frames = tuple(getattr(self.model, "frames", ()))
+        frames = self._frames()
         display = self._desktop_menu == "display"
         for i, (controls, title) in enumerate(self._desktop_components):
-            visible = display and i < len(frames)
+            panel_index = self._desktop_display_index(i)
+            visible = (
+                display
+                and panel_index < len(frames)
+                and frames[panel_index] is not None
+                and (len(frames) <= 2 or i == 0)
+            )
             title.set_visible(visible)
             for control in controls:
                 _set_control_visible(control, visible)
-            if i >= len(frames):
+            if not visible:
                 continue
-            frame = frames[i]
-            bounds = self.axes[i].get_position()
+            frame = frames[panel_index]
+            bounds = self.axes[panel_index].get_position()
             left, width = bounds.x0, bounds.width
-            title.set_position((left, 0.285))
-            title.set_text(frame.component or frame.variable)
+            if len(frames) > 2:
+                left, width = 0.12, 0.76
+            title.set_position((left, 0.255))
+            title.set_text(
+                f"Panel {panel_index + 1}: {frame.variable}"
+                + (f" ({frame.component})" if frame.component else "")
+            )
             boxes = (
-                (0, 0.23, 0.33),
-                (0.35, 0.23, 0.22),
-                (0.59, 0.23, 0.41),
-                (0.16, 0.155, 0.30),
-                (0.66, 0.155, 0.30),
-                (0.08, 0.085, 0.38),
-                (0.54, 0.085, 0.38),
+                (0, 0.205, 0.33),
+                (0.35, 0.205, 0.22),
+                (0.59, 0.205, 0.41),
+                (0.16, 0.14, 0.30),
+                (0.66, 0.14, 0.30),
+                (0.08, 0.075, 0.38),
+                (0.54, 0.075, 0.38),
             )
             for control, (x, y, w) in zip(controls, boxes, strict=True):
                 control.ax.set_position([left + x * width, y, w * width, 0.04])
             controls[2].label.set_text(
                 "Locked"
-                if self.model.scale_mode_for(frame.component) == "locked"
+                if self._panel_scale_mode(panel_index, frame) == "locked"
                 else "Per frame"
             )
             if not controls[3].capturekeystrokes:
@@ -1902,7 +2267,9 @@ class DatasetPlot:
             for control in self._palette_browser_controls:
                 control.disconnect_events()
             plt.close(self._palette_browser)
-        if hasattr(self.model, "close"):
+        if self._comparison is not None:
+            self._comparison.close()
+        elif hasattr(self.model, "close"):
             self.model.close()
         if not self._owns_figure:
             if self.image is not None:

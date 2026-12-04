@@ -250,7 +250,13 @@ viewer are local to that viewer. The ``FanInSAR[notebook]`` extra installs
 ipympl for qualified notebook Matplotlib interactions.
 
 Run ``%matplotlib widget`` before plotting to activate the native ipympl
-canvas; the viewer uses it when already active. With the inline backend and
+canvas; the viewer uses it when already active. Its Matplotlib toolbar provides
+Home, Back, Forward, Pan, Zoom and Save without requiring PyQt. The notebook
+viewer has an Add variable button above the image and a Variable selector for
+each panel; Remove closes a panel when more than one is present. Empty panels
+do not read a raster until a variable is selected. Panels share observation
+navigation, while Display controls set each panel's colors and scale. Panels
+on the same grid share spatial navigation. Wide views scroll horizontally. With the inline backend and
 ipywidgets available, the viewer supplies controls and a PNG preview; a
 headless environment without widgets produces a static figure. To use native
 xarray plotting and obtain its Matplotlib artist, explicitly convert the managed

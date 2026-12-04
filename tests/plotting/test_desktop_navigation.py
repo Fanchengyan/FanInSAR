@@ -74,8 +74,8 @@ def test_desktop_positional_navigation_tabs_and_component_columns():
             axis = plot.axes[i].get_position()
             assert abs(controls[0].ax.get_position().x0 - axis.x0) < 1e-6
         left, right = plot._desktop_components
-        assert left[1].get_text() == "real"
-        assert right[1].get_text() == "imag"
+        assert left[1].get_text() == "Panel 1: slc (real)"
+        assert right[1].get_text() == "Panel 2: slc (imag)"
         _click(right[0][1])
         assert plot.images[0].get_cmap().name != plot.images[1].get_cmap().name
         assert plot.images[0].get_clim() == plot.images[1].get_clim()
@@ -165,5 +165,54 @@ def test_desktop_singleton_navigation_and_colorbar_clearance():
         for control in (plot._desktop_selectors[1], plot._desktop_selectors[2]):
             assert control in plot._desktop_menus["observation"]
             assert control not in plot._desktop_menus["display"]
+    finally:
+        plot.close()
+
+
+def test_desktop_add_select_and_remove_panel():
+    """Panel controls target independent variables and keep navigation shared."""
+    ds = SceneDataset.from_dataset(
+        xr.Dataset(
+            {
+                "amplitude": (
+                    ("dates", "y", "x"),
+                    np.broadcast_to(np.array([1.0, 2.0])[:, None, None], (2, 4, 5)),
+                ),
+                "coherence": (
+                    ("dates", "y", "x"),
+                    np.broadcast_to(np.array([0.5, 0.7])[:, None, None], (2, 4, 5)),
+                ),
+            },
+            coords={"dates": [1, 2]},
+        )
+    )
+    plot = DatasetPlot(FrameModel(ds, variable="amplitude"), interactive=False)
+    plot._make_desktop_controls()
+    try:
+        assert plot.figure.subplotpars.bottom == 0.40
+        _click(plot._desktop_add_panel)
+        labels = [c.label.get_text() for c in plot._observation_browser_controls[:10]]
+        _click(plot._observation_browser_controls[labels.index("coherence")])
+        assert plot._panel_selections() == [("amplitude", None), ("coherence", None)]
+        _click(plot._desktop_navigation[2])
+        assert plot._navigation_model.observation_index == 1
+        np.testing.assert_allclose(plot._frames()[0].values, 2.0)
+        np.testing.assert_allclose(plot._frames()[1].values, 0.7)
+        _click(plot._desktop_tabs["display"])
+        assert [title.get_text() for _, title in plot._desktop_components] == [
+            "Panel 1: amplitude",
+            "Panel 2: coherence",
+        ]
+        _, second_controls = [item[0] for item in plot._desktop_components]
+        second_controls[3].set_val("0.1")
+        second_controls[4].set_val("0.9")
+        _click(second_controls[5])
+        assert plot.images[1].get_clim() == (0.1, 0.9)
+        assert plot.images[0].get_clim() != (0.1, 0.9)
+        _click(second_controls[1])
+        assert plot.images[0].get_cmap().name != plot.images[1].get_cmap().name
+        _click(plot._desktop_tabs["observation"])
+        _click(plot._desktop_remove_panel)
+        assert plot._panel_selections() == [("amplitude", None)]
     finally:
         plot.close()
