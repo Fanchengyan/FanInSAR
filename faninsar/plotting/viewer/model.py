@@ -80,6 +80,7 @@ class FrameModel:
         ]
         | None = None,
         full_resolution: bool = False,
+        _defer_render: bool = False,
     ) -> None:
         """Initialize selection, reference and scale state."""
         from faninsar.data.reference import resolve_ref_points_argument
@@ -163,10 +164,11 @@ class FrameModel:
         self._reference_status: str | None = None
         if self.variable:
             self._select_variable(self.variable)
-            try:
-                self._render()
-            except ValueError as error:
-                self.error = str(error)
+            if not _defer_render:
+                try:
+                    self._render()
+                except ValueError as error:
+                    self.error = str(error)
         else:
             self.error = "No eligible spatial raster with y and x dimensions"
 
@@ -1686,3 +1688,250 @@ class ComparisonModel:
             state = self._state(panel)
             state.manual = state.automatic = None
         self.refresh(indices=self._matching(index))
+
+
+class MultiLookComparison(ComparisonModel):
+    """Coordinate one scalar-grid frame model per comparison panel."""
+
+    def __init__(
+        self, model: FrameModel, inventory: Any, options: dict[str, Any]
+    ) -> None:
+        """Initialize independent panel models for the selected inventory."""
+        super().__init__(model)
+        self.inventory = inventory
+        self.looks = tuple(inventory._faninsar_look_leaves)
+        self.panel_looks = [self.looks[0]]
+        self.models = [model]
+        self.options = options
+        self._grid_cache: dict[object, Any] = {}
+        if model._complex_cache is not None:
+            self._grid_cache[(self.looks[0], *model._complex_cache[0])] = (
+                model._complex_cache
+            )
+        if "pairs" in inventory.coords:
+            labels = tuple(inventory.coords["pairs"].values)
+            current = self.observation
+            self.observation_labels = labels
+            self.observation_index = next(
+                (i for i, label in enumerate(labels) if label == current),
+                0 if labels else None,
+            )
+            self.observation = (
+                labels[self.observation_index]
+                if self.observation_index is not None
+                else None
+            )
+
+    def panel_model(self, index: int) -> FrameModel:
+        """Return the scalar-grid model for a panel."""
+        return self.models[index]
+
+    def _new_model(self, look: object) -> FrameModel:
+        model = FrameModel(
+            self.inventory.sel(looks=look), _defer_render=True, **self.options
+        )
+        model._comparison_cache_enabled = True
+        for candidate_look, candidate in zip(
+            self.panel_looks, self.models, strict=True
+        ):
+            if candidate_look == look:
+                model._component_limits = candidate._component_limits
+                model._component_modes = candidate._component_modes
+                break
+        return model
+
+    def add_panel(
+        self, variable: str = "", component: Any = None, *, index: int | None = None
+    ) -> None:
+        """Add a pending or configured panel."""
+        if index is None:
+            index = len(self.panels)
+        model = self._new_model(self.looks[0])
+        self.panels.insert(index, PanelSelection(variable, component))
+        self.panel_looks.insert(index, self.looks[0])
+        model.reference_policy = self.model.reference_policy
+        model.reference_enabled = self.model.reference_enabled
+        self.models.insert(index, model)
+        if variable:
+            self.refresh(indices={index})
+
+    def remove_panel(self, index: int) -> None:
+        """Remove a panel and release its model."""
+        if len(self.panels) == 1:
+            msg = "at least one comparison panel is required"
+            logger.error("%s", msg)
+            raise ValueError(msg)
+        model = self.models.pop(index)
+        if model is not self.model:
+            model.close()
+        self.panel_looks.pop(index)
+        self.panels.pop(index)
+
+    def set_looks(self, index: int, look: object) -> None:
+        """Change one panel's native look grid without affecting other panels."""
+        if look not in self.looks:
+            msg = f"Unknown looks grid: {look}"
+            logger.error("%s", msg)
+            raise ValueError(msg)
+        if self.panel_looks[index] == look:
+            return
+        old = self.models[index]
+        replacement = self._new_model(look)
+        replacement.reference_policy = old.reference_policy
+        replacement.reference_enabled = old.reference_enabled
+        if old is not self.model:
+            old.close()
+        self.models[index] = replacement
+        self.panel_looks[index] = look
+        self.panels[index].frame = None
+        self.panels[index].error = None
+        if self.panels[index].variable:
+            self.refresh(indices={index})
+
+    def set_selection(self, index: int, variable: str, component: Any) -> None:
+        """Select a panel variable and projection."""
+        if variable not in self.models[index].variables:
+            msg = f"Unknown gridded variable: {variable}"
+            logger.error("%s", msg)
+            raise ValueError(msg)
+        panel = self.panels[index]
+        panel.variable, panel.component = variable, component
+        panel.frame, panel.error = None, None
+        self.refresh(indices={index})
+
+    def set_pair(self, index: int, variable: str, first: Any, second: Any) -> None:
+        """Display two projections on the same look."""
+        self.set_selection(index, variable, first)
+        self.add_panel(index=index + 1)
+        self.set_looks(index + 1, self.panel_looks[index])
+        self.set_selection(index + 1, variable, second)
+
+    def refresh(
+        self, *, skip_static: bool = False, indices: set[int] | None = None
+    ) -> None:
+        """Render selected panels using their own native grid."""
+        for index, (panel, model) in enumerate(
+            zip(self.panels, self.models, strict=True)
+        ):
+            if (indices is not None and index not in indices) or not panel.variable:
+                continue
+            if panel.variable not in model.variables:
+                panel.frame, panel.error = (
+                    None,
+                    f"{panel.variable} is unavailable on this looks grid",
+                )
+                continue
+            model._select_variable(panel.variable)
+            model.component = panel.component
+            if (
+                skip_static
+                and model.observation_axis is None
+                and panel.frame is not None
+            ):
+                continue
+            if model.observation_axis:
+                # Resolve the nth occurrence, not just the label, for duplicate pairs.
+                occurrence = sum(
+                    label == self.observation
+                    for label in self.observation_labels[: self.observation_index or 0]
+                )
+                matches = [
+                    i
+                    for i, label in enumerate(model.observation_labels)
+                    if label == self.observation
+                ]
+                if (
+                    occurrence >= len(matches)
+                    or not model._availability[matches[occurrence]]
+                ):
+                    panel.frame, panel.error = (
+                        None,
+                        "Selected observation is unavailable on this looks grid",
+                    )
+                    continue
+                model.observation_index = matches[occurrence]
+                model.observation = self.observation
+            original = self.model
+            self.model = model
+            try:
+                self._load_scale(panel)
+                cache_key = (
+                    self.panel_looks[index],
+                    panel.variable,
+                    model.observation_index,
+                    model.burst,
+                    model.full_resolution,
+                    model.reference_policy,
+                    model.reference_enabled,
+                )
+                model._complex_cache = self._grid_cache.get(cache_key)
+                panel.frame = model._render()
+                panel.error = model.error
+                if model._complex_cache is not None:
+                    self._grid_cache[cache_key] = model._complex_cache
+                self._save_scale(panel)
+            except ValueError as error:
+                panel.frame, panel.error = None, str(error)
+            finally:
+                self.model = original
+
+    def set_observation_index(self, index: int) -> None:
+        """Navigate by position while bounding cached frames."""
+        if index != self.observation_index:
+            self._grid_cache.clear()
+        super().set_observation_index(index)
+
+    def set_reference_policy(self, policy: Any) -> None:
+        """Set the shared reference policy on every grid."""
+        if policy not in ("common", "per_image"):
+            msg = "reference policy must be common or per_image"
+            logger.error("%s", msg)
+            raise ValueError(msg)
+        self.model.reference_policy = policy
+        for model in self.models:
+            model.reference_policy = policy
+            model._complex_cache = None
+        self.refresh()
+
+    def _matching(self, index: int) -> set[int]:
+        """Link I/Q controls only on the same native grid."""
+        return {
+            i
+            for i in super()._matching(index)
+            if self.panel_looks[i] == self.panel_looks[index]
+        }
+
+    def _with_model(self, index: int, method: str, *args: Any) -> Any:
+        original = self.model
+        self.model = self.models[index]
+        try:
+            return getattr(super(), method)(index, *args)
+        finally:
+            self.model = original
+
+    def scale_mode_for(self, index: int) -> Any:
+        """Return the scale policy of a panel."""
+        return self._with_model(index, "scale_mode_for")
+
+    def set_scale_mode(self, index: int, mode: Any) -> None:
+        """Set the scale policy of a panel."""
+        self._with_model(index, "set_scale_mode", mode)
+
+    def set_limits(self, index: int, vmin: float, vmax: float) -> None:
+        """Set the display limits of a panel."""
+        self._with_model(index, "set_limits", vmin, vmax)
+
+    def reset_limits(self, index: int) -> None:
+        """Reset the display limits of a panel."""
+        self._with_model(index, "reset_limits")
+
+    def close(self) -> None:
+        """Release all panel models."""
+        for model in self.models:
+            model.close()
+        if self.model not in self.models:
+            self.model.close()
+        self._cache.clear()
+        self._grid_cache.clear()
+        for panel in self.panels:
+            panel.frame = None
