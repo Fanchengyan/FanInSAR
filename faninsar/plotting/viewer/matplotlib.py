@@ -107,9 +107,30 @@ class DatasetPlot:
     ) -> None:
         """Create a plot for the model's currently selected frame."""
         self.model = model
+        inventory = kwargs.pop("_looks_inventory", None)
+        model_options = kwargs.pop("_looks_model_options", {})
+        unavailable_selection = kwargs.pop("_unavailable_selection", None)
         self._comparison = None
+        if inventory is not None:
+            from .model import MultiLookComparison
+
+            self._comparison = MultiLookComparison(model, inventory, model_options)
+            if unavailable_selection is not None:
+                panel = self._comparison.panels[0]
+                panel.variable, panel.component = unavailable_selection
+                self._comparison.refresh(indices={0})
+            for frame in model.frames[1:]:
+                self._comparison.add_panel()
+                panel = self._comparison.panels[-1]
+                panel.variable, panel.component, panel.frame = (
+                    frame.variable,
+                    frame.component,
+                    frame,
+                )
         self._linking_axes = False
-        self._initial_variable = model.variable
+        self._initial_variable = (
+            unavailable_selection[0] if unavailable_selection else model.variable
+        )
         self._closed = False
         self._markers: list[Any] = []
         self._controls: list[Any] = []
@@ -240,6 +261,8 @@ class DatasetPlot:
             lo = frame.vmin if self._limits[0] is None else self._limits[0]
             hi = frame.vmax if self._limits[1] is None else self._limits[1]
             frame = self.model.set_limits(lo, hi)
+            if self._comparison is not None:
+                self._comparison.panels[0].frame = frame
         self._panel_states = []
         self.axes = (self.ax,)
         self.images = ()
@@ -505,6 +528,13 @@ class DatasetPlot:
     def _draw_frame(self, frame: Any) -> None:
         """Update owned artists using only a frame already loaded by the model."""
         if frame is None:
+            if hasattr(self._comparison, "panel_looks"):
+                if self.image is not None:
+                    self.image.remove()
+                    self.image = None
+                if self.hist_colorbar is not None:
+                    self.hist_colorbar.remove()
+                    self.hist_colorbar = None
             if self.image is not None:
                 self.image.set_data(np.full((1, 1), np.nan))
             if self.hist_colorbar is not None:
@@ -1010,11 +1040,23 @@ class DatasetPlot:
 
         def make_panel_controls(index: int) -> None:
             variable = widgets.Dropdown(description="Variable")
+            looks = (
+                widgets.Dropdown(description="Looks")
+                if hasattr(self._comparison, "looks")
+                else None
+            )
+            if looks is not None:
+                watch(
+                    looks,
+                    lambda c: None
+                    if self._syncing or c["new"] is None
+                    else self._apply("set_looks", index, c["new"]),
+                )
             remove = widgets.Button(
                 description="Remove", layout=widgets.Layout(width="90px")
             )
             selector = widgets.HBox(
-                [variable, remove],
+                ([looks] if looks is not None else []) + [variable, remove],
                 layout=widgets.Layout(min_width="280px", flex="1 0 280px"),
             )
             variable.layout.width = "100%"
@@ -1085,6 +1127,7 @@ class DatasetPlot:
                 "box": box,
                 "selector": selector,
                 "variable": variable,
+                "looks": looks,
                 "remove": remove,
                 "title": title,
                 "family": family,
@@ -1340,10 +1383,20 @@ class DatasetPlot:
                 c["selector"] for c in visible_controls
             )
             self._display_controls.children = tuple(c["box"] for c in visible_controls)
-            for controls, (name, component) in zip(
-                visible_controls, selections, strict=True
+            for index, (controls, (name, component)) in enumerate(
+                zip(visible_controls, selections, strict=True)
             ):
-                choices = self._variable_choices
+                if controls["looks"] is not None:
+                    controls["looks"].options = [
+                        (str(look), look) for look in self._comparison.looks
+                    ]
+                    controls["looks"].value = self._comparison.panel_looks[index]
+                    choices = _variable_options(
+                        self._comparison.panel_model(index),
+                        single_panel=not self._owns_figure,
+                    )
+                else:
+                    choices = self._variable_choices
                 controls["variable"].options = [
                     ("Select variable", None),
                     *choices.items(),
@@ -1525,6 +1578,12 @@ class DatasetPlot:
         self._desktop_count = count
         variable = Button(self.figure.add_axes([0.12, 0.115, 0.68, 0.045]), "Variable")
         self._desktop_variable = variable
+        looks = (
+            Button(self.figure.add_axes([0.23, 0.06, 0.22, 0.04]), "Looks")
+            if hasattr(self._comparison, "looks")
+            else None
+        )
+        self._desktop_looks = looks
         self._desktop_panel_index = 0
         panel_target = Button(self.figure.add_axes([0.04, 0.06, 0.17, 0.04]), "Panel 1")
         add_panel = Button(
@@ -1533,7 +1592,9 @@ class DatasetPlot:
         remove_panel = Button(
             self.figure.add_axes([0.51, 0.015, 0.27, 0.04]), "Remove panel"
         )
-        variable.ax.set_position([0.23, 0.06, 0.57, 0.04])
+        variable.ax.set_position(
+            [0.46, 0.06, 0.34, 0.04] if looks is not None else [0.23, 0.06, 0.57, 0.04]
+        )
         self._desktop_panel_target = panel_target
         self._desktop_add_panel = add_panel
         self._desktop_remove_panel = remove_panel
@@ -1654,7 +1715,12 @@ class DatasetPlot:
         def choose_variable(_event: Any) -> None:
             from faninsar.plotting.viewer.explorer import _variable_options
 
-            options = _variable_options(self.model)
+            panel_model = (
+                self._comparison.panel_model(self._desktop_panel_index)
+                if hasattr(self._comparison, "panel_model")
+                else self.model
+            )
+            options = _variable_options(panel_model)
             labels = tuple(options)
 
             def select(index: int) -> None:
@@ -1665,6 +1731,18 @@ class DatasetPlot:
                     self._select_panel(self._desktop_panel_index, variable, component)
 
             open_choices(labels, select)
+
+        def choose_looks(_event: Any) -> None:
+            choices = self._comparison.looks
+            open_choices(
+                tuple(map(str, choices)),
+                lambda index: self._apply(
+                    "set_looks", self._desktop_panel_index, choices[index]
+                ),
+            )
+
+        if looks is not None:
+            self._callback_ids.append((looks, looks.on_clicked(choose_looks)))
 
         def choose_panel(_event: Any) -> None:
             selections = self._panel_selections()
@@ -1738,6 +1816,7 @@ class DatasetPlot:
             remove_panel,
             burst,
             reference,
+            *([looks] if looks is not None else []),
         ]
         display_button = Button(
             self.figure.add_axes([0.04, 0.38, 0.18, 0.04]), "Display"
@@ -1886,6 +1965,7 @@ class DatasetPlot:
                 last,
                 observation_choice,
                 variable,
+                *([looks] if looks is not None else []),
                 panel_target,
                 add_panel,
                 remove_panel,
@@ -2174,7 +2254,20 @@ class DatasetPlot:
         _set_control_visible(variable, active)
         from faninsar.plotting.viewer.explorer import _variable_options
 
-        options = _variable_options(self.model)
+        self._desktop_panel_index = min(
+            self._desktop_panel_index, len(self._panel_selections()) - 1
+        )
+        panel_model = (
+            self._comparison.panel_model(self._desktop_panel_index)
+            if hasattr(self._comparison, "panel_model")
+            else self.model
+        )
+        options = _variable_options(panel_model)
+        if self._desktop_looks is not None:
+            _set_control_visible(self._desktop_looks, active)
+            self._desktop_looks.label.set_text(
+                str(self._comparison.panel_looks[self._desktop_panel_index])
+            )
         selections = self._panel_selections()
         self._desktop_panel_index = min(self._desktop_panel_index, len(selections) - 1)
         selected = selections[self._desktop_panel_index]
@@ -2471,6 +2564,18 @@ def plot_dataset(
     """
     from .model import FrameModel
 
+    inventory = None
+    leaves = getattr(dataset, "_faninsar_look_leaves", None)
+    if leaves is not None and len(leaves) > 1:
+        inventory = dataset
+        dataset = dataset.sel(looks=next(iter(leaves)))
+    unavailable_selection = None
+    if inventory is not None and variable is not None and variable not in dataset:
+        for look in leaves:
+            leaf = inventory.sel(looks=look)
+            if variable in leaf and {"y", "x"}.issubset(leaf[variable].dims):
+                unavailable_selection = (variable, component)
+                break
     names = (variable,) if variable is not None else tuple(dataset.data_vars)
     if len(names) == 1 and names[0] in dataset.data_vars:
         array = dataset[names[0]]
@@ -2484,14 +2589,24 @@ def plot_dataset(
             ):
                 display_name = None
             return ProfilePlot(array, display_name=display_name, **kwargs)
+    model = FrameModel(
+        dataset,
+        variable=None if unavailable_selection else variable,
+        ref_points=ref_points,
+        component=component,
+        full_resolution=full_resolution,
+        _defer_render=unavailable_selection is not None,
+    )
+    if unavailable_selection is not None:
+        model.error = f"{variable} is unavailable on this looks grid"
     return DatasetPlot(
-        FrameModel(
-            dataset,
-            variable=variable,
-            ref_points=ref_points,
-            component=component,
-            full_resolution=full_resolution,
-        ),
+        model,
         interactive=interactive,
+        _looks_inventory=inventory if kwargs.get("ax") is None else None,
+        _unavailable_selection=unavailable_selection,
+        _looks_model_options={
+            "ref_points": ref_points,
+            "full_resolution": full_resolution,
+        },
         **kwargs,
     )

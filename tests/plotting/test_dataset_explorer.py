@@ -755,8 +755,8 @@ def test_colorbar_endpoint_overflow_indicators_change_without_renderer_growth():
         viewer.close()
 
 
-def test_public_multilook_titles_show_observation_and_variable(tmp_path):
-    """Both viewers keep grid metadata out of the figure title."""
+def _public_multilook_inventory(tmp_path, *, extra_pair=False):
+    """Create two committed grids with distinct native samples and support."""
     from faninsar.io.storage.ifg_store import write_ifg_artifact
     from tests.stack.test_indexed_stack import _stack_with_ifg
 
@@ -777,10 +777,73 @@ def test_public_multilook_titles_show_observation_and_variable(tmp_path):
         complex_ifg=np.full((6, 8), 2, dtype=np.complex64),
         valid_mask=np.ones((6, 8), dtype=bool),
     )
-    inventory = stack.interferograms
-    for method in ("plot", "explore"):
-        with pytest.raises(ValueError, match="select one looks grid"):
-            getattr(inventory, method)(ref_points=None)
+    if extra_pair:
+        from faninsar import Pairs
+        from faninsar.io.storage.scene_store import write_scene
+        from faninsar.stack.catalog import SceneCatalog
+        from tests.stack.test_indexed_stack import _S1LocalStack
+
+        day = "20240125"
+        safe = tmp_path / f"S1A_IW_SLC__1SDV_{day}T000000.SAFE"
+        safe.mkdir()
+        third = write_scene(
+            stack.config.work_dir / "coreg" / day,
+            date_id=day,
+            reference_id="20240101",
+            domain="radar",
+            grid_shape=(12, 16),
+            units=[
+                {
+                    "tag": "f0_IW1_b0",
+                    "payload": np.ones((12, 16), np.complex64),
+                    "row_origin": 0,
+                    "col_origin": 0,
+                }
+            ],
+            inputs={"reference": reference.write_id},
+        )
+        write_ifg_artifact(
+            stack.config.work_dir / "ifg" / "ml_1x1" / "20240113_20240125",
+            pair=("20240113", "20240125"),
+            looks=(1, 1),
+            grid_identity=reference.grid_identity,
+            filter_name="none",
+            filter_parameters={},
+            source_manifest_digests={
+                "primary": secondary.write_id,
+                "secondary": third.write_id,
+            },
+            complex_ifg=np.full((12, 16), np.exp(1.1j), dtype=np.complex64),
+            valid_mask=np.ones((12, 16), dtype=bool),
+        )
+        stack = _S1LocalStack(
+            catalog=SceneCatalog.from_paths(sorted(tmp_path.glob("*.SAFE"))),
+            config=stack.config,
+            pairs=Pairs.from_names(["20240101_20240113", "20240113_20240125"]),
+            misreg_pairs=Pairs.from_names([]),
+            reference="20240101",
+        )
+    return stack.interferograms
+
+
+def test_public_multilook_titles_show_observation_and_variable(tmp_path):
+    """Both viewers keep grid metadata out of the figure title."""
+    inventory = _public_multilook_inventory(tmp_path)
+    with pytest.raises(ValueError, match="select one looks grid"):
+        inventory.explore(ref_points=None)
+    plot = inventory.plot(ref_points=None, interactive=False)
+    try:
+        assert plot.model.current.values.shape == (12, 16)
+        assert plot.ax.get_title() == "Wrapped phase | 2024-01-01 to 2024-01-13"
+    finally:
+        plot.close()
+    reordered = inventory.isel(looks=[1, 0])
+    plot = reordered.plot(ref_points=None, interactive=False)
+    try:
+        assert plot.model.current.values.shape == (6, 8)
+        np.testing.assert_allclose(plot.model.current.values, 0)
+    finally:
+        plot.close()
     titles = []
     for looks, shape in (((1, 1), (12, 16)), ((2, 2), (6, 8))):
         leaf = inventory.sel(looks=looks)
@@ -800,6 +863,176 @@ def test_public_multilook_titles_show_observation_and_variable(tmp_path):
             plot.close()
             explorer.close()
     assert titles[0] == titles[1]
+
+
+def test_public_multilook_notebook_panels_select_native_grids(tmp_path, monkeypatch):
+    """Panel look controls keep native frames independent and pending panels lazy."""
+    import IPython.display
+
+    from faninsar.interferograms.layers import ProductLayer
+    from faninsar.plotting.viewer import matplotlib as viewer
+
+    inventory = _public_multilook_inventory(tmp_path)
+    monkeypatch.setattr(viewer, "_notebook", lambda: True)
+    monkeypatch.setattr(IPython.display, "display", lambda *args: None)
+    reads = []
+    original_read = ProductLayer.read
+
+    def record_read(layer, *args, **kwargs):
+        reads.append(layer)
+        return original_read(layer, *args, **kwargs)
+
+    monkeypatch.setattr(ProductLayer, "read", record_read)
+    plot = inventory.plot(variable="wrapped_phase", ref_points=None, interactive=True)
+    try:
+        left = plot._panel_controls[0]
+        assert left["selector"].children.index(left["looks"]) < left[
+            "selector"
+        ].children.index(left["variable"])
+        first_look = left["looks"].value
+        first_image = plot.images[0].get_array().copy()
+        assert first_image.shape == (12, 16)
+        np.testing.assert_allclose(first_image[1:, :], 0.7, rtol=1e-5)
+        reads.clear()
+        plot._add_variable.click()
+        right = plot._panel_controls[1]
+        assert plot.images[1] is None
+        assert reads == []
+        look_values = [value for _, value in right["looks"].options]
+        second_look = next(value for value in look_values if value != first_look)
+        right["looks"].value = second_look
+        assert plot.images[1] is None
+        assert reads == []
+        right["variable"].value = left["variable"].value
+        assert plot.images[1].get_array().shape == (6, 8)
+        np.testing.assert_allclose(plot.images[1].get_array(), 0)
+        np.testing.assert_array_equal(plot.images[0].get_array(), first_image)
+        assert (
+            plot._comparison.panels[0].frame.title
+            == plot._comparison.panels[1].frame.title
+        )
+        assert not plot._comparison.panels[0].frame.valid_mask[0, 0]
+        assert plot._comparison.panels[1].frame.valid_mask.all()
+        left["looks"].value = second_look
+        assert plot.images[0].get_array().shape == (6, 8)
+        assert plot.images[1].get_array().shape == (6, 8)
+        left["looks"].value = first_look
+        np.testing.assert_array_equal(plot.images[0].get_array(), first_image)
+        assert right["looks"].value == second_look
+    finally:
+        plot.close()
+
+
+def test_public_multilook_missing_variable_recovers(tmp_path, monkeypatch):
+    """An unavailable grid clears only its panel and restores it on return."""
+    import IPython.display
+
+    from faninsar.plotting.viewer import matplotlib as viewer
+
+    inventory = _public_multilook_inventory(tmp_path)
+    monkeypatch.setattr(viewer, "_notebook", lambda: True)
+    monkeypatch.setattr(IPython.display, "display", lambda *args: None)
+    plot = inventory.plot(variable="coherence", ref_points=None, interactive=True)
+    try:
+        controls = plot._panel_controls[0]
+        first_look = controls["looks"].value
+        other_look = next(
+            value for _, value in controls["looks"].options if value != first_look
+        )
+        assert plot.images[0] is not None
+        controls["looks"].value = other_look
+        assert plot.images[0] is None
+        assert plot._comparison.panels[0].error
+        assert controls["variable"].options
+        controls["looks"].value = first_look
+        assert plot.images[0] is not None
+        np.testing.assert_allclose(plot.images[0].get_array()[1:, :], 0.5)
+    finally:
+        plot.close()
+
+
+def test_public_multilook_initial_missing_variable_recovers(tmp_path, monkeypatch):
+    """An initial unavailable variable stays selected without reading a raster."""
+    import IPython.display
+
+    from faninsar.interferograms.layers import ProductLayer
+    from faninsar.plotting.viewer import matplotlib as viewer
+
+    inventory = _public_multilook_inventory(tmp_path).isel(looks=[1, 0])
+    monkeypatch.setattr(viewer, "_notebook", lambda: True)
+    monkeypatch.setattr(IPython.display, "display", lambda *args: None)
+    reads = []
+    original_read = ProductLayer.read
+
+    def record_read(layer, *args, **kwargs):
+        reads.append(layer)
+        return original_read(layer, *args, **kwargs)
+
+    monkeypatch.setattr(ProductLayer, "read", record_read)
+    plot = inventory.plot(variable="coherence", ref_points=None, interactive=True)
+    try:
+        controls = plot._panel_controls[0]
+        assert reads == []
+        assert plot.images[0] is None
+        assert plot._comparison.panels[0].variable == "coherence"
+        assert "unavailable" in plot.axes[0].get_title()
+        assert controls["variable"].options
+        controls["looks"].value = controls["looks"].options[1][1]
+        assert plot.images[0] is not None
+        assert plot._comparison.panels[0].variable == "coherence"
+        np.testing.assert_allclose(plot.images[0].get_array()[1:, :], 0.5)
+        assert controls["variable"].value == ("coherence", None)
+    finally:
+        plot.close()
+    with pytest.raises(ValueError, match="Unknown gridded variable"):
+        inventory.plot(variable="not_a_variable", ref_points=None)
+    with pytest.raises(ValueError, match="Unknown gridded variable"):
+        inventory.sel(looks=(2, 2)).plot(variable="coherence", ref_points=None)
+    plot = inventory.plot(variable="coherence", ref_points=None, interactive=False)
+    try:
+        assert plot.images[0] is None
+        assert "unavailable" in plot.axes[0].get_title()
+    finally:
+        plot.close()
+
+
+def test_public_multilook_missing_pair_duplicate_navigation(tmp_path, monkeypatch):
+    """Repeated pair labels keep their positions across unavailable native grids."""
+    import IPython.display
+
+    from faninsar.plotting.viewer import matplotlib as viewer
+
+    inventory = _public_multilook_inventory(tmp_path, extra_pair=True).isel(
+        pairs=[1, 0, 1]
+    )
+    monkeypatch.setattr(viewer, "_notebook", lambda: True)
+    monkeypatch.setattr(IPython.display, "display", lambda *args: None)
+    plot = inventory.plot(variable="wrapped_phase", ref_points=None, interactive=True)
+    try:
+        controls = plot._panel_controls[0]
+        first_look = controls["looks"].value
+        other_look = next(
+            value for _, value in controls["looks"].options if value != first_look
+        )
+        assert plot._navigation_model.observation_index == 0
+        np.testing.assert_allclose(plot.images[0].get_array(), 1.1, rtol=1e-5)
+        controls["looks"].value = other_look
+        assert plot._navigation_model.observation_index == 0
+        assert plot.images[0] is None
+        assert plot._comparison.panels[0].error
+        assert controls["variable"].options
+        plot._observation_widget.value = 1
+        assert plot._navigation_model.observation_index == 1
+        assert plot.images[0].get_array().shape == (6, 8)
+        np.testing.assert_allclose(plot.images[0].get_array(), 0)
+        plot._observation_widget.value = 2
+        assert plot._navigation_model.observation_index == 2
+        assert plot.images[0] is None
+        controls["looks"].value = first_look
+        assert plot._navigation_model.observation_index == 2
+        np.testing.assert_allclose(plot.images[0].get_array(), 1.1, rtol=1e-5)
+    finally:
+        plot.close()
 
 
 def test_public_complex_pair_controls_reuse_selected_buffer():
