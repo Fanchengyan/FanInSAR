@@ -944,8 +944,10 @@ class DatasetPlot:
         if self._widget_backend:
             canvas = self.figure.canvas
             canvas.toolbar_visible = True
+            if self._local_widget_manager is not None:
+                # Keep the toolbar aligned with the canvas when Jupyter focuses it.
+                canvas.header_visible = False
             canvas.layout.width = f"{self.figure.get_figwidth() * 100:g}px"
-            canvas.layout.height = f"{self.figure.get_figheight() * 100:g}px"
         else:
             self._image_widget = widgets.Image(
                 format="png",
@@ -1243,7 +1245,8 @@ class DatasetPlot:
                 preview = _preview_size(size, len(self._panel_selections()))
                 self.figure.set_size_inches(*preview, forward=self._widget_backend)
                 self._preview_canvas.layout.width = f"{preview[0] * 100:g}px"
-                self._preview_canvas.layout.height = f"{preview[1] * 100:g}px"
+                if not self._widget_backend:
+                    self._preview_canvas.layout.height = f"{preview[1] * 100:g}px"
             self._notebook_explicit_size = True
             self._export_dpi = dpi
             self.figure.canvas.draw_idle()
@@ -1508,7 +1511,8 @@ class DatasetPlot:
             preview = (row_preview[0], row_preview[1] * rows)
             self.figure.set_size_inches(*preview, forward=self._widget_backend)
             self._preview_canvas.layout.width = f"{preview[0] * 100:g}px"
-            self._preview_canvas.layout.height = f"{preview[1] * 100:g}px"
+            if not self._widget_backend:
+                self._preview_canvas.layout.height = f"{preview[1] * 100:g}px"
             self._preview_panel_count = count
             self.figure.canvas.draw_idle()
             self._refresh_image_widget()

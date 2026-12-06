@@ -67,6 +67,63 @@ plt.close(existing)
     assert result.returncode == 0, result.stderr
 
 
+def test_ipympl_canvas_height_remains_intrinsic_when_resized(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Leave room for the toolbar while preserving the requested PNG size."""
+    pytest.importorskip("ipympl")
+    import IPython.display
+    from PIL import Image
+
+    monkeypatch.setattr(viewer, "_notebook", lambda: True)
+    monkeypatch.setattr(IPython.display, "display", lambda *_args: None)
+    plot = _dataset().plot(interactive=True)
+    try:
+        assert plot._widget_backend
+        assert plot.figure.canvas.header_visible is False
+        assert plot.figure.canvas.layout.height is None
+
+        plot._add_variable.click()
+        assert len(plot._panel_selections()) == 2
+        assert plot.figure.canvas.layout.height is None
+
+        plot._width_widget.value = 8
+        plot._height_widget.value = 6
+        plot._dpi_widget.value = 80
+        next(
+            control
+            for control in plot._controls
+            if getattr(control, "description", "") == "Apply figure settings"
+        ).click()
+        assert plot.figure.canvas.layout.height is None
+        assert Image.open(io.BytesIO(plot._png())).size == (640, 480)
+    finally:
+        plot.close()
+
+
+def test_caller_ipympl_canvas_retains_header_visibility(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A supplied canvas keeps its owner's header visibility setting."""
+    pytest.importorskip("ipympl")
+    import IPython.display
+
+    monkeypatch.setattr(viewer, "_notebook", lambda: True)
+    monkeypatch.setattr(IPython.display, "display", lambda *_args: None)
+    figure = Figure()
+    manager = viewer._ipympl_canvas(figure)
+    canvas = figure.canvas
+    canvas.header_visible = True
+    plot = _dataset().plot(ax=figure.subplots(), interactive=True)
+    try:
+        assert plot.figure.canvas is canvas
+        assert canvas.header_visible is True
+    finally:
+        plot.close()
+        manager.toolbar.close()
+        canvas.close()
+
+
 def test_notebook_missing_ipympl_falls_back_to_inline_image(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
