@@ -1690,6 +1690,25 @@ class ComparisonModel:
         self.refresh(indices=self._matching(index))
 
 
+def resolve_looks_selection(
+    dataset: Any, variable: str | None, component: Any
+) -> tuple[Any, Any, tuple[str, Any] | None]:
+    """Resolve the first scoped look and an initially unavailable selection."""
+    leaves = getattr(dataset, "_faninsar_look_leaves", None)
+    if leaves is None or len(leaves) <= 1:
+        return dataset, None, None
+    inventory = dataset
+    dataset = inventory.sel(looks=next(iter(leaves)))
+    unavailable = None
+    if variable is not None and variable not in dataset:
+        for look in leaves:
+            leaf = inventory.sel(looks=look)
+            if variable in leaf and {"y", "x"}.issubset(leaf[variable].dims):
+                unavailable = (variable, component)
+                break
+    return dataset, inventory, unavailable
+
+
 class MultiLookComparison(ComparisonModel):
     """Coordinate one scalar-grid frame model per comparison panel."""
 

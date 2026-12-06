@@ -829,8 +829,12 @@ def _public_multilook_inventory(tmp_path, *, extra_pair=False):
 def test_public_multilook_titles_show_observation_and_variable(tmp_path):
     """Both viewers keep grid metadata out of the figure title."""
     inventory = _public_multilook_inventory(tmp_path)
-    with pytest.raises(ValueError, match="select one looks grid"):
-        inventory.explore(ref_points=None)
+    explorer = inventory.explore(ref_points=None)
+    try:
+        assert explorer.model.current.values.shape == (12, 16)
+        assert explorer.figure.title.text == "Wrapped phase | 2024-01-01 to 2024-01-13"
+    finally:
+        explorer.close()
     plot = inventory.plot(ref_points=None, interactive=False)
     try:
         assert plot.model.current.values.shape == (12, 16)
@@ -863,6 +867,152 @@ def test_public_multilook_titles_show_observation_and_variable(tmp_path):
             plot.close()
             explorer.close()
     assert titles[0] == titles[1]
+
+
+def test_public_multilook_first_and_scoped_selection_for_both_viewers(tmp_path):
+    """Both entry points honor the selected inventory order and scope."""
+    inventory = _public_multilook_inventory(tmp_path)
+    for selected, shape in (
+        (inventory.isel(looks=[1, 0]), (6, 8)),
+        (inventory.sel(looks=[(2, 2)]), (6, 8)),
+    ):
+        plot = selected.plot(ref_points=None, interactive=False)
+        explorer = selected.explore(ref_points=None)
+        try:
+            assert plot.model.current.values.shape == shape
+            assert explorer.model.current.values.shape == shape
+            np.testing.assert_array_equal(
+                plot.model.current.values, explorer.model.current.values
+            )
+            if len(selected.coords["looks"]) == 1:
+                assert explorer._views[0].looks is None
+        finally:
+            plot.close()
+            explorer.close()
+
+
+def test_public_multilook_explorer_panels_are_independent_and_lazy(
+    tmp_path, monkeypatch
+):
+    """Each panel uses its native grid and a pending selection reads no pixels."""
+    from faninsar.interferograms.layers import ProductLayer
+
+    inventory = _public_multilook_inventory(tmp_path)
+    reads = []
+    original_read = ProductLayer.read
+
+    def record_read(layer, *args, **kwargs):
+        reads.append(layer)
+        return original_read(layer, *args, **kwargs)
+
+    monkeypatch.setattr(ProductLayer, "read", record_read)
+    explorer = inventory.explore(variable="wrapped_phase", ref_points=None)
+    try:
+        left = explorer._views[0]
+        assert left.controls.objects.index(
+            left.looks
+        ) + 1 == left.controls.objects.index(left.variable)
+        first_look = left.looks.value
+        first_frame = explorer.comparison.panels[0].frame
+        first_image = np.asarray(left.source.data["image"][0]).copy()
+        assert first_frame.values.shape == (12, 16)
+        assert not first_frame.valid_mask[0, 0]
+        np.testing.assert_allclose(first_frame.values[1:, :], 0.7, rtol=1e-5)
+        reads.clear()
+        explorer._add_panel()
+        right = explorer._views[1]
+        assert reads == []
+        assert not right.source.data["image"]
+        second_look = next(
+            value for value in right.looks.options.values() if value != first_look
+        )
+        right.looks.value = second_look
+        assert reads == []
+        assert not right.source.data["image"]
+        right.variable.value = left.variable.value
+        second_frame = explorer.comparison.panels[1].frame
+        assert second_frame.values.shape == (6, 8)
+        assert second_frame.valid_mask.all()
+        np.testing.assert_allclose(second_frame.values, 0)
+        np.testing.assert_allclose(right.source.data["image"][0], 0)
+        np.testing.assert_array_equal(left.source.data["image"][0], first_image)
+        assert first_frame.title == second_frame.title
+        assert left.figure.x_range is not right.figure.x_range
+        left.looks.value = second_look
+        assert left.figure.x_range is right.figure.x_range
+        assert explorer.comparison.panels[0].frame.values.shape == (6, 8)
+        left.looks.value = first_look
+        np.testing.assert_array_equal(left.source.data["image"][0], first_image)
+        assert right.looks.value == second_look
+    finally:
+        explorer.close()
+
+
+def test_public_multilook_explorer_initial_missing_variable_recovers(
+    tmp_path, monkeypatch
+):
+    """A missing first-grid variable can recover without an initial raster read."""
+    from faninsar.interferograms.layers import ProductLayer
+
+    inventory = _public_multilook_inventory(tmp_path).isel(looks=[1, 0])
+    reads = []
+    original_read = ProductLayer.read
+
+    def record_read(layer, *args, **kwargs):
+        reads.append(layer)
+        return original_read(layer, *args, **kwargs)
+
+    monkeypatch.setattr(ProductLayer, "read", record_read)
+    explorer = inventory.explore(variable="coherence", ref_points=None)
+    try:
+        view = explorer._views[0]
+        assert reads == []
+        assert explorer.comparison.panels[0].variable == "coherence"
+        assert explorer.comparison.panels[0].error
+        assert not view.source.data["image"]
+        other_look = next(
+            value for value in view.looks.options.values() if value != view.looks.value
+        )
+        view.looks.value = other_look
+        frame = explorer.comparison.panels[0].frame
+        assert frame.variable == "coherence"
+        np.testing.assert_allclose(frame.values[1:, :], 0.5)
+        assert view.variable.value == ("coherence", None)
+    finally:
+        explorer.close()
+
+
+def test_public_multilook_explorer_missing_pair_preserves_duplicate_position(tmp_path):
+    """Missing pairs remain local while duplicate observation positions survive."""
+    inventory = _public_multilook_inventory(tmp_path, extra_pair=True).isel(
+        pairs=[1, 0, 1]
+    )
+    explorer = inventory.explore(variable="wrapped_phase", ref_points=None)
+    try:
+        view = explorer._views[0]
+        first_look = view.looks.value
+        other_look = next(
+            value for value in view.looks.options.values() if value != first_look
+        )
+        assert explorer.comparison.observation_index == 0
+        np.testing.assert_allclose(
+            explorer.comparison.panels[0].frame.values, 1.1, rtol=1e-5
+        )
+        view.looks.value = other_look
+        assert explorer.comparison.observation_index == 0
+        assert explorer.comparison.panels[0].error
+        explorer.observation.value = 1
+        assert explorer.comparison.panels[0].frame.values.shape == (6, 8)
+        explorer.observation.value = 2
+        assert explorer.comparison.observation_index == 2
+        assert explorer.comparison.panels[0].error
+        view.looks.value = first_look
+        assert explorer.comparison.observation_index == 2
+        np.testing.assert_allclose(
+            explorer.comparison.panels[0].frame.values, 1.1, rtol=1e-5
+        )
+    finally:
+        explorer.close()
 
 
 def test_public_multilook_notebook_panels_select_native_grids(tmp_path, monkeypatch):
