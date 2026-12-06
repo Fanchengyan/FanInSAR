@@ -157,3 +157,68 @@ def test_datetime_coordinate_and_spatial_role_validation() -> None:
     )
     with pytest.raises(ValueError, match="null"):
         build_comparison(bad, frame_coord="time")
+
+
+def test_lat_lon_and_auxiliary_spatial_coords_cannot_navigate() -> None:
+    """Recognized geographic axes remain spatial even with auxiliary coordinates."""
+    dataset = xr.Dataset(
+        {"v": (("time", "lat", "lon"), np.ones((2, 2, 3)))},
+        coords={"time": [0, 1], "lat": [10, 20], "lon": [30, 40, 50]},
+    )
+    for name in ("lat", "lon"):
+        with pytest.raises(ValueError, match="non-spatial"):
+            build_comparison(dataset, frame_coord=name)
+        with pytest.raises(ValueError, match="comparison dimension"):
+            build_comparison(dataset, compare_coords=name, frame_coord="time")
+    view = build_comparison(dataset, frame_coord="time")
+    assert view.panels[0].frame.values.shape == (2, 3)
+    view.close()
+    auxiliary = dataset.rename({"lat": "row", "lon": "col"}).assign_coords(
+        latitude=("row", [10, 20]), longitude=("col", [30, 40, 50])
+    )
+    with pytest.raises(ValueError, match="non-spatial"):
+        build_comparison(auxiliary, frame_coord="row")
+
+
+def test_managed_scalar_frame_and_empty_categorical_array() -> None:
+    """Scalar observations do not create frame selectors and empty views survive."""
+    from faninsar.plotting.viewer.managed import array_as_dataset
+    from faninsar.timeseries.dataset import TimeSeriesDataset
+
+    dataset = TimeSeriesDataset(
+        {
+            "v": (("dates", "y", "x"), np.ones((2, 2, 2))),
+            "quality": ("dates", ["good", "poor"]),
+        },
+        coords={"dates": [1, 2], "x": [0, 1], "y": [0, 1]},
+    )
+    comparison = build_comparison(array_as_dataset(dataset["v"].isel(dates=0)))
+    assert comparison.observation_labels == ()
+    assert comparison.panels[0].frame is not None
+    comparison.close()
+    comparison = build_comparison(array_as_dataset(dataset["quality"]))
+    assert comparison.panels[0].frame is None
+    assert "No eligible spatial raster" in comparison.panels[0].error
+    comparison.close()
+
+
+def test_selection_restores_variable_scale_and_resolution() -> None:
+    """Switching a panel variable retains its scales and resolution policy."""
+    dataset = xr.Dataset(
+        {
+            "first": (("y", "x"), np.ones((2, 2))),
+            "second": (("y", "x"), np.ones((2, 2)) * 2),
+        }
+    )
+    comparison = build_comparison(dataset, variables="first")
+    comparison.set_limits(0, -1, 1)
+    comparison.set_scale_mode(0, "per_frame")
+    comparison.set_selection(0, "second")
+    comparison.set_selection(0, "first")
+    assert (comparison.panels[0].frame.vmin, comparison.panels[0].frame.vmax) == (-1, 1)
+    assert comparison.scale_mode_for(0) == "per_frame"
+    comparison.set_full_resolution(True)
+    assert comparison.panel_model(0).full_resolution
+    comparison.set_selection(0, "second")
+    assert comparison.panel_model(0).full_resolution
+    comparison.close()

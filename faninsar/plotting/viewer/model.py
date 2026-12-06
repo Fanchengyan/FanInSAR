@@ -2035,6 +2035,16 @@ class _CoordinateComparison(ComparisonModel):
             msg = "comparison coordinates must be distinct"
             logger.error("%s", msg)
             raise ValueError(msg)
+        spatial_names = {"x", "y", "lat", "lon", "latitude", "longitude"}
+        self._spatial_dims = set(dataset.dims) & spatial_names
+        for name in spatial_names & set(dataset.coords):
+            coord = dataset.coords[name]
+            if coord.ndim == 1:
+                self._spatial_dims.add(coord.dims[0])
+        if not self._spatial_dims and not isinstance(dataset, DatasetViewerMixin):
+            for array in dataset.data_vars.values():
+                if array.ndim == 2:
+                    self._spatial_dims.update(array.dims)
         self._coordinate_dims: dict[str, str] = {}
         self._coordinates: dict[str, tuple[object, ...]] = {}
         used_dims: set[str] = set()
@@ -2050,7 +2060,7 @@ class _CoordinateComparison(ComparisonModel):
                 raise ValueError(msg)
             coord = dataset.coords[name]
             dim = coord.dims[0]
-            if dim in {"x", "y", "latitude", "longitude"} or dim in used_dims:
+            if dim in self._spatial_dims or dim in used_dims:
                 msg = f"invalid or repeated comparison dimension {dim!r}"
                 logger.error("%s", msg)
                 raise ValueError(msg)
@@ -2065,7 +2075,12 @@ class _CoordinateComparison(ComparisonModel):
             self._coordinates[name] = labels
         if frame_coord is None and isinstance(dataset, DatasetViewerMixin):
             frame_coord = next(
-                (name for name in ("pairs", "dates") if name in dataset.coords), None
+                (
+                    name
+                    for name in ("pairs", "dates")
+                    if name in dataset.coords and dataset.coords[name].ndim == 1
+                ),
+                None,
             )
         self.frame_coord = frame_coord
         if frame_coord is not None:
@@ -2077,12 +2092,7 @@ class _CoordinateComparison(ComparisonModel):
                 logger.error("%s", msg)
                 raise ValueError(msg)
             frame_dim = dataset.coords[frame_coord].dims[0]
-            if frame_dim in used_dims or frame_dim in {
-                "x",
-                "y",
-                "latitude",
-                "longitude",
-            }:
+            if frame_dim in used_dims or frame_dim in self._spatial_dims:
                 msg = "frame and comparison dimensions must be distinct and non-spatial"
                 logger.error("%s", msg)
                 raise ValueError(msg)
@@ -2113,6 +2123,10 @@ class _CoordinateComparison(ComparisonModel):
         self._all_variables = self._eligible_variables()
         if variables is None:
             if not self._all_variables:
+                if isinstance(dataset, DatasetViewerMixin):
+                    self.add_panel()
+                    self.panels[0].error = self.model.error
+                    return
                 msg = "no eligible spatial variables"
                 logger.error("%s", msg)
                 raise ValueError(msg)
@@ -2191,6 +2205,8 @@ class _CoordinateComparison(ComparisonModel):
         spatial = [dim for dim in ("y", "x") if dim in arr.dims]
         if len(spatial) != 2:
             spatial = [dim for dim in ("latitude", "longitude") if dim in arr.dims]
+        if len(spatial) != 2:
+            spatial = [dim for dim in ("lat", "lon") if dim in arr.dims]
         if len(spatial) != 2:
             remaining = [
                 dim for dim in arr.dims if dim != self._frame_dim and arr.sizes[dim] > 1
@@ -2336,7 +2352,22 @@ class _CoordinateComparison(ComparisonModel):
             **self.options,
         )
         model._panel_coordinates = dict(coords)
-        self.models[index].close()
+        previous = self.models[index]
+        panel = self.panels[index]
+        if panel.variable:
+            panel._scales.setdefault(
+                (panel.variable, None), _PanelScaleState()
+            ).mode = previous.scale_mode
+        model.reference_policy = previous.reference_policy
+        model.reference_enabled = previous.reference_enabled
+        model._limits = previous._limits
+        model._manual_limits = previous._manual_limits
+        model._component_limits = previous._component_limits
+        model._component_modes = previous._component_modes
+        model.scale_mode = panel._scales.setdefault(
+            (variable, None), _PanelScaleState()
+        ).mode
+        previous.close()
         self.models[index] = model
         self.panels[index].variable = variable
         self.panels[index].component = component
@@ -2445,6 +2476,14 @@ class _CoordinateComparison(ComparisonModel):
                 model.burst = label
                 model._complex_cache = None
                 model._select_available()
+        self.refresh()
+
+    def set_full_resolution(self, value: bool) -> None:
+        """Set source resolution across all panels and future selections."""
+        self.options["full_resolution"] = bool(value)
+        for model in self.models:
+            model.full_resolution = bool(value)
+            model._complex_cache = None
         self.refresh()
 
     def set_reference_policy(self, policy: Literal["common", "per_image"]) -> None:
