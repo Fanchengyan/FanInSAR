@@ -177,7 +177,7 @@ class NSBASSolver:
     Unweighted NSBAS inversion:
 
     >>> import numpy as np
-    >>> import faninsar as fis
+    >>> import faninsar as fi
     >>> from faninsar.timeseries import NSBAS
     >>> names = [
     ...     "20170111_20170204",
@@ -191,7 +191,7 @@ class NSBASSolver:
     ...     "20170222_20170411",
     ...     "20170318_20170330",
     ... ]
-    >>> pairs = fis.Pairs.from_names(names)
+    >>> pairs = fi.Pairs.from_names(names)
     >>> unw = np.random.default_rng(0).random((len(pairs), 5))
     >>> model = NSBAS.AnnualSinusoidalModel(pairs.dates)
     >>> solver = NSBAS.NSBASSolver(unw, pairs, model, verbose=False, device="cpu")
@@ -1256,7 +1256,7 @@ def calculate_u(
     phases with the pairs present in the loops:
 
     >>> import numpy as np
-    >>> import faninsar as fis
+    >>> import faninsar as fi
     >>> from faninsar.timeseries import NSBAS
     >>> names = [
     ...     "20170101_20170113",
@@ -1266,7 +1266,7 @@ def calculate_u(
     ...     "20170113_20170206",
     ...     "20170125_20170206",
     ... ]
-    >>> pairs = fis.Pairs.from_names(names)
+    >>> pairs = fi.Pairs.from_names(names)
     >>> unw = np.arange(12, dtype=np.float64).reshape(6, 2)
     >>> loops = pairs.build_loops(edge_days=12)
     >>> idx = pairs.where(loops.pairs)  # index of the loop pairs among the input pairs
