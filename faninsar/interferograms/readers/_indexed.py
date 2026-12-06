@@ -5068,6 +5068,33 @@ class _LookInventoryArray(ArrayViewerMixin, FanInSARDisplayMixin, xr.DataArray):
         selected = self._faninsar_inventory.isel(indexers, **kwargs)
         return selected[self.name]
 
+    def mean(self, dim: Any = None, **kwargs: Any) -> Self:
+        """Reject averaging independent-grid references.
+
+        Raises
+        ------
+        ValueError
+            If the array holds inventory references instead of raster samples.
+            Select a scalar look before averaging.
+
+        """
+        inventory = getattr(self, "_faninsar_inventory", None)
+        if inventory is None:
+            return super().mean(dim=dim, **kwargs)
+        looks = [tuple(coerce_looks(value)) for value in self.coords["looks"].values]
+        leaves = inventory._faninsar_look_leaves
+        available = [look for look in looks if self.name in leaves[coerce_looks(look)]]
+        message = f"Available looks (range, azimuth): {looks}. "
+        if available:
+            message += (
+                f"Select one grid with .sel(looks={available[0]}) before "
+                f"computing the mean of {self.name!r}."
+            )
+        else:
+            message += f"{self.name!r} is absent from all selected grids."
+        logger.error(message)
+        raise ValueError(message)
+
     def copy(self, deep: bool = True, data: Any = None) -> xr.DataArray:
         """Copy references, retaining selection binding only for unchanged data."""
         array = xr.DataArray(

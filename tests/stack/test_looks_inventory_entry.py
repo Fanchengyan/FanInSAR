@@ -20,6 +20,41 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
+def test_multilook_coherence_mean_requires_scalar_look(tmp_path: Path) -> None:
+    """Direct pair reductions explain how to select an independent grid."""
+    stack = _stack_with_ifg(tmp_path)
+    reference = stack.reference_scene
+    secondary = stack._scene_provider()._raw_stores()["20240113"]
+    write_ifg_artifact(
+        stack.config.work_dir / "ifg" / "ml_2x2" / "20240101_20240113",
+        pair=("20240101", "20240113"),
+        looks=(2, 2),
+        grid_identity=reference.grid_identity,
+        filter_name="none",
+        filter_parameters={},
+        source_manifest_digests={
+            "primary": reference.write_id,
+            "secondary": secondary.write_id,
+        },
+        complex_ifg=np.ones((6, 8), dtype=np.complex64),
+        coherence=np.full((6, 8), 0.75, dtype=np.float32),
+        valid_mask=np.ones((6, 8), dtype=bool),
+    )
+    ifg = stack.interferograms
+    with pytest.raises(ValueError) as exc_info:
+        ifg.coherence.mean(dim="pairs")
+    assert type(exc_info.value) is ValueError
+    message = str(exc_info.value)
+    assert ".sel(looks=(1, 1))" in message
+    assert "(1, 1)" in message
+    assert "(2, 2)" in message
+
+    for looks, shape, expected in [((1, 1), (12, 16), 0.5), ((2, 2), (6, 8), 0.75)]:
+        result = ifg.sel(looks=looks).coherence.mean(dim="pairs")
+        assert result.shape == shape
+        np.testing.assert_allclose(result.values[1:, 1:], expected)
+
+
 def test_default_and_snapshot_expose_committed_looks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
