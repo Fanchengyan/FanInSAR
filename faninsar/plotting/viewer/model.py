@@ -751,6 +751,18 @@ class FrameModel:
             radar_origin = self._radar_source_origin(source, frame)
         if full_view is not self.dataset and self.variable in full_view.data_vars:
             original = full_view[self.variable]
+            for coord_name, label in getattr(self, "_panel_coordinates", {}).items():
+                if coord_name == "looks" or coord_name not in full_view.coords:
+                    continue
+                coord = full_view.coords[coord_name]
+                if coord.ndim != 1 or coord.dims[0] not in original.dims:
+                    continue
+                matches = np.flatnonzero(np.asarray(coord.values) == label)
+                if len(matches) != 1:
+                    msg = f"reference coordinate {coord_name!r} is missing or ambiguous"
+                    logger.error("%s", msg)
+                    raise ValueError(msg)
+                original = original.isel({coord.dims[0]: int(matches[0])})
             if self.observation_axis and self.observation_axis in original.dims:
                 original = original.sel(
                     {self.observation_axis: list(self.observation_labels)}
@@ -2240,6 +2252,7 @@ class _CoordinateComparison(ComparisonModel):
             _frame_coord=self.frame_coord,
             **self.options,
         )
+        model._panel_coordinates = dict(coords)
         self.panels.insert(index, PanelSelection(variable, component))
         self.panel_coordinates.insert(index, coords)
         self.models.insert(index, model)
@@ -2284,6 +2297,7 @@ class _CoordinateComparison(ComparisonModel):
             _frame_coord=self.frame_coord,
             **self.options,
         )
+        model._panel_coordinates = dict(coords)
         previous = self.models[index]
         model.reference_policy = previous.reference_policy
         model.reference_enabled = previous.reference_enabled
@@ -2321,6 +2335,7 @@ class _CoordinateComparison(ComparisonModel):
             _frame_coord=self.frame_coord,
             **self.options,
         )
+        model._panel_coordinates = dict(coords)
         self.models[index].close()
         self.models[index] = model
         self.panels[index].variable = variable

@@ -10,6 +10,7 @@ REQUIRED_NAMES = {
     "Acquisition",
     "Acquisitions",
     "Baselines",
+    "DatasetPlot",
     "Frequency",
     "Look",
     "Looks",

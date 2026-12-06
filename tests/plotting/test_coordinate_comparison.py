@@ -111,3 +111,49 @@ def test_failed_panel_selection_keeps_previous_selection() -> None:
     assert comparison.panels[0].variable == "good"
     assert comparison.panels[0].frame is previous
     comparison.close()
+
+
+def test_native_multilook_unavailable_and_duplicate_positions(tmp_path) -> None:
+    """Different native grids preserve unavailable observations and positions."""
+    from tests.plotting.test_dataset_explorer import _public_multilook_inventory
+
+    inventory = _public_multilook_inventory(tmp_path, extra_pair=True).isel(
+        pairs=[1, 0, 1]
+    )
+    comparison = build_comparison(inventory, variables="wrapped_phase", ref_points=None)
+    assert comparison.panels[0].frame.values.shape == (12, 16)
+    comparison.set_panel(0, looks=comparison.looks[1])
+    assert comparison.panels[0].frame is None
+    comparison.set_observation_index(1)
+    assert comparison.panels[0].frame.values.shape == (6, 8)
+    comparison.set_observation_index(2)
+    assert comparison.panels[0].frame is None
+    comparison.set_panel(0, looks=comparison.looks[0])
+    np.testing.assert_allclose(comparison.panels[0].frame.values, 1.1, rtol=1e-5)
+    comparison.close()
+
+
+def test_datetime_coordinate_and_spatial_role_validation() -> None:
+    """Dates retain ordered labels while spatial coordinates cannot navigate."""
+    dataset = xr.Dataset(
+        {"v": (("time", "latitude", "longitude"), np.ones((2, 2, 3)))},
+        coords={
+            "time": np.array(["2020-01-02", "2020-01-01"], dtype="datetime64[D]"),
+            "latitude": [1, 2],
+            "longitude": [3, 4, 5],
+        },
+    )
+    comparison = build_comparison(dataset, frame_coord="time")
+    assert comparison.observation_labels == tuple(dataset.time.values)
+    comparison.set_observation_index(1)
+    assert comparison.panels[0].frame is not None
+    comparison.close()
+    with pytest.raises(ValueError, match="comparison dimension"):
+        build_comparison(dataset, compare_coords="latitude", frame_coord="time")
+    with pytest.raises(ValueError, match="non-spatial"):
+        build_comparison(dataset, frame_coord="longitude")
+    bad = dataset.assign_coords(
+        time=[np.datetime64("NaT"), np.datetime64("2020-01-01")]
+    )
+    with pytest.raises(ValueError, match="null"):
+        build_comparison(bad, frame_coord="time")
