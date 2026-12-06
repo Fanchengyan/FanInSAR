@@ -5124,6 +5124,8 @@ class InterferogramDataset(_ProductDataset):
     """Lazy native xarray Dataset over committed interferograms."""
 
     __slots__ = (
+        "_faninsar_baseline_provider",
+        "_faninsar_inventory_pairs",
         "_faninsar_look_leaves",
         "_faninsar_look_variable_names",
         "_faninsar_looks_provider",
@@ -5143,6 +5145,8 @@ class InterferogramDataset(_ProductDataset):
                 for look, leaf in leaves.items()
             }
             result._faninsar_look_variable_names = self._faninsar_look_variable_names
+            result._faninsar_inventory_pairs = self._faninsar_inventory_pairs
+            result._faninsar_baseline_provider = self._faninsar_baseline_provider
         return result
 
     def copy(self, deep: bool = False, data: Any = None) -> Self:
@@ -5152,6 +5156,8 @@ class InterferogramDataset(_ProductDataset):
         if leaves is not None and data is None:
             result._faninsar_look_leaves = leaves.copy()
             result._faninsar_look_variable_names = self._faninsar_look_variable_names
+            result._faninsar_inventory_pairs = self._faninsar_inventory_pairs
+            result._faninsar_baseline_provider = self._faninsar_baseline_provider
         return result
 
     @classmethod
@@ -5199,6 +5205,26 @@ class InterferogramDataset(_ProductDataset):
     def baseline(self) -> Any:
         """Return measured baselines bound to this selection's pair graph."""
         from faninsar.core.pair import Pairs
+
+        leaves = getattr(self, "_faninsar_look_leaves", None)
+        if leaves is not None:
+            pair_coord = self.coords.get("pairs")
+            look_coord = self.coords.get("looks")
+            if pair_coord is None or look_coord is None or look_coord.ndim != 1:
+                reject_invalid_state("baselines require a qualified physical source")
+            looks = [coerce_looks(value) for value in look_coord.values.tolist()]
+            if len(set(looks)) != len(looks) or set(looks) != set(leaves):
+                reject_invalid_state("baselines require a qualified physical source")
+            labels = [str(value) for value in np.atleast_1d(pair_coord.values)]
+            if tuple(labels) != getattr(self, "_faninsar_inventory_pairs", None):
+                reject_invalid_state("baselines require a qualified physical source")
+            baseline_provider = getattr(self, "_faninsar_baseline_provider", None)
+            if baseline_provider is None:
+                reject_invalid_state("baselines require a qualified physical source")
+            pairs = self.xindexes.get("pairs")
+            if not isinstance(pairs, Pairs):
+                pairs = Pairs.from_names(labels)
+            return baseline_provider._baseline_for_pairs(pairs).bind(pairs)
 
         source = _source_view(self) or getattr(self, "_faninsar_source", None)
         if source is None or not _qualified_labels(self, source):
@@ -5377,6 +5403,13 @@ class InterferogramDataset(_ProductDataset):
     ) -> InterferogramDataset:
         """Select inventory metadata and bind scalar looks to their leaf."""
         leaves = self._faninsar_look_leaves
+        pair_coord = self.coords.get("pairs")
+        labels = (
+            tuple(str(value) for value in np.atleast_1d(pair_coord.values))
+            if pair_coord is not None
+            else None
+        )
+        qualified_pairs = labels == getattr(self, "_faninsar_inventory_pairs", None)
         combined = dict(indexers or {})
         combined.update(
             {
@@ -5448,6 +5481,15 @@ class InterferogramDataset(_ProductDataset):
         result = _inventory_from_dataset(selected)
         result._faninsar_look_leaves = {look: leaves[look] for look in requested}
         result._faninsar_look_variable_names = self._faninsar_look_variable_names
+        selected_pairs = selected.coords.get("pairs")
+        result._faninsar_inventory_pairs = (
+            tuple(str(value) for value in np.atleast_1d(selected_pairs.values))
+            if selected_pairs is not None
+            else None
+        )
+        result._faninsar_baseline_provider = (
+            self._faninsar_baseline_provider if qualified_pairs else None
+        )
         return result
 
     def isel(
@@ -5554,6 +5596,8 @@ def _inventory_from_dataset(dataset: xr.Dataset) -> InterferogramDataset:
 
 def build_look_inventory(
     leaves: Mapping[Any, InterferogramDataset],
+    *,
+    _baseline_provider: StackInterferogramCollection | None = None,
 ) -> InterferogramDataset:
     """Build a metadata inventory of independently gridded interferograms.
 
@@ -5636,6 +5680,26 @@ def build_look_inventory(
     result = _inventory_from_dataset(dataset)
     result._faninsar_look_leaves = normalized
     result._faninsar_look_variable_names = frozenset(names)
+    result._faninsar_inventory_pairs = tuple(pairs)
+    if _baseline_provider is None:
+        from faninsar.interferograms.readers.stack import StackInterferogramCollection
+
+        for leaf in normalized.values():
+            source = _source_view(leaf) or getattr(leaf, "_faninsar_source", None)
+            if source is None and not len(leaf.pairs):
+                continue
+            if source is None or not _qualified_labels(leaf, source):
+                _baseline_provider = None
+                break
+            provider = source._provider
+            if not isinstance(provider, StackInterferogramCollection) or (
+                _baseline_provider is not None
+                and _baseline_provider._stack is not provider._stack
+            ):
+                _baseline_provider = None
+                break
+            _baseline_provider = provider
+    result._faninsar_baseline_provider = _baseline_provider
     return result
 
 
@@ -5665,7 +5729,7 @@ def build_stack_look_inventory(
     for look in provider.available_looks if available is None else available:
         selected = provider.sel(looks=look)
         leaves[look] = _catalog_leaf(stack, selected)
-    return build_look_inventory(leaves)
+    return build_look_inventory(leaves, _baseline_provider=provider)
 
 
 def selected_look_leaves(

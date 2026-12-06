@@ -865,10 +865,14 @@ class StackInterferogramCollection(InterferogramCollection):
             view's Pair network.
 
         """
+        return self._baseline_for_pairs(self.pairs)
+
+    def _baseline_for_pairs(self, pairs: Pairs) -> Baselines:
+        """Read measured scene baselines for a qualified pair graph."""
         from faninsar.core.baseline import Baselines
 
         scenes = self._stack._scene_provider()
-        dates = list(self.pairs.dates)
+        dates = list(pairs.dates)
         values = [
             scenes[date.strftime("%Y%m%d")].store.baseline["perpendicular_m"]
             for date in dates

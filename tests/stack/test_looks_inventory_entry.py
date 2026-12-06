@@ -20,6 +20,90 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
+def test_inventory_baseline_uses_union_and_pair_order(tmp_path: Path) -> None:
+    """Disjoint grid selections retain measured values and requested graph order."""
+    from faninsar import Pairs
+    from faninsar.interferograms.readers._indexed import build_look_inventory
+    from faninsar.io.storage.scene_store import write_scene
+    from faninsar.stack import StackConfig
+    from faninsar.stack.catalog import SceneCatalog
+    from tests.stack.test_indexed_stack import SHAPE, _S1LocalStack
+
+    days = ("20240101", "20240113", "20240125")
+    pair_names = ["20240101_20240113", "20240113_20240125"]
+    paths = []
+    for day in days:
+        path = tmp_path / f"S1A_IW_SLC__1SDV_{day}T000000.SAFE"
+        path.mkdir()
+        paths.append(path)
+    stack = _S1LocalStack(
+        catalog=SceneCatalog.from_paths(paths),
+        config=StackConfig(work_dir=tmp_path / "work", multilook=(1, 1), device="cpu"),
+        pairs=Pairs.from_names(pair_names),
+        misreg_pairs=Pairs.from_names([]),
+        reference=days[0],
+    )
+    stores = {}
+    for day, baseline in zip(days, (0.0, 3.0, 8.0), strict=True):
+        stores[day] = write_scene(
+            stack.config.work_dir / "coreg" / day,
+            date_id=day,
+            reference_id=days[0],
+            domain="radar",
+            grid_shape=SHAPE,
+            units=[
+                {
+                    "tag": "f0_IW1_b0",
+                    "payload": np.ones(SHAPE, np.complex64),
+                    "row_origin": 0,
+                    "col_origin": 0,
+                }
+            ],
+            inputs={} if day == days[0] else {"reference": stores[days[0]].write_id},
+            properties={"faninsar:baseline_perpendicular_m": baseline},
+        )
+    for look, shape in [((1, 1), SHAPE), ((2, 2), (6, 8))]:
+        for pair_name in pair_names:
+            primary, secondary = pair_name.split("_")
+            write_ifg_artifact(
+                stack.config.work_dir / "ifg" / f"ml_{look[0]}x{look[1]}" / pair_name,
+                pair=(primary, secondary),
+                looks=look,
+                grid_identity=stores[days[0]].grid_identity,
+                filter_name="none",
+                filter_parameters={},
+                source_manifest_digests={
+                    "primary": stores[primary].write_id,
+                    "secondary": stores[secondary].write_id,
+                },
+                complex_ifg=np.ones(shape, dtype=np.complex64),
+                valid_mask=np.ones(shape, dtype=bool),
+            )
+    full = stack.interferograms
+    inventory = build_look_inventory(
+        {
+            (1, 1): full.sel(looks=(1, 1), pairs=[pair_names[0]]),
+            (2, 2): full.sel(looks=(2, 2), pairs=[pair_names[1]]),
+        }
+    )
+    tampered = inventory.assign_coords(pairs=pair_names[::-1])
+    with pytest.raises(RuntimeError, match="qualified physical source"):
+        _ = tampered.baseline
+    with pytest.raises(RuntimeError, match="qualified physical source"):
+        _ = tampered.sel(pairs=[pair_names[0]]).baseline
+    selected = inventory.sel(pairs=[pair_names[1], pair_names[0], pair_names[1]])
+    baseline = selected.baseline
+    assert baseline._pairs.names.tolist() == selected.pairs.names.tolist()
+    np.testing.assert_array_equal(
+        baseline.to_pair_wise(selected.pairs).to_numpy(), [5, 3, 5]
+    )
+    for look in ((1, 1), (2, 2)):
+        narrowed = selected.sel(looks=[look])
+        np.testing.assert_array_equal(
+            narrowed.baseline.to_pair_wise(narrowed.pairs).to_numpy(), [5, 3, 5]
+        )
+
+
 def test_multilook_coherence_mean_requires_scalar_look(tmp_path: Path) -> None:
     """Direct pair reductions explain how to select an independent grid."""
     stack = _stack_with_ifg(tmp_path)
@@ -77,6 +161,20 @@ def test_default_and_snapshot_expose_committed_looks(
         valid_mask=np.ones((6, 8), dtype=bool),
     )
     inventory = stack.interferograms
+    for view in (
+        inventory,
+        inventory.sel(looks=[(2, 2)]),
+        inventory.sel(looks=(2, 2)),
+        inventory.isel(pairs=[0, 0]),
+    ):
+        baseline = view.baseline
+        assert baseline._pairs.names.tolist() == view.pairs.names.tolist()
+        np.testing.assert_allclose(baseline.values, [0, np.nan], equal_nan=True)
+
+    tampered = inventory.assign_coords(pairs=["20240101_20240201"])
+    with pytest.raises(RuntimeError, match="qualified physical source"):
+        _ = tampered.baseline
+
     assert inventory.sizes["looks"] == 2
     assert inventory.xindexes["looks"].values == (Look(1, 1), Look(2, 2))
     assert {"complex", "wrapped_phase", "amplitude", "valid_mask"} <= set(
