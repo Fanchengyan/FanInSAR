@@ -28,11 +28,15 @@ def test_desktop_positional_navigation_tabs_and_component_columns():
     """Duplicate labels select by index and all tabs route mouse events."""
     values = np.arange(60).reshape(3, 4, 5) + 1j * np.arange(60).reshape(3, 4, 5)
     ds = SceneDataset.from_dataset(
-        xr.Dataset({"slc": (("dates", "y", "x"), values)}, coords={"dates": [1, 1, 2]})
+        xr.Dataset(
+            {
+                "slc": (("dates", "y", "x"), values),
+                "amplitude": (("dates", "y", "x"), abs(values)),
+            },
+            coords={"dates": [1, 1, 2]},
+        )
     )
-    plot = DatasetPlot(
-        FrameModel(ds, variable="slc"), interactive=False, figsize=(10, 7)
-    )
+    plot = DatasetPlot(ds, variables="slc", interactive=False, figsize=(10, 7))
     plot._make_desktop_controls()
     buttons = {c.label.get_text(): c for c in plot._controls if isinstance(c, Button)}
     try:
@@ -62,10 +66,10 @@ def test_desktop_positional_navigation_tabs_and_component_columns():
             for c in plot._observation_browser_controls[:10]
             if c.active
         ]
-        assert "slc" not in options
-        assert "I / Q" in options
-        _click(plot._observation_browser_controls[options.index("I / Q")])
-        assert plot.model.component == "iq"
+        assert "slc" in options
+        assert "I / Q" not in options
+        _click(plot._observation_browser_controls[options.index("slc")])
+        assert len(plot.images) == 2
         _click(buttons["Display"])
         assert plot._desktop_menu == "display"
         for i, (controls, title) in enumerate(plot._desktop_components):
@@ -84,7 +88,7 @@ def test_desktop_positional_navigation_tabs_and_component_columns():
         _click(left[0][5])
         assert plot.images[0].get_clim() == (-20, 20)
         assert plot.images[1].get_clim() == (-20, 20)
-        plot._apply("set_component", "real")
+        plot._select_panel(0, "amplitude", None)
         assert left[1].get_visible()
         assert not right[1].get_visible()
         assert not any(control.active for control in right[0])

@@ -103,6 +103,8 @@ class DatasetPlot:
 
     """
 
+    __module__ = "faninsar"
+
     def __init__(
         self,
         model: Any,
@@ -191,7 +193,13 @@ class DatasetPlot:
                 )
         self._linking_axes = False
         self._initial_variable = (
-            unavailable_selection[0] if unavailable_selection else model.variable
+            unavailable_selection[0]
+            if unavailable_selection
+            else (
+                comparison.panels[0].variable
+                if comparison is not None
+                else model.variable
+            )
         )
         self._closed = False
         self._markers: list[Any] = []
@@ -347,9 +355,10 @@ class DatasetPlot:
         if frame is not None and any(value is not None for value in self._limits):
             lo = frame.vmin if self._limits[0] is None else self._limits[0]
             hi = frame.vmax if self._limits[1] is None else self._limits[1]
-            frame = self.model.set_limits(lo, hi)
             if self._comparison is not None:
-                self._comparison.panels[0].frame = frame
+                self._comparison.set_limits(0, lo, hi)
+            else:
+                frame = self.model.set_limits(lo, hi)
         self._panel_states = []
         self.axes = (self.ax,)
         self.images = ()
@@ -452,6 +461,22 @@ class DatasetPlot:
             getattr(self.model, "frames", ())
             or ((self.model.current,) if self.model.current is not None else ())
         )
+
+    def _set_figure_layout(self, layout: str | None, ncols: int | None) -> None:
+        """Change figure layout using cached frames only."""
+        if layout not in (None, "tight", "constrained", "manual"):
+            reject("Invalid figure layout", ValueError, logger=logger)
+        if ncols is not None and (isinstance(ncols, bool) or ncols < 1):
+            reject("Columns must be positive", ValueError, logger=logger)
+        self._layout = layout
+        self._ncols = ncols
+        self.figure.set_layout_engine(
+            layout if layout in {"tight", "constrained"} else None
+        )
+        if layout == "manual" and self._subplots_adjust:
+            self.figure.subplots_adjust(**self._subplots_adjust)
+        self._layout_changed = True
+        self._draw_frames()
 
     def _panel_axis_start(self, index: int) -> int:
         """Map a logical panel to its first rendered axis."""
@@ -658,7 +683,8 @@ class DatasetPlot:
                 frame = frames[index] if index < len(frames) else None
                 self._draw_frame(frame)
                 if frame is None and self._comparison is not None:
-                    self.ax.set_title("Select a variable")
+                    panel = self._comparison.panels[self._axis_panel_index(index)]
+                    self.ax.set_title(panel.error or "Select a variable")
                 geometry = self._frame_geometry(frame)
                 if geometry in old_views:
                     self.ax.set_xlim(*old_views[geometry][0])
@@ -907,6 +933,8 @@ class DatasetPlot:
                 target = self._comparison
                 if method in {"set_limits", "reset_limits", "set_scale_mode"}:
                     kwargs.pop("component", None)
+                    if hasattr(self, "_desktop_menu"):
+                        panel = self._axis_panel_index(panel)
                     args = (panel, *args)
                 frame = getattr(target, method)(*args, **kwargs)
                 if method == "set_pair":
@@ -1245,6 +1273,7 @@ class DatasetPlot:
             )
             search = widgets.Text(description="Search")
             palette = widgets.Dropdown(options=all_names, description="Name")
+            imag_palette = widgets.Dropdown(options=all_names, description="Imaginary")
             reverse = widgets.Checkbox(description="Reverse")
             scale = widgets.Dropdown(
                 options=["locked", "per_frame"], description="Mode"
@@ -1265,6 +1294,7 @@ class DatasetPlot:
                             search,
                             palette,
                             reverse,
+                            imag_palette,
                         ],
                         layout=widgets.Layout(
                             border="1px solid #b8bec7", padding="6px", width="100%"
@@ -1301,6 +1331,7 @@ class DatasetPlot:
                 "category": category,
                 "search": search,
                 "palette": palette,
+                "imag_palette": imag_palette,
                 "reverse": reverse,
                 "scale": scale,
                 "low": low,
@@ -1340,6 +1371,15 @@ class DatasetPlot:
                         panel=self._panel_axis_start(index),
                     )
 
+            def imag_palette_changed(_change: Any) -> None:
+                if self._syncing or not imag_palette.value:
+                    return
+                family_name, name = imag_palette.value.split(":", 1)
+                self.set_palette(
+                    family_name, name, panel=self._panel_axis_start(index) + 1
+                )
+
+            watch(imag_palette, imag_palette_changed)
             for widget in (family, category, search):
                 watch(widget, filter_palette)
             for widget in (palette, reverse):
@@ -1396,6 +1436,20 @@ class DatasetPlot:
         )
         self._add_variable.on_click(lambda _: self._add_panel())
 
+        self._layout_widget = widgets.Dropdown(
+            options=[
+                ("Default", None),
+                ("Tight", "tight"),
+                ("Constrained", "constrained"),
+                ("Manual", "manual"),
+            ],
+            value=self._layout,
+            description="Layout",
+        )
+        self._columns_widget = widgets.BoundedIntText(
+            value=self._ncols or 0, min=0, description="Columns"
+        )
+
         def resize(_button: Any) -> None:
             size = (float(self._width_widget.value), float(self._height_widget.value))
             dpi = float(self._dpi_widget.value)
@@ -1414,6 +1468,9 @@ class DatasetPlot:
                     self._preview_canvas.layout.height = f"{preview[1] * 100:g}px"
             self._notebook_explicit_size = True
             self._export_dpi = dpi
+            self._set_figure_layout(
+                self._layout_widget.value, self._columns_widget.value or None
+            )
             self.figure.canvas.draw_idle()
             self._layout_notebook_panels()
             self._refresh_image_widget()
@@ -1449,6 +1506,8 @@ class DatasetPlot:
         apply_spacing = widgets.Button(description="Apply spacing")
 
         def update_spacing(_button: Any) -> None:
+            if self._layout_widget.value != "manual":
+                return
             try:
                 self.figure.set_layout_engine(None)
                 self._layout = "manual"
@@ -1463,6 +1522,14 @@ class DatasetPlot:
                 self._message.value = str(error)
 
         apply_spacing.on_click(update_spacing)
+
+        def spacing_visibility(_change: Any = None) -> None:
+            display = "" if self._layout_widget.value == "manual" else "none"
+            for control in (*self._spacing_widgets.values(), apply_spacing):
+                control.layout.display = display
+
+        watch(self._layout_widget, spacing_visibility)
+        spacing_visibility()
         for control in self._spacing_widgets.values():
             watch(control, lambda _change: update_spacing(None))
         figure_controls = widgets.VBox(
@@ -1471,6 +1538,8 @@ class DatasetPlot:
                 self._width_widget,
                 self._height_widget,
                 self._dpi_widget,
+                self._layout_widget,
+                self._columns_widget,
                 apply_size,
                 *self._spacing_widgets.values(),
                 apply_spacing,
@@ -1578,6 +1647,18 @@ class DatasetPlot:
                     )
                 else:
                     choices = self._variable_choices
+                if not self._owns_figure:
+                    choices = {
+                        label: value
+                        for label, value in choices.items()
+                        if value[0] not in self.model.dataset
+                        or self.model.dataset[value[0]].dtype.kind != "c"
+                    }
+                    if name and component is not None:
+                        choices = {
+                            f"{name} ({component})": (name, component),
+                            **choices,
+                        }
                 for coord, control in controls["coordinates"].items():
                     control.options = [
                         (str(v), v) for v in self._comparison.coordinate_options(coord)
@@ -1667,6 +1748,24 @@ class DatasetPlot:
                     )
                 controls["palette"].value = qualified
                 controls["reverse"].value = reverse
+                has_imag = (
+                    axis_index + 1 < len(frames)
+                    and getattr(frames[axis_index + 1], "component", None) == "imag"
+                    and component == "real"
+                )
+                controls["imag_palette"].layout.display = "" if has_imag else "none"
+                if has_imag:
+                    imag_frame = frames[axis_index + 1]
+                    imag_choice = self._panel_states[axis_index + 1][
+                        "_palette_choices"
+                    ].get(self._panel_key(imag_frame))
+                    if imag_choice and imag_choice[1] is not None:
+                        imag_name = f"{imag_choice[1]}:{imag_choice[2]}"
+                    else:
+                        entry = favorites(imag_frame.role, component="imag")[0]
+                        imag_name = f"{entry.family}:{entry.name}"
+                    if imag_name in controls["imag_palette"].options:
+                        controls["imag_palette"].value = imag_name
                 controls["low"].value, controls["high"].value = frame.vmin, frame.vmax
                 if self._comparison is not None:
                     controls["scale"].value = self._comparison.scale_mode_for(index)
@@ -2053,6 +2152,17 @@ class DatasetPlot:
         apply_size = Button(
             self.figure.add_axes([0.36, 0.10, 0.25, 0.045]), "Apply size"
         )
+        layout_choice = Button(
+            self.figure.add_axes([0.06, 0.32, 0.32, 0.035]), "Layout"
+        )
+        columns = TextBox(
+            self.figure.add_axes([0.58, 0.32, 0.12, 0.035]),
+            "Columns ",
+            initial=str(self._ncols or ""),
+        )
+        self._desktop_layout_choice = layout_choice
+        self._desktop_columns = columns
+        self._desktop_layout_value = self._layout
         spacing = {
             key: TextBox(
                 self.figure.add_axes(
@@ -2198,7 +2308,15 @@ class DatasetPlot:
                     for control in controls
                 ],
             ],
-            "figure": [width, height, dpi, apply_size, *spacing.values()],
+            "figure": [
+                width,
+                height,
+                dpi,
+                layout_choice,
+                columns,
+                apply_size,
+                *spacing.values(),
+            ],
         }
         self._desktop_menu = "observation"
         self._desktop_menus = menus
@@ -2211,8 +2329,35 @@ class DatasetPlot:
             for menu_name, controls in menus.items():
                 for control in controls:
                     _set_control_visible(control, menu_name == self._desktop_menu)
+            if name == "figure":
+                for control in spacing.values():
+                    _set_control_visible(
+                        control,
+                        self._desktop_menu == "figure"
+                        and self._desktop_layout_value == "manual",
+                    )
             self._sync_desktop_controls()
             self.figure.canvas.draw_idle()
+
+        def cycle_layout(_event: Any) -> None:
+            choices = (None, "tight", "constrained", "manual")
+            self._desktop_layout_value = choices[
+                (choices.index(self._desktop_layout_value) + 1) % len(choices)
+            ]
+            layout_choice.label.set_text(
+                f"Layout: {self._desktop_layout_value or 'default'}"
+            )
+            for control in spacing.values():
+                _set_control_visible(
+                    control,
+                    self._desktop_menu == "figure"
+                    and self._desktop_layout_value == "manual",
+                )
+            self.figure.canvas.draw_idle()
+
+        layout_choice.label.set_text(
+            f"Layout: {self._desktop_layout_value or 'default'}"
+        )
 
         def apply_figure(_event: Any) -> None:
             try:
@@ -2231,15 +2376,12 @@ class DatasetPlot:
                 else:
                     self._desktop_output_size = size
                 self._export_dpi = float(dpi.text)
-                values = {key: float(control.text) for key, control in spacing.items()}
-                if any(
-                    values[key] != getattr(self.figure.subplotpars, key)
-                    for key in values
-                ):
-                    self.figure.set_layout_engine(None)
-                    self.figure.subplots_adjust(**values)
-                    self._layout = "manual"
-                    self._subplots_adjust = values
+                if self._desktop_layout_value == "manual":
+                    self._subplots_adjust = {
+                        key: float(control.text) for key, control in spacing.items()
+                    }
+                column_count = int(columns.text) if columns.text.strip() else None
+                self._set_figure_layout(self._desktop_layout_value, column_count)
                 self._sync_desktop_controls()
                 self.figure.canvas.draw_idle()
             except ValueError as error:
@@ -2297,6 +2439,8 @@ class DatasetPlot:
                 width,
                 height,
                 dpi,
+                layout_choice,
+                columns,
                 apply_size,
                 *spacing.values(),
             ]
@@ -2315,6 +2459,7 @@ class DatasetPlot:
                     figure_button,
                     figure_button.on_clicked(lambda _: show_menu("figure")),
                 ),
+                (layout_choice, layout_choice.on_clicked(cycle_layout)),
                 (apply_size, apply_size.on_clicked(apply_figure)),
             ]
         )
@@ -2352,7 +2497,10 @@ class DatasetPlot:
         entries = catalog()
         families = ("All", *sorted({entry.family for entry in entries}))
         categories = ("All", *sorted({entry.category for entry in entries}))
-        selections = self._panel_selections()
+        selections = [
+            (frame.variable, frame.component) if frame is not None else ("", None)
+            for frame in self._frames()
+        ]
         panels = tuple(range(len(selections)))
         selection = {
             "family": 0,
@@ -2406,7 +2554,9 @@ class DatasetPlot:
                 panel_label = f"Panel: {component or 'primary'}"
             else:
                 label = variable or "Choose variable"
-                panel_label = f"Panel {selected_index + 1}: {label}"
+                panel_label = (
+                    f"Panel {self._axis_panel_index(selected_index) + 1}: {label}"
+                )
                 if component:
                     panel_label += f" ({component})"
             panel.label.set_text(panel_label)
@@ -2454,8 +2604,8 @@ class DatasetPlot:
 
     def _desktop_display_index(self, index: int) -> int:
         """Map the display controls to a panel when there are many panels."""
-        if len(self._frames()) > 2 and index == 0:
-            return self._desktop_panel_index
+        if len(self._frames()) > 2:
+            return self._panel_axis_start(self._desktop_panel_index) + index
         return index
 
     def _panel_scale_mode(self, index: int, frame: Any) -> str:

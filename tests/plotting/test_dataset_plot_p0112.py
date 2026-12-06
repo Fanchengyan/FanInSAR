@@ -64,3 +64,91 @@ def test_figure_layout_validation_and_caller_axes():
             DatasetPlot(dataset, ncols=0, interactive=False)
     finally:
         plt.close(fig)
+
+
+def test_public_type_notebook_figure_controls_use_cached_frames(monkeypatch):
+    """Figure controls change layout without reading the selected data again."""
+    import faninsar as fi
+    from faninsar.plotting.viewer import matplotlib as viewer
+
+    monkeypatch.setattr(viewer, "_notebook", lambda: True)
+    dataset = xr.Dataset(
+        {"a": (("y", "x"), np.ones((4, 5))), "b": (("y", "x"), np.ones((4, 5)))}
+    )
+    view = fi.DatasetPlot(dataset, variables=["a", "b"], interactive=True)
+    try:
+        assert type(view) is fi.DatasetPlot
+        assert str(type(view)) == "<class 'faninsar.DatasetPlot'>"
+        assert "faninsar.DatasetPlot" in repr(view)
+        assert view._spacing_widgets["wspace"].layout.display == "none"
+        monkeypatch.setattr(
+            view._comparison, "refresh", lambda **_: pytest.fail("layout reread")
+        )
+        view._layout_widget.value = "manual"
+        view._spacing_widgets["wspace"].value = 0.75
+        view._columns_widget.value = 1
+        next(
+            c
+            for c in view._controls
+            if getattr(c, "description", "") == "Apply figure settings"
+        ).click()
+        assert view.figure.subplotpars.wspace == 0.75
+        assert (
+            view.axes[1]
+            .get_subplotspec()
+            .get_topmost_subplotspec()
+            .get_gridspec()
+            .ncols
+            == 1
+        )
+        view._layout_widget.value = "constrained"
+        next(
+            c
+            for c in view._controls
+            if getattr(c, "description", "") == "Apply figure settings"
+        ).click()
+        assert (
+            view.figure.get_layout_engine().__class__.__name__
+            == "ConstrainedLayoutEngine"
+        )
+        assert view._spacing_widgets["wspace"].layout.display == "none"
+    finally:
+        view.close()
+
+
+def test_desktop_figure_layout_and_spacing_use_cached_frames(monkeypatch):
+    """Desktop figure settings update the axes grid and preserve manual spacing."""
+    from matplotlib.widgets import Button
+
+    dataset = xr.Dataset(
+        {"a": (("y", "x"), np.ones((4, 5))), "b": (("y", "x"), np.ones((4, 5)))}
+    )
+    view = DatasetPlot(dataset, variables=["a", "b"], interactive=False)
+    try:
+        view._make_desktop_controls()
+        controls = {
+            c.label.get_text(): c for c in view._controls if isinstance(c, Button)
+        }
+        controls["Figure"]._observers.process("clicked", None)
+        assert not view._desktop_spacing["wspace"].ax.get_visible()
+        for _ in range(3):
+            view._desktop_layout_choice._observers.process("clicked", None)
+        assert view._desktop_spacing["wspace"].ax.get_visible()
+        monkeypatch.setattr(
+            view._comparison, "refresh", lambda **_: pytest.fail("layout reread")
+        )
+        view._desktop_columns.set_val("1")
+        view._desktop_spacing["wspace"].set_val("0.8")
+        controls["Apply size"]._observers.process("clicked", None)
+        assert view.figure.subplotpars.wspace == 0.8
+        assert (
+            view.axes[1]
+            .get_subplotspec()
+            .get_topmost_subplotspec()
+            .get_gridspec()
+            .ncols
+            == 1
+        )
+        assert view._layout == "manual"
+    finally:
+        view.close()

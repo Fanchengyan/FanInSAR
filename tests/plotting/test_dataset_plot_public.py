@@ -104,16 +104,13 @@ def test_complex_pair_views_and_single_axis():
     plot = ds.plot(interactive=False, figsize=(8, 4), dpi=120)
     try:
         assert len(plot.images) == 2
-        np.testing.assert_allclose(plot.images[0].get_array(), np.abs(values))
-        np.testing.assert_allclose(plot.images[1].get_array(), np.angle(values))
-        assert tuple(plot.figure.get_size_inches()) == (8, 4)
-        assert plot.figure.dpi == 120
-        plot._apply("set_component", "iq")
         np.testing.assert_allclose(plot.images[0].get_array(), values.real)
         np.testing.assert_allclose(plot.images[1].get_array(), values.imag)
+        assert tuple(plot.figure.get_size_inches()) == (8, 4)
+        assert plot.figure.dpi == 120
         assert plot.images[0].get_clim() == plot.images[1].get_clim()
-        plot._apply("set_component", "phase")
-        assert len(plot.images) == 1
+        with pytest.raises(ValueError, match="removed"):
+            ds.plot(component="iq", interactive=False)
     finally:
         plot.close()
 
@@ -141,22 +138,12 @@ def test_notebook_controls_are_independent_and_filter_palettes(monkeypatch):
             "Observation",
             "Display",
             "Figure",
-            "Export",
         )
-        left, right = plot._panel_controls
-        assert left["variable"].value == ("slc", "amplitude")
-        assert right["variable"].value == ("slc", "phase")
-        for controls in (left, right):
-            colormap, scale = controls["box"].children[1:3]
-            assert colormap.children[0].value == "<strong>Colormap</strong>"
-            assert colormap.children[1:] == tuple(
-                controls[name]
-                for name in ("family", "category", "search", "palette", "reverse")
-            )
-            assert controls["palette"].description == "Name"
-            assert scale.children[0].value == "<strong>Scale</strong>"
-            assert scale.children[1] is controls["scale"]
-            assert scale.children[2].children == (controls["low"], controls["high"])
+        (left,) = plot._panel_controls
+        assert left["variable"].value == ("slc", None)
+        colormap, scale = left["box"].children[1:3]
+        assert colormap.children[0].value == "<strong>Colormap</strong>"
+        assert scale.children[0].value == "<strong>Scale</strong>"
         assert isinstance(left["palette"], widgets.Dropdown)
         assert len(left["palette"].options) > 100
         original = plot.images[0].get_cmap().name
@@ -166,22 +153,15 @@ def test_notebook_controls_are_independent_and_filter_palettes(monkeypatch):
         left["search"].value = "no_such_palette_xyz"
         assert not left["palette"].options
         left["search"].value = ""
-        right["family"].value = "matplotlib"
-        right["search"].value = "viridis"
         primary_colors = plot.images[0].to_rgba(plot.images[0].get_array()).copy()
-        phase_colors = plot.images[1].to_rgba(plot.images[1].get_array()).copy()
-        right["palette"].value = "matplotlib:viridis"
+        imag_colors = plot.images[1].to_rgba(plot.images[1].get_array()).copy()
+        left["imag_palette"].value = "matplotlib:viridis"
         assert not np.array_equal(
-            plot.images[1].to_rgba(plot.images[1].get_array()), phase_colors
+            plot.images[1].to_rgba(plot.images[1].get_array()), imag_colors
         )
         np.testing.assert_array_equal(
             plot.images[0].to_rgba(plot.images[0].get_array()), primary_colors
         )
-        right["reverse"].value = True
-        assert plot.images[1].get_cmap().name == "viridis_r"
-        assert plot.images[0].get_cmap().name != "viridis_r"
-        plot._panel_controls[0]["variable"].value = ("slc", "iq")
-        assert len(plot.images) == 3
         assert plot.images[0].get_clim() == plot.images[1].get_clim()
     finally:
         plot.close()
@@ -191,7 +171,7 @@ def test_desktop_export_hides_controls_and_uses_figure_dpi(tmp_path):
     """Desktop menus save a clean figure with the requested dimensions."""
     import xarray as xr
     from PIL import Image
-    from matplotlib.widgets import Button, TextBox
+    from matplotlib.widgets import Button
 
     from faninsar.interferograms.readers._indexed import SceneDataset
 
@@ -204,17 +184,11 @@ def test_desktop_export_hides_controls_and_uses_figure_dpi(tmp_path):
         buttons = {
             c.label.get_text(): c for c in plot._controls if isinstance(c, Button)
         }
-        path = next(
-            c
-            for c in plot._controls
-            if isinstance(c, TextBox) and c.label.get_text() == "Save as "
-        )
-        path.set_val(str(tmp_path / "export.png"))
-        buttons["Export"]._observers.process("clicked", None)
-        buttons["Save figure"]._observers.process("clicked", None)
+        buttons["Figure"]._observers.process("clicked", None)
+        plot.figure.savefig(tmp_path / "export.png")
         with Image.open(tmp_path / "export.png") as image:
             assert image.size == (960, 480)
-        assert buttons["Save figure"].ax.get_visible()
+        assert "Export" not in buttons
     finally:
         plot.close()
 
@@ -235,7 +209,7 @@ def test_desktop_catalog_can_filter_and_select_a_panel():
         controls = plot._palette_browser_controls
         controls[0].set_val("viridis")
         controls[3]._observers.process("clicked", None)
-        assert controls[3].label.get_text() == "Panel: phase"
+        assert controls[3].label.get_text() == "Panel 1: slc (imag)"
         index = next(
             i
             for i, entry in enumerate(plot._palette_browser_entries)
@@ -255,7 +229,6 @@ def test_desktop_catalog_can_filter_and_select_a_panel():
 
 def test_notebook_export_uses_dpi_set_through_widgets(monkeypatch):
     """Notebook previews stay screen-sized while downloads use output settings."""
-    import base64
     import io
 
     import IPython.display
@@ -312,15 +285,6 @@ def test_notebook_export_uses_dpi_set_through_widgets(monkeypatch):
         apply.click()
         assert plot._export_dpi == 120
         plot._dpi_widget.value = 120
-        next(
-            c
-            for c in plot._controls
-            if isinstance(c, widgets.Button) and c.description == "Prepare PNG"
-        ).click()
-        download = plot._download_widget
-        encoded = download.value.split("base64,", 1)[1].split('"', 1)[0]
-        with Image.open(io.BytesIO(base64.b64decode(encoded))) as image:
-            assert image.size == (960, 720)
     finally:
         plot.close()
 

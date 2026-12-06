@@ -47,7 +47,8 @@ def test_notebook_position_navigation_and_panel_layout(
         assert plot.widget.layout.overflow == "auto hidden"
         assert plot._plot_content.layout.width.endswith("px")
         assert plot._preview_viewport.layout.height == "auto"
-        np.testing.assert_allclose(plot.images[0].get_array(), 5)
+        np.testing.assert_allclose(plot.images[0].get_array(), 3)
+        np.testing.assert_allclose(plot.images[1].get_array(), 4)
         plot._navigation_buttons[0].click()
         assert plot._label_widget.value == plot._observation_widget.value == 0
         assert [button.disabled for button in plot._navigation_buttons] == [
@@ -66,8 +67,7 @@ def test_notebook_position_navigation_and_panel_layout(
             if getattr(control, "description", "") == "Apply figure settings"
         ).click()
         assert plot._plot_content.layout.width.endswith("px")
-        plot._panel_controls[0]["variable"].value = ("slc", "real")
-        assert plot._panel_selections()[0] == ("slc", "real")
+        assert plot._panel_selections()[0] == ("slc", None)
     finally:
         plot.close()
 
@@ -209,8 +209,7 @@ def test_notebook_caller_axes_only_offers_single_panels(
         assert ("slc", "iq") not in options
         assert ("slc", "amplitude_phase") not in options
         assert plot._add_variable.disabled
-        variable.value = ("slc", "phase")
-        assert plot._panel_selections() == [("slc", "phase")]
+        assert plot._panel_selections() == [("slc", "amplitude")]
         assert plot.ax is ax
     finally:
         plot.close()
