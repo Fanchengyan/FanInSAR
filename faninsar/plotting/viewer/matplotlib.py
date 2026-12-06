@@ -9,7 +9,7 @@ from collections import Counter
 from datetime import UTC, datetime
 from html import escape
 from threading import RLock, get_ident
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import matplotlib as mpl
 import numpy as np
@@ -27,6 +27,11 @@ from faninsar.plotting.colormaps.picker import (
     favorites,
     resolve_palette,
 )
+
+if TYPE_CHECKING:
+    import xarray as xr
+
+    from .model import FrameModel
 
 logger = setup_logger(__name__)
 _IPYMPL_IMPORT_LOCK = RLock()
@@ -107,7 +112,7 @@ class DatasetPlot:
 
     def __init__(
         self,
-        model: Any,
+        dataset: xr.Dataset | FrameModel,
         *,
         interactive: bool | None = None,
         variables: str | list[str] | None = None,
@@ -120,7 +125,37 @@ class DatasetPlot:
         subplots_adjust: dict[str, float] | None = None,
         **kwargs: Any,
     ) -> None:
-        """Create a plot for the model's currently selected frame."""
+        """Create a Matplotlib viewer for a scientific dataset.
+
+        Parameters
+        ----------
+        dataset : xarray.Dataset
+            Dataset in its intended selection scope; a frame model is also
+            accepted internally for existing managed viewer calls.
+        variables : str or list of str, optional
+            Actual raster variable names in display order. Complex variables
+            open as a shared-scale real and imaginary pair.
+        compare_coords : str or list of str, optional
+            Unique, non-spatial coordinates selected independently per panel.
+        frame_coord : str, optional
+            One non-spatial coordinate navigated by position across panels.
+        interactive : bool or None, optional
+            Enable interactive controls when available.
+        ref_points : object, optional
+            Inherited, explicit or disabled reference points.
+        full_resolution : bool, default False
+            Read the full selected raster rather than a bounded preview.
+        layout : {"tight", "constrained", "manual"} or None
+            Matplotlib figure layout engine.
+        ncols : int or None
+            Positive number of panel columns.
+        subplots_adjust : dict or None
+            Matplotlib subplot adjustments, valid with manual layout.
+        **kwargs : Any
+            Figure and image options, including figsize, dpi and ax.
+
+        """
+        model = dataset
         if layout not in (None, "tight", "constrained", "manual"):
             reject(f"Invalid figure layout: {layout!r}", ValueError, logger=logger)
         if ncols is not None and (

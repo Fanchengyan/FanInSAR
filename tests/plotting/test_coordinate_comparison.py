@@ -263,3 +263,93 @@ def test_scalar_complex_selection_survives_coordinate_and_frame_changes() -> Non
     comparison.set_selection(0, "z", None)
     assert len(comparison.panels[0].frames) == 2
     comparison.close()
+
+
+def test_public_defaults_and_viewer_menus_exclude_non_rasters(monkeypatch) -> None:
+    """Both actual viewers show only variables with eligible raster dimensions."""
+    import faninsar as fi
+    from faninsar.plotting.viewer import matplotlib as viewer
+    from faninsar.plotting.viewer.managed import MetadataDataset
+
+    dataset = xr.Dataset(
+        {
+            "quality": (("time", "band"), np.ones((2, 3))),
+            "image": (("time", "y", "x"), np.ones((2, 3, 4))),
+            "other": (("time", "y", "x"), np.full((2, 3, 4), 2.0)),
+            "text": (("time", "y", "x"), np.full((2, 3, 4), "bad")),
+            "unresolved": (("time", "band", "y", "x"), np.ones((2, 3, 3, 4))),
+        },
+        coords={"time": [0, 1], "band": [0, 1, 2]},
+    )
+    monkeypatch.setattr(viewer, "_notebook", lambda: True)
+    plot = fi.DatasetPlot(dataset=dataset, frame_coord="time", interactive=True)
+    explorer = MetadataDataset(dataset).explore(frame_coord="time")
+    try:
+        assert plot.model.variable == explorer.model.variable == "image"
+        plot_options = dict(plot._panel_controls[0]["variable"].options)
+        explorer_options = explorer.variable.options
+        assert {v[0] for v in plot_options.values() if v} == {"image", "other"}
+        assert {v[0] for v in explorer_options.values()} == {"image", "other"}
+        with pytest.raises(ValueError, match="unresolved or ambiguous"):
+            fi.DatasetPlot(dataset=dataset, variables="quality", frame_coord="time")
+        with pytest.raises(ValueError, match="unresolved or ambiguous"):
+            fi.DatasetPlot(dataset=dataset, variables="text", frame_coord="time")
+    finally:
+        plot.close()
+        explorer.close()
+
+
+def test_public_signature_and_synthetic_spatial_dimensions() -> None:
+    """Public constructor and managed accessors advertise current controls."""
+    import inspect
+
+    import faninsar as fi
+    from faninsar.plotting.viewer.accessor import (
+        DatasetPlotAccessor,
+        DatasetViewerMixin,
+    )
+    from faninsar.plotting.viewer.managed import ArrayPlotAccessor, ArrayViewerMixin
+
+    constructor = inspect.signature(fi.DatasetPlot)
+    assert next(iter(constructor.parameters)) == "dataset"
+    assert constructor.parameters["dataset"].annotation != inspect.Parameter.empty
+    plot_params = {
+        "variables",
+        "compare_coords",
+        "frame_coord",
+        "layout",
+        "ncols",
+        "subplots_adjust",
+        "figsize",
+        "dpi",
+    }
+    explore_params = {
+        "variables",
+        "compare_coords",
+        "frame_coord",
+        "layout",
+        "width",
+        "height",
+        "gap",
+    }
+    for method in (DatasetPlotAccessor.__call__, ArrayPlotAccessor.__call__):
+        parameters = inspect.signature(method).parameters
+        assert plot_params <= set(parameters)
+        assert "variable" not in parameters and "component" not in parameters
+    for method in (DatasetViewerMixin.explore, ArrayViewerMixin.explore):
+        parameters = inspect.signature(method).parameters
+        assert explore_params <= set(parameters)
+        assert "variable" not in parameters and "component" not in parameters
+    dataset = xr.Dataset(
+        {
+            "quality": (("time", "band"), np.ones((2, 3))),
+            "image": (("time", "row", "column"), np.ones((2, 1, 4))),
+        },
+        coords={"time": [1, 2]},
+    )
+    plot = fi.DatasetPlot(dataset=dataset, frame_coord="time", interactive=False)
+    try:
+        assert plot.model.variable == "image"
+        assert plot.model.current.values.shape == (1, 4)
+    finally:
+        plot.close()

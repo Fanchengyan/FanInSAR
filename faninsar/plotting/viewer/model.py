@@ -2041,10 +2041,6 @@ class _CoordinateComparison(ComparisonModel):
             coord = dataset.coords[name]
             if coord.ndim == 1:
                 self._spatial_dims.add(coord.dims[0])
-        if not self._spatial_dims and not isinstance(dataset, DatasetViewerMixin):
-            for array in dataset.data_vars.values():
-                if array.ndim == 2:
-                    self._spatial_dims.update(array.dims)
         self._coordinate_dims: dict[str, str] = {}
         self._coordinates: dict[str, tuple[object, ...]] = {}
         used_dims: set[str] = set()
@@ -2127,7 +2123,7 @@ class _CoordinateComparison(ComparisonModel):
                     self.add_panel()
                     self.panels[0].error = self.model.error
                     return
-                msg = "no eligible spatial variables"
+                msg = "no eligible spatial variables; dimensions may be unresolved"
                 logger.error("%s", msg)
                 raise ValueError(msg)
             first = self._all_variables[0]
@@ -2139,7 +2135,8 @@ class _CoordinateComparison(ComparisonModel):
                     _frame_coord=frame_coord,
                     **self.options,
                 )
-                first = initial.variable or first
+                if initial.variable in self._all_variables:
+                    first = initial.variable
                 initial.close()
             names = [first]
         elif isinstance(variables, str) and variables:
@@ -2156,7 +2153,10 @@ class _CoordinateComparison(ComparisonModel):
             raise ValueError(msg)
         for name in names:
             if name not in self._all_variables:
-                msg = f"Unknown gridded variable: {name}"
+                msg = (
+                    f"Unknown gridded variable or unresolved or ambiguous "
+                    f"raster dimensions: {name!r}"
+                )
                 logger.error("%s", msg)
                 raise ValueError(msg)
             self.add_panel(name)
@@ -2167,19 +2167,52 @@ class _CoordinateComparison(ComparisonModel):
         self.model = self.models[0]
 
     def _eligible_variables(self) -> tuple[str, ...]:
+        """Find numeric variables with two displayable spatial dimensions."""
         leaves = (
             (self.inventory.sel(looks=look) for look in self.looks)
             if self.inventory is not None
             else (self._dataset,)
         )
-        return tuple(
-            dict.fromkeys(
-                str(name)
-                for leaf in leaves
-                for name, arr in leaf.data_vars.items()
-                if arr.ndim >= 2
-            )
-        )
+        selected_dims = set(self._coordinate_dims.values())
+        names: dict[str, None] = {}
+        for leaf in leaves:
+            for name, arr in leaf.data_vars.items():
+                if arr.dtype.kind not in "biufc":
+                    continue
+                remaining = [
+                    dim
+                    for dim in arr.dims
+                    if dim not in selected_dims
+                    and dim not in (self._frame_dim, "bursts")
+                ]
+                named = next(
+                    (
+                        pair
+                        for pair in (
+                            ("y", "x"),
+                            ("latitude", "longitude"),
+                            ("lat", "lon"),
+                        )
+                        if set(pair) <= set(remaining)
+                    ),
+                    None,
+                )
+                if named is not None:
+                    unresolved = [dim for dim in remaining if dim not in named]
+                    eligible = all(arr.sizes[dim] == 1 for dim in unresolved)
+                elif self._spatial_dims:
+                    spatial = [dim for dim in remaining if dim in self._spatial_dims]
+                    eligible = len(spatial) == 2 and all(
+                        arr.sizes[dim] == 1 for dim in remaining if dim not in spatial
+                    )
+                else:
+                    eligible = len(remaining) == 2 or (
+                        len(remaining) > 2
+                        and sum(arr.sizes[dim] > 1 for dim in remaining) == 2
+                    )
+                if eligible:
+                    names[str(name)] = None
+        return tuple(names)
 
     def _slice(self, coordinates: dict[str, object]) -> Any:
         dataset = self._dataset
@@ -2208,9 +2241,9 @@ class _CoordinateComparison(ComparisonModel):
         if len(spatial) != 2:
             spatial = [dim for dim in ("lat", "lon") if dim in arr.dims]
         if len(spatial) != 2:
-            remaining = [
-                dim for dim in arr.dims if dim != self._frame_dim and arr.sizes[dim] > 1
-            ]
+            remaining = [dim for dim in arr.dims if dim != self._frame_dim]
+            if len(remaining) > 2:
+                remaining = [dim for dim in remaining if arr.sizes[dim] > 1]
             if len(remaining) != 2:
                 msg = f"variable {variable!r} has no unambiguous spatial dimensions"
                 logger.error("%s", msg)
@@ -2302,6 +2335,9 @@ class _CoordinateComparison(ComparisonModel):
             _frame_coord=self.frame_coord,
             **self.options,
         )
+        model.variables = tuple(
+            name for name in model.variables if name in self._all_variables
+        )
         model._panel_coordinates = dict(coords)
         self.panels.insert(index, PanelSelection(variable, component))
         self.panel_coordinates.insert(index, coords)
@@ -2347,6 +2383,9 @@ class _CoordinateComparison(ComparisonModel):
             _frame_coord=self.frame_coord,
             **self.options,
         )
+        model.variables = tuple(
+            name for name in model.variables if name in self._all_variables
+        )
         model._panel_coordinates = dict(coords)
         previous = self.models[index]
         model.reference_policy = previous.reference_policy
@@ -2372,7 +2411,7 @@ class _CoordinateComparison(ComparisonModel):
     def set_selection(self, index: int, variable: str, component: Any = None) -> None:
         """Select an actual variable on one panel."""
         if variable not in self._all_variables:
-            msg = f"Unknown gridded variable: {variable}"
+            msg = f"Unknown or unresolved gridded variable: {variable}"
             logger.error("%s", msg)
             raise ValueError(msg)
         self._validate_component(variable, component)
@@ -2385,6 +2424,9 @@ class _CoordinateComparison(ComparisonModel):
             _defer_render=True,
             _frame_coord=self.frame_coord,
             **self.options,
+        )
+        model.variables = tuple(
+            name for name in model.variables if name in self._all_variables
         )
         model._panel_coordinates = dict(coords)
         previous = self.models[index]

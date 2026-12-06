@@ -251,7 +251,9 @@ frame selector navigates observations by position:
        compare_coords="looks", frame_coord="pairs", ncols=2,
    )
    assert isinstance(view, fi.DatasetPlot)
-   view.set_panel(0, looks=(5, 1))
+   # Choose a grid present in the selected inventory.
+   selected_look = stack.interferograms.default.coords["looks"].values[-1]
+   view.set_panel(0, looks=selected_look)
    view.figure.savefig("comparison.png")
 
 The public ``fi.DatasetPlot`` also accepts a native xarray Dataset without

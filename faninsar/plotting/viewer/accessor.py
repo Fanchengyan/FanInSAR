@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from faninsar.logging import setup_logger
 
@@ -25,38 +25,53 @@ class DatasetPlotAccessor:
     def __call__(
         self,
         *,
-        variable: str | None = None,
         variables: str | list[str] | None = None,
         compare_coords: str | list[str] | None = None,
         frame_coord: str | None = None,
         ref_points: object = "inherit",
         interactive: bool | None = None,
+        layout: Literal["tight", "constrained", "manual"] | None = None,
+        ncols: int | None = None,
+        subplots_adjust: dict[str, float] | None = None,
+        figsize: tuple[float, float] | None = None,
+        dpi: float | None = None,
         **kwargs: Any,
     ) -> DatasetPlot | ProfilePlot:
         """Open the Matplotlib dataset viewer.
 
         Parameters
         ----------
-        variable : str or None, optional
-            Initial gridded variable.
         variables : str or list of str, optional
             Ordered actual variables to display.
         compare_coords : str or list of str, optional
-            Panel-local comparison coordinates.
+            Unique one-dimensional non-spatial coordinates selected per panel.
+            Coordinates must use distinct dimensions and not share the frame axis.
         frame_coord : str, optional
-            Shared positional frame coordinate.
+            Shared one-dimensional observation coordinate, addressed by position.
+            Duplicate frame labels remain distinct.
         ref_points : object, optional
             Inherited, explicit, or disabled reference points.
         interactive : bool or None, optional
             Enable controls where supported.
+        layout : {"tight", "constrained", "manual"} or None
+            Figure layout engine; manual permits subplot adjustments.
+        ncols : int or None
+            Positive number of panel columns.
+        subplots_adjust : dict or None
+            Matplotlib subplot settings, used with manual layout.
+        figsize : tuple of float or None
+            Figure dimensions in inches.
+        dpi : float or None
+            Figure resolution in dots per inch.
         **kwargs : Any
-            Options passed to :func:`plot_dataset`, including ``component``
-            and ``full_resolution``.
+            Other plot options, including ``full_resolution``. Legacy scalar
+            ``component`` and ``variable`` keywords remain supported. Paired
+            component presets are rejected; select a complex variable by name.
 
         Returns
         -------
-        DatasetPlot
-            Owned plot and controller.
+        DatasetPlot or ProfilePlot
+            Owned raster viewer or one-dimensional numeric profile.
 
         Raises
         ------
@@ -66,14 +81,25 @@ class DatasetPlotAccessor:
         """
         from faninsar.plotting.viewer.matplotlib import plot_dataset
 
+        figure_options = {
+            name: value
+            for name, value in {
+                "layout": layout,
+                "ncols": ncols,
+                "subplots_adjust": subplots_adjust,
+                "figsize": figsize,
+                "dpi": dpi,
+            }.items()
+            if value is not None
+        }
         return plot_dataset(
             self.dataset,
-            variable=variable,
             variables=variables,
             compare_coords=compare_coords,
             frame_coord=frame_coord,
             ref_points=ref_points,
             interactive=interactive,
+            **figure_options,
             **kwargs,
         )
 
@@ -119,13 +145,12 @@ class DatasetViewerMixin:
     def explore(
         self,
         *,
-        variable: str | None = None,
         variables: str | list[str] | None = None,
         compare_coords: str | list[str] | None = None,
         frame_coord: str | None = None,
         ref_points: object = "inherit",
         basemap: object = None,
-        layout: str = "horizontal",
+        layout: Literal["horizontal", "vertical"] = "horizontal",
         width: int = 650,
         height: int = 500,
         gap: int | None = None,
@@ -135,14 +160,14 @@ class DatasetViewerMixin:
 
         Parameters
         ----------
-        variable : str or None, optional
-            Initial gridded variable.
         variables : str or list of str, optional
             Ordered actual variables to display.
         compare_coords : str or list of str, optional
-            Panel-local comparison coordinates.
+            Unique one-dimensional non-spatial coordinates selected per panel.
+            Coordinates must use distinct dimensions and not share the frame axis.
         frame_coord : str, optional
-            Shared positional frame coordinate.
+            Shared one-dimensional observation coordinate, addressed by position.
+            Duplicate frame labels remain distinct.
         ref_points : object, optional
             Inherited, explicit, or disabled reference points.
         basemap : str or None, optional
@@ -154,8 +179,9 @@ class DatasetViewerMixin:
         gap : int or None
             Gap between panels in CSS pixels.
         **kwargs : Any
-            Explorer options, including ``full_resolution``, ``cmap``, and
-            the complex ``component`` projection.
+            Explorer options, including ``full_resolution`` and ``cmap``.
+            Legacy scalar ``component`` and ``variable`` keywords remain
+            supported; paired component presets are rejected.
 
         Returns
         -------
@@ -176,7 +202,6 @@ class DatasetViewerMixin:
 
         return explore_dataset(
             self,
-            variable=variable,
             variables=variables,
             compare_coords=compare_coords,
             frame_coord=frame_coord,

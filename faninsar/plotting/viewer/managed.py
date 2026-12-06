@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 import xarray as xr
 
 from faninsar.logging import setup_logger
 from faninsar.plotting.render._xarray_display import FanInSARDisplayMixin
-from faninsar.plotting.viewer.accessor import DatasetViewerMixin
+from faninsar.plotting.viewer.accessor import DatasetPlotAccessor, DatasetViewerMixin
 
 logger = setup_logger(__name__)
 
@@ -190,12 +190,68 @@ class ArrayPlotAccessor:
         """Bind the current array."""
         self.array = array
 
-    def __call__(self, **kwargs: Any) -> Any:
-        """Open the owned plotting view."""
-        from faninsar.plotting.viewer.matplotlib import plot_dataset
+    def __call__(
+        self,
+        *,
+        variables: str | list[str] | None = None,
+        compare_coords: str | list[str] | None = None,
+        frame_coord: str | None = None,
+        ref_points: object = "inherit",
+        interactive: bool | None = None,
+        layout: Literal["tight", "constrained", "manual"] | None = None,
+        ncols: int | None = None,
+        subplots_adjust: dict[str, float] | None = None,
+        figsize: tuple[float, float] | None = None,
+        dpi: float | None = None,
+        **kwargs: Any,
+    ) -> Any:
+        """Open a raster viewer or numeric profile.
 
+        Parameters
+        ----------
+        variables : str or list of str, optional
+            Actual variable names in display order.
+        compare_coords : str or list of str, optional
+            Unique non-spatial panel-local coordinates.
+        frame_coord : str, optional
+            Shared coordinate navigated by position.
+        ref_points : object, optional
+            Reference points or inherited policy.
+        interactive : bool or None, optional
+            Enable interactive controls when available.
+        layout : {"tight", "constrained", "manual"} or None
+            Matplotlib layout engine.
+        ncols : int or None
+            Positive number of panel columns.
+        subplots_adjust : dict or None
+            Manual Matplotlib subplot settings.
+        figsize : tuple of float or None
+            Figure dimensions in inches.
+        dpi : float or None
+            Figure resolution in dots per inch.
+        **kwargs : Any
+            Other viewer options, including legacy scalar component.
+
+        Returns
+        -------
+        DatasetPlot or ProfilePlot
+            Owned raster viewer or numeric profile.
+
+        """
         _check_visualizable(self.array)
-        return plot_dataset(_viewer_array_dataset(self.array), **kwargs)
+        return DatasetPlotAccessor(_viewer_array_dataset(self.array))(
+            variables=variables,
+            compare_coords=compare_coords,
+            frame_coord=frame_coord,
+            ref_points=ref_points,
+            interactive=interactive,
+            layout=layout,
+            ncols=ncols,
+            subplots_adjust=subplots_adjust,
+            figsize=figsize,
+            dpi=dpi,
+            **kwargs,
+        )
 
     def __getattr__(self, name: str) -> Any:
         """Explain how to access native plotting methods."""
@@ -214,12 +270,63 @@ class ArrayViewerMixin:
         """Return the owned array plot accessor."""
         return ArrayPlotAccessor(self)
 
-    def explore(self, **kwargs: Any) -> Any:
-        """Open the optional interactive viewer."""
-        from faninsar.plotting.viewer.explorer import explore_dataset
+    def explore(
+        self,
+        *,
+        variables: str | list[str] | None = None,
+        compare_coords: str | list[str] | None = None,
+        frame_coord: str | None = None,
+        ref_points: object = "inherit",
+        basemap: object = None,
+        layout: Literal["horizontal", "vertical"] = "horizontal",
+        width: int = 650,
+        height: int = 500,
+        gap: int | None = None,
+        **kwargs: Any,
+    ) -> Any:
+        """Open the optional interactive viewer.
 
+        Parameters
+        ----------
+        variables : str or list of str, optional
+            Actual variable names in display order.
+        compare_coords : str or list of str, optional
+            Unique non-spatial panel-local coordinates.
+        frame_coord : str, optional
+            Shared coordinate navigated by position.
+        ref_points : object, optional
+            Reference points or inherited policy.
+        basemap : str or None, optional
+            Explicit basemap; None keeps the view offline.
+        layout : {"horizontal", "vertical"}
+            Panel arrangement.
+        width, height : int
+            Panel size in CSS pixels.
+        gap : int or None
+            Gap between panels in CSS pixels.
+        **kwargs : Any
+            Other explorer options, including legacy scalar component.
+
+        Returns
+        -------
+        DatasetExplorer
+            Interactive view requiring a live kernel or server.
+
+        """
         _check_visualizable(self)
-        return explore_dataset(_viewer_array_dataset(self), **kwargs)
+        return DatasetViewerMixin.explore(
+            _viewer_array_dataset(self),
+            variables=variables,
+            compare_coords=compare_coords,
+            frame_coord=frame_coord,
+            ref_points=ref_points,
+            basemap=basemap,
+            layout=layout,
+            width=width,
+            height=height,
+            gap=gap,
+            **kwargs,
+        )
 
     def to_dataset(
         self, dim: Any = None, *, name: Any = None, promote_attrs: bool = False
