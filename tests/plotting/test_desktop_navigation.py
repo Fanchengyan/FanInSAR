@@ -130,7 +130,7 @@ def test_desktop_programmatic_save_and_popup_cleanup(tmp_path):
         plot.figure.savefig(tmp_path / "display.png", dpi=100)
         assert plot.figure.subplotpars.bottom == before
         assert plot._desktop_menu == "display"
-        _click(buttons["Export"])
+        _click(buttons["Figure"])
         plot.figure.savefig(tmp_path / "export.png", dpi=100)
         with (
             Image.open(tmp_path / "display.png") as first,
