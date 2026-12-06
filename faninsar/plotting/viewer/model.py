@@ -81,6 +81,7 @@ class FrameModel:
         | None = None,
         full_resolution: bool = False,
         _defer_render: bool = False,
+        _frame_coord: str | None = None,
     ) -> None:
         """Initialize selection, reference and scale state."""
         from faninsar.data.reference import resolve_ref_points_argument
@@ -108,6 +109,7 @@ class FrameModel:
                 names = tuple(dataset.data_vars)
                 dataset = merge(dataset)[list(names)]
         self.dataset = dataset
+        self._frame_coord = _frame_coord
         self.full_resolution = bool(full_resolution)
         if component not in (
             None,
@@ -216,11 +218,17 @@ class FrameModel:
         old_axis, old_observation = self.observation_axis, self.observation
         self.variable = name
         arr = self.dataset[name]
-        self.observation_axis = next(
-            (axis for axis in ("dates", "pairs") if axis in arr.dims), None
+        frame_coord = self._frame_coord
+        frame_dim = self.dataset.coords[frame_coord].dims[0] if frame_coord else None
+        self.observation_axis = (
+            (frame_dim if frame_dim in arr.dims else None)
+            if frame_coord
+            else next((axis for axis in ("dates", "pairs") if axis in arr.dims), None)
         )
         self.observation_labels = (
-            self._labels(self.observation_axis) if self.observation_axis else ()
+            self._labels(frame_coord or self.observation_axis)
+            if self.observation_axis
+            else ()
         )
         self.observation_index = 0 if self.observation_labels else None
         if old_axis == self.observation_axis and old_observation is not None:
@@ -1306,6 +1314,7 @@ class PanelSelection:
     component: Projection | None
     frame: Frame | None = None
     error: str | None = None
+    frames: tuple[Frame, ...] = ()
     _scales: dict[tuple[str, Projection | None], _PanelScaleState] = field(
         default_factory=dict
     )
@@ -1954,3 +1963,401 @@ class MultiLookComparison(ComparisonModel):
         self._grid_cache.clear()
         for panel in self.panels:
             panel.frame = None
+
+
+def build_comparison(
+    dataset: Any,
+    *,
+    variables: str | list[str] | None = None,
+    compare_coords: str | list[str] | None = None,
+    frame_coord: str | None = None,
+    ref_points: object = "inherit",
+    full_resolution: bool = False,
+) -> ComparisonModel:
+    """Build a shared comparison from a scoped scientific dataset.
+
+    Coordinates are interpreted in the order of the supplied dataset. A
+    comparison coordinate selects one underlying dimension independently for
+    each panel; the frame coordinate is shared and addressed by position.
+    """
+    return _CoordinateComparison(
+        dataset,
+        variables=variables,
+        compare_coords=compare_coords,
+        frame_coord=frame_coord,
+        ref_points=ref_points,
+        full_resolution=full_resolution,
+    )
+
+
+class _CoordinateComparison(ComparisonModel):
+    """Extend comparison state with independent scientific coordinate selections."""
+
+    def __init__(
+        self,
+        dataset: Any,
+        *,
+        variables: str | list[str] | None,
+        compare_coords: str | list[str] | None,
+        frame_coord: str | None,
+        ref_points: object,
+        full_resolution: bool,
+    ) -> None:
+        self.inventory = (
+            dataset if getattr(dataset, "_faninsar_look_leaves", None) else None
+        )
+        if compare_coords is None:
+            compare_coords = ["looks"] if self.inventory is not None else []
+        elif isinstance(compare_coords, str):
+            compare_coords = [compare_coords]
+        elif not isinstance(compare_coords, list) or not compare_coords:
+            msg = "compare_coords must be a nonempty string or list"
+            logger.error("%s", msg)
+            raise ValueError(msg)
+        self.compare_coords = tuple(compare_coords)
+        if len(set(self.compare_coords)) != len(self.compare_coords):
+            msg = "comparison coordinates must be distinct"
+            logger.error("%s", msg)
+            raise ValueError(msg)
+        self._coordinate_dims: dict[str, str] = {}
+        self._coordinates: dict[str, tuple[object, ...]] = {}
+        used_dims: set[str] = set()
+        for name in self.compare_coords:
+            if name == "looks" and self.inventory is not None:
+                self._coordinate_dims[name] = name
+                self._coordinates[name] = tuple(dataset._faninsar_look_leaves)
+                used_dims.add(name)
+                continue
+            if name not in dataset.coords or dataset.coords[name].ndim != 1:
+                msg = f"comparison coordinate {name!r} must be one-dimensional"
+                logger.error("%s", msg)
+                raise ValueError(msg)
+            coord = dataset.coords[name]
+            dim = coord.dims[0]
+            if dim in {"x", "y", "latitude", "longitude"} or dim in used_dims:
+                msg = f"invalid or repeated comparison dimension {dim!r}"
+                logger.error("%s", msg)
+                raise ValueError(msg)
+            labels = tuple(coord.values)
+            if not labels or len(set(labels)) != len(labels):
+                msg = f"comparison coordinate {name!r} must have unique nonempty labels"
+                logger.error("%s", msg)
+                raise ValueError(msg)
+            used_dims.add(dim)
+            self._coordinate_dims[name] = dim
+            self._coordinates[name] = labels
+        if frame_coord is None and type(dataset).__name__ != "Dataset":
+            frame_coord = next(
+                (name for name in ("pairs", "dates") if name in dataset.coords), None
+            )
+        self.frame_coord = frame_coord
+        if frame_coord is not None:
+            if (
+                frame_coord not in dataset.coords
+                or dataset.coords[frame_coord].ndim != 1
+            ):
+                msg = f"frame coordinate {frame_coord!r} must be one-dimensional"
+                logger.error("%s", msg)
+                raise ValueError(msg)
+            frame_dim = dataset.coords[frame_coord].dims[0]
+            if frame_dim in used_dims or frame_dim in {
+                "x",
+                "y",
+                "latitude",
+                "longitude",
+            }:
+                msg = "frame and comparison dimensions must be distinct and non-spatial"
+                logger.error("%s", msg)
+                raise ValueError(msg)
+            labels = tuple(dataset.coords[frame_coord].values)
+            if not labels:
+                msg = "frame coordinate must not be empty"
+                logger.error("%s", msg)
+                raise ValueError(msg)
+        else:
+            frame_dim, labels = None, ()
+        self._frame_dim = frame_dim
+        self._dataset = dataset
+        self.options = {"ref_points": ref_points, "full_resolution": full_resolution}
+        self.panel_coordinates: list[dict[str, object]] = []
+        self.models: list[FrameModel] = []
+        self.panels: list[PanelSelection] = []
+        self.observation_axis = frame_dim
+        self.observation_labels = labels
+        self.observation_index = 0 if labels else None
+        self.observation = labels[0] if labels else None
+        self._cache: dict[object, Any] = {}
+        self._grid_cache: dict[object, Any] = {}
+        if self.inventory is not None:
+            self.looks = tuple(dataset._faninsar_look_leaves)
+            self.panel_looks: list[object] = []
+        default_coords = {name: values[0] for name, values in self._coordinates.items()}
+        sample = self._slice(default_coords)
+        if variables is None:
+            initial = FrameModel(
+                sample, _defer_render=True, _frame_coord=frame_coord, **self.options
+            )
+            names = [initial.variable]
+            initial.close()
+        elif isinstance(variables, str):
+            names = [variables]
+        elif (
+            isinstance(variables, list)
+            and variables
+            and all(isinstance(name, str) for name in variables)
+        ):
+            names = list(variables)
+        else:
+            msg = "variables must be a nonempty string or list of names"
+            logger.error("%s", msg)
+            raise ValueError(msg)
+        self._all_variables = self._eligible_variables()
+        for name in names:
+            if name not in self._all_variables:
+                msg = f"Unknown gridded variable: {name}"
+                logger.error("%s", msg)
+                raise ValueError(msg)
+            self.add_panel(name)
+        if not self.panels:
+            msg = "no eligible spatial variables"
+            logger.error("%s", msg)
+            raise ValueError(msg)
+        self.model = self.models[0]
+
+    def _eligible_variables(self) -> tuple[str, ...]:
+        leaves = (
+            (self.inventory.sel(looks=look) for look in self.looks)
+            if self.inventory is not None
+            else (self._dataset,)
+        )
+        return tuple(
+            dict.fromkeys(
+                str(name)
+                for leaf in leaves
+                for name, arr in leaf.data_vars.items()
+                if arr.ndim >= 2
+            )
+        )
+
+    def _slice(self, coordinates: dict[str, object]) -> Any:
+        dataset = self._dataset
+        if self.inventory is not None:
+            dataset = self.inventory.sel(looks=coordinates.get("looks", self.looks[0]))
+        selections = {}
+        for name, value in coordinates.items():
+            if name == "looks" and self.inventory is not None:
+                continue
+            selections[self._coordinate_dims[name]] = self._coordinates[name].index(
+                value
+            )
+        if selections:
+            dataset = dataset.isel(selections)
+        return dataset
+
+    def _prepare(self, dataset: Any, variable: str) -> Any:
+        if variable not in dataset:
+            return dataset
+        arr = dataset[variable]
+        spatial = [dim for dim in ("y", "x") if dim in arr.dims]
+        if len(spatial) != 2:
+            spatial = [dim for dim in ("latitude", "longitude") if dim in arr.dims]
+        if len(spatial) != 2:
+            remaining = [dim for dim in arr.dims if dim != self._frame_dim]
+            if len(remaining) < 2:
+                msg = f"variable {variable!r} has no unambiguous spatial dimensions"
+                logger.error("%s", msg)
+                raise ValueError(msg)
+            spatial = remaining[-2:]
+        unresolved = [
+            dim for dim in arr.dims if dim not in spatial and dim != self._frame_dim
+        ]
+        if any(arr.sizes[dim] != 1 for dim in unresolved):
+            msg = f"variable {variable!r} has unresolved dimensions: {unresolved}"
+            logger.error("%s", msg)
+            raise ValueError(msg)
+        if unresolved:
+            dataset = dataset.isel(dict.fromkeys(unresolved, 0))
+        rename = {
+            dim: target
+            for dim, target in zip(spatial, ("y", "x"), strict=True)
+            if dim != target
+        }
+        if rename:
+            dataset = dataset.rename(rename)
+        return dataset
+
+    def coordinate_options(self, name: str) -> tuple[object, ...]:
+        """Return ordered labels in the scoped coordinate inventory."""
+        return self._coordinates[name]
+
+    def panel_model(self, index: int) -> FrameModel:
+        """Return the selected panel's frame model."""
+        return self.models[index]
+
+    def add_panel(
+        self, variable: str = "", component: Any = None, *, index: int | None = None
+    ) -> None:
+        """Add a logical panel with first-position coordinate selections."""
+        if index is None:
+            index = len(self.panels)
+        coords = {name: values[0] for name, values in self._coordinates.items()}
+        dataset = self._prepare(self._slice(coords), variable)
+        chosen = variable if variable in dataset else None
+        model = FrameModel(
+            dataset,
+            variable=chosen,
+            component="iq",
+            _defer_render=True,
+            _frame_coord=self.frame_coord,
+            **self.options,
+        )
+        self.panels.insert(index, PanelSelection(variable, component))
+        self.panel_coordinates.insert(index, coords)
+        self.models.insert(index, model)
+        if self.inventory is not None:
+            self.panel_looks.insert(index, coords.get("looks", self.looks[0]))
+        if len(self.panels) == 1:
+            self.model = model
+        if variable:
+            self.refresh(indices={index})
+
+    def remove_panel(self, index: int) -> None:
+        """Remove a logical panel."""
+        if len(self.panels) == 1:
+            msg = "at least one comparison panel is required"
+            logger.error("%s", msg)
+            raise ValueError(msg)
+        self.models.pop(index).close()
+        self.panels.pop(index)
+        self.panel_coordinates.pop(index)
+        if self.inventory is not None:
+            self.panel_looks.pop(index)
+        self.model = self.models[0]
+
+    def set_panel(self, index: int, **coordinates: object) -> None:
+        """Update panel-local coordinate labels without changing dataset scope."""
+        coords = dict(self.panel_coordinates[index])
+        for name, label in coordinates.items():
+            if name not in self._coordinates or label not in self._coordinates[name]:
+                msg = f"unknown comparison coordinate or label: {name}={label!r}"
+                logger.error("%s", msg)
+                raise ValueError(msg)
+            coords[name] = label
+        if coords == self.panel_coordinates[index]:
+            return
+        panel = self.panels[index]
+        dataset = self._prepare(self._slice(coords), panel.variable)
+        model = FrameModel(
+            dataset,
+            variable=panel.variable if panel.variable in dataset else None,
+            component="iq",
+            _defer_render=True,
+            _frame_coord=self.frame_coord,
+            **self.options,
+        )
+        self.models[index].close()
+        self.models[index] = model
+        self.panel_coordinates[index] = coords
+        if self.inventory is not None:
+            self.panel_looks[index] = coords.get("looks", self.looks[0])
+        self.model = self.models[0]
+        if panel.variable:
+            self.refresh(indices={index})
+
+    def set_looks(self, index: int, look: object) -> None:
+        """Select a native looks grid for a panel."""
+        self.set_panel(index, looks=look)
+
+    def set_selection(self, index: int, variable: str, component: Any = None) -> None:
+        """Select an actual variable on one panel."""
+        if variable not in self._all_variables:
+            msg = f"Unknown gridded variable: {variable}"
+            logger.error("%s", msg)
+            raise ValueError(msg)
+        self.panels[index].variable = variable
+        self.panels[index].component = component
+        # Rebuild to handle a variable with different spatial dimensions.
+        coords = self.panel_coordinates[index]
+        dataset = self._prepare(self._slice(coords), variable)
+        self.models[index].close()
+        self.models[index] = FrameModel(
+            dataset,
+            variable=variable if variable in dataset else None,
+            component="iq",
+            _defer_render=True,
+            _frame_coord=self.frame_coord,
+            **self.options,
+        )
+        self.model = self.models[0]
+        self.refresh(indices={index})
+
+    def refresh(
+        self, *, skip_static: bool = False, indices: set[int] | None = None
+    ) -> None:
+        """Render logical panels on their selected native grids."""
+        for i, (panel, model) in enumerate(zip(self.panels, self.models, strict=True)):
+            if (indices is not None and i not in indices) or not panel.variable:
+                continue
+            if panel.variable not in model.variables:
+                panel.frame, panel.frames = None, ()
+                panel.error = f"{panel.variable} is unavailable on this looks grid"
+                continue
+            model._select_variable(panel.variable)
+            if skip_static and not model.observation_axis and panel.frame is not None:
+                continue
+            if model.observation_axis and self.observation_index is not None:
+                if self.inventory is not None:
+                    occurrence = sum(
+                        label == self.observation
+                        for label in self.observation_labels[: self.observation_index]
+                    )
+                    matches = [
+                        j
+                        for j, label in enumerate(model.observation_labels)
+                        if label == self.observation
+                    ]
+                    if (
+                        occurrence >= len(matches)
+                        or not model._availability[matches[occurrence]]
+                    ):
+                        panel.frame, panel.frames, panel.error = (
+                            None,
+                            (),
+                            "Selected observation is unavailable on this looks grid",
+                        )
+                        continue
+                    model.observation_index = matches[occurrence]
+                else:
+                    model.observation_index = self.observation_index
+                model.observation = self.observation
+            model.component = (
+                "iq"
+                if np.issubdtype(
+                    model.dataset[panel.variable].dtype, np.complexfloating
+                )
+                else None
+            )
+            try:
+                panel.frame = model._render()
+                panel.frames = model.frames
+                panel.error = model.error
+            except ValueError as error:
+                panel.frame, panel.frames, panel.error = None, (), str(error)
+
+    def set_reference_policy(self, policy: Literal["common", "per_image"]) -> None:
+        """Update reference policy across all logical panels."""
+        if policy not in ("common", "per_image"):
+            msg = "reference policy must be common or per_image"
+            logger.error("%s", msg)
+            raise ValueError(msg)
+        for model in self.models:
+            model.reference_policy = policy
+            model._complex_cache = None
+        self.refresh()
+
+    def close(self) -> None:
+        """Release all panel models and buffers."""
+        for model in self.models:
+            model.close()
+        for panel in self.panels:
+            panel.frame, panel.frames = None, ()
