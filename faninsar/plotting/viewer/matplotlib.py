@@ -2566,20 +2566,11 @@ def plot_dataset(
         Owned plot and controller.
 
     """
-    from .model import FrameModel
+    from .model import FrameModel, resolve_looks_selection
 
-    inventory = None
-    leaves = getattr(dataset, "_faninsar_look_leaves", None)
-    if leaves is not None and len(leaves) > 1:
-        inventory = dataset
-        dataset = dataset.sel(looks=next(iter(leaves)))
-    unavailable_selection = None
-    if inventory is not None and variable is not None and variable not in dataset:
-        for look in leaves:
-            leaf = inventory.sel(looks=look)
-            if variable in leaf and {"y", "x"}.issubset(leaf[variable].dims):
-                unavailable_selection = (variable, component)
-                break
+    dataset, inventory, unavailable_selection = resolve_looks_selection(
+        dataset, variable, component
+    )
     names = (variable,) if variable is not None else tuple(dataset.data_vars)
     if len(names) == 1 and names[0] in dataset.data_vars:
         array = dataset[names[0]]

@@ -199,6 +199,23 @@ def _variable_options(
     return options
 
 
+def _preset_options(model: Any) -> dict[str, tuple[str, str, str]]:
+    """Describe paired complex projections on the selected grid."""
+    dataset = getattr(model, "dataset", None)
+    names = [
+        name
+        for name in model.variables
+        if dataset is not None
+        and np.issubdtype(dataset[name].dtype, np.complexfloating)
+    ]
+    options = {}
+    for name in names:
+        suffix = f" ({name})" if len(names) > 1 else ""
+        options[f"I/Q{suffix}"] = ("preset", name, "iq")
+        options[f"Amplitude / Phase{suffix}"] = ("preset", name, "amplitude_phase")
+    return options
+
+
 class DatasetExplorer:
     """Interactive, Python-backed Panel view of a selected Dataset.
 
@@ -214,15 +231,28 @@ class DatasetExplorer:
         cmap: Any = None,
         width: int = 650,
         height: int = 500,
+        inventory: Any = None,
+        model_options: dict[str, Any] | None = None,
+        unavailable_selection: tuple[str, Any] | None = None,
     ) -> None:
         """Initialize the explorer around a shared frame model."""
         import panel as pn
 
-        from faninsar.plotting.viewer.model import ComparisonModel
+        from faninsar.plotting.viewer.model import ComparisonModel, MultiLookComparison
 
         self.model = model
-        self.comparison = ComparisonModel(model)
-        self._initial_variable = model.variable
+        self.comparison = (
+            MultiLookComparison(model, inventory, model_options or {})
+            if inventory is not None
+            else ComparisonModel(model)
+        )
+        if unavailable_selection is not None:
+            panel = self.comparison.panels[0]
+            panel.variable, panel.component = unavailable_selection
+            self.comparison.refresh(indices={0})
+        self._initial_variable = (
+            unavailable_selection[0] if unavailable_selection else model.variable
+        )
         self._custom_cmaps: dict[str, Any] = {}
         self._pn = pn
         self._choices: dict[tuple[str, str | None], tuple[str, bool]] = {}
@@ -280,21 +310,8 @@ class DatasetExplorer:
         self._views: list[Any] = []
         add_choices: dict[str, Any] = {"Choose a variable or pair": None}
         add_choices.update(self._variable_choices)
+        add_choices.update(_preset_options(model))
         dataset = getattr(model, "dataset", None)
-        complex_names = [
-            name
-            for name in model.variables
-            if dataset is not None
-            and np.issubdtype(dataset[name].dtype, np.complexfloating)
-        ]
-        for name in complex_names:
-            suffix = f" ({name})" if len(complex_names) > 1 else ""
-            add_choices[f"I/Q{suffix}"] = ("preset", name, "iq")
-            add_choices[f"Amplitude / Phase{suffix}"] = (
-                "preset",
-                name,
-                "amplitude_phase",
-            )
         self._blank_choices = add_choices
         self.layout = pn.widgets.Select(
             name="Layout",
@@ -368,6 +385,15 @@ class DatasetExplorer:
         }:
             second = "imag" if model.component == "iq" else "phase"
             self.comparison.add_panel(model.variable, second)
+        elif unavailable_selection and getattr(model, "component", None) in {
+            "iq",
+            "amplitude_phase",
+        }:
+            self.comparison.add_panel()
+            panel = self.comparison.panels[-1]
+            panel.variable = unavailable_selection[0]
+            panel.component = "imag" if model.component == "iq" else "phase"
+            self.comparison.refresh(indices={len(self.comparison.panels) - 1})
         for _ in self.comparison.panels:
             self._add_view()
         self.variable = self._views[0].variable
@@ -692,6 +718,27 @@ class DatasetExplorer:
             css_classes=["explorer-variable"],
         )
 
+        view.looks = None
+        if hasattr(self.comparison, "looks"):
+            view.looks = pn.widgets.Select(
+                name="Looks",
+                options={str(look): look for look in self.comparison.looks},
+                value=self.comparison.panel_looks[index],
+                width=120,
+                margin=(0, 5, 0, 0),
+            )
+            self._watchers.append(
+                (
+                    view.looks,
+                    view.looks.param.watch(
+                        lambda event, v=view: self._panel_event(
+                            self._views.index(v), self._looks, event
+                        ),
+                        "value",
+                    ),
+                )
+            )
+
         view.remove = pn.widgets.Button(
             name="Remove panel",
             description="Remove panel",
@@ -707,6 +754,7 @@ class DatasetExplorer:
         plot.sizing_mode = "fixed"
         histogram.sizing_mode = "fixed"
         view.controls = pn.FlexBox(
+            *([view.looks] if view.looks is not None else []),
             view.variable,
             view.remove,
             flex_wrap="nowrap",
@@ -1193,7 +1241,28 @@ class DatasetExplorer:
                 button.visible = bool(labels)
             self.observation.visible = bool(labels)
             self.timeline.visible = bool(labels)
+            panel_model = (
+                self.comparison.panel_model(self._active_index)
+                if hasattr(self.comparison, "panel_model")
+                else self.model
+            )
+            if hasattr(self.comparison, "panel_model"):
+                self._variable_choices = _variable_options(
+                    panel_model, single_panel=True
+                )
+            selection = self.comparison.panels[self._active_index]
+            if selection.variable and not any(
+                value[0] == selection.variable
+                for value in self._variable_choices.values()
+            ):
+                self._variable_choices[f"{selection.variable} (unavailable)"] = (
+                    selection.variable,
+                    selection.component,
+                )
             self.variable.visible = bool(self._variable_choices)
+            view = self._views[self._active_index]
+            if view.looks is not None:
+                view.looks.value = self.comparison.panel_looks[self._active_index]
             bursts = [str(x) for x in self.model.burst_labels]
             self.burst.options = bursts
             self.burst.value = (
@@ -1211,8 +1280,11 @@ class DatasetExplorer:
             )
             selected = self._selected_variable()
             is_blank = not self.comparison.panels[self._active_index].variable
+            blank_choices = {"Choose a variable or pair": None}
+            blank_choices.update(self._variable_choices)
+            blank_choices.update(_preset_options(panel_model))
             self.variable.options = (
-                self._blank_choices if is_blank else self._variable_choices
+                blank_choices if is_blank else self._variable_choices
             )
             self.variable.value = selected if not is_blank else None
             if self._frame is not None:
@@ -1462,6 +1534,10 @@ class DatasetExplorer:
             self._refresh()
             self.status.object = f"**Unable to display frame:** {exc}"
 
+    def _looks(self, event: Any) -> None:
+        """Switch one panel to the chosen native grid."""
+        self._change(self.comparison.set_looks, self._active_index, event.new)
+
     def _variable(self, event: Any) -> None:
         if event.new is None:
             return
@@ -1645,7 +1721,7 @@ def explore_dataset(
         message = "Explorer requires optional dependencies; install FanInSAR[explore]."
         logger.exception(message)
         raise ImportError(message) from exc
-    from faninsar.plotting.viewer.model import FrameModel
+    from faninsar.plotting.viewer.model import FrameModel, resolve_looks_selection
 
     if basemap is not None and basemap not in _TILES:
         msg = f"Unknown basemap {basemap!r}; choose one of {list(_TILES)} or None."
@@ -1656,16 +1732,41 @@ def explore_dataset(
         msg = f"Unexpected explorer options: {sorted(unexpected)}"
         logger.error("%s", msg)
         raise TypeError(msg)
+    component = kwargs.get("component")
+    dataset, inventory, unavailable = resolve_looks_selection(
+        dataset, variable, component, include_single=True
+    )
+    model = FrameModel(
+        dataset,
+        variable=None if unavailable else variable,
+        ref_points=ref_points,
+        component=component,
+        full_resolution=full_resolution,
+        _defer_render=unavailable is not None,
+    )
+    if unavailable is not None:
+        model.error = f"{variable} is unavailable on this looks grid"
+        for look in inventory._faninsar_look_leaves:
+            leaf = inventory.sel(looks=look)
+            if variable in leaf and np.issubdtype(
+                leaf[variable].dtype, np.complexfloating
+            ):
+                unavailable = (
+                    variable,
+                    {
+                        None: "amplitude",
+                        "amplitude_phase": "amplitude",
+                        "iq": "real",
+                    }.get(component, component),
+                )
+                break
     return DatasetExplorer(
-        FrameModel(
-            dataset,
-            variable=variable,
-            ref_points=ref_points,
-            component=kwargs.get("component"),
-            full_resolution=full_resolution,
-        ),
+        model,
         basemap=basemap,
         cmap=kwargs.get("cmap"),
         width=width,
         height=height,
+        inventory=inventory,
+        model_options={"ref_points": ref_points, "full_resolution": full_resolution},
+        unavailable_selection=unavailable,
     )
