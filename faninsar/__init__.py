@@ -7,6 +7,8 @@ their owning subpackages.
 
 from __future__ import annotations
 
+from typing import Any
+
 from faninsar.core.acquisition import Acquisition, Acquisitions
 from faninsar.core.baseline import Baselines
 from faninsar.core.pair import Pair, Pairs
@@ -30,6 +32,7 @@ __all__ = [
     "Acquisition",
     "Acquisitions",
     "Baselines",
+    "DatasetPlot",
     "Frequency",
     "IFGDataset",
     "InterferogramDataset",
@@ -45,3 +48,13 @@ __all__ = [
     "remote",
     "stack",
 ]
+
+
+def __getattr__(name: str) -> Any:
+    """Load the public viewer only when requested."""
+    if name == "DatasetPlot":
+        from faninsar.plotting.viewer.matplotlib import DatasetPlot
+
+        return DatasetPlot
+    msg = f"module {__name__!r} has no attribute {name!r}"
+    raise AttributeError(msg)

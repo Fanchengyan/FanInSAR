@@ -2003,6 +2003,10 @@ class _CoordinateComparison(ComparisonModel):
         ref_points: object,
         full_resolution: bool,
     ) -> None:
+        import pandas as pd
+
+        from faninsar.plotting.viewer.accessor import DatasetViewerMixin
+
         self.inventory = (
             dataset if getattr(dataset, "_faninsar_look_leaves", None) else None
         )
@@ -2039,14 +2043,15 @@ class _CoordinateComparison(ComparisonModel):
                 logger.error("%s", msg)
                 raise ValueError(msg)
             labels = tuple(coord.values)
-            if not labels or len(set(labels)) != len(labels):
+            index = pd.Index(labels)
+            if not labels or not index.is_unique or index.hasnans:
                 msg = f"comparison coordinate {name!r} must have unique nonempty labels"
                 logger.error("%s", msg)
                 raise ValueError(msg)
             used_dims.add(dim)
             self._coordinate_dims[name] = dim
             self._coordinates[name] = labels
-        if frame_coord is None and type(dataset).__name__ != "Dataset":
+        if frame_coord is None and isinstance(dataset, DatasetViewerMixin):
             frame_coord = next(
                 (name for name in ("pairs", "dates") if name in dataset.coords), None
             )
@@ -2070,8 +2075,8 @@ class _CoordinateComparison(ComparisonModel):
                 logger.error("%s", msg)
                 raise ValueError(msg)
             labels = tuple(dataset.coords[frame_coord].values)
-            if not labels:
-                msg = "frame coordinate must not be empty"
+            if not labels or pd.Index(labels).hasnans:
+                msg = "frame coordinate must not be empty or contain null labels"
                 logger.error("%s", msg)
                 raise ValueError(msg)
         else:
@@ -2093,25 +2098,36 @@ class _CoordinateComparison(ComparisonModel):
             self.panel_looks: list[object] = []
         default_coords = {name: values[0] for name, values in self._coordinates.items()}
         sample = self._slice(default_coords)
+        self._all_variables = self._eligible_variables()
         if variables is None:
-            initial = FrameModel(
-                sample, _defer_render=True, _frame_coord=frame_coord, **self.options
-            )
-            names = [initial.variable]
-            initial.close()
-        elif isinstance(variables, str):
+            if not self._all_variables:
+                msg = "no eligible spatial variables"
+                logger.error("%s", msg)
+                raise ValueError(msg)
+            first = self._all_variables[0]
+            if isinstance(dataset, DatasetViewerMixin):
+                prepared = self._prepare(sample, first)
+                initial = FrameModel(
+                    prepared,
+                    _defer_render=True,
+                    _frame_coord=frame_coord,
+                    **self.options,
+                )
+                first = initial.variable or first
+                initial.close()
+            names = [first]
+        elif isinstance(variables, str) and variables:
             names = [variables]
         elif (
             isinstance(variables, list)
             and variables
-            and all(isinstance(name, str) for name in variables)
+            and all(isinstance(name, str) and name for name in variables)
         ):
             names = list(variables)
         else:
             msg = "variables must be a nonempty string or list of names"
             logger.error("%s", msg)
             raise ValueError(msg)
-        self._all_variables = self._eligible_variables()
         for name in names:
             if name not in self._all_variables:
                 msg = f"Unknown gridded variable: {name}"
@@ -2155,6 +2171,8 @@ class _CoordinateComparison(ComparisonModel):
         return dataset
 
     def _prepare(self, dataset: Any, variable: str) -> Any:
+        from faninsar.plotting.viewer.accessor import DatasetViewerMixin
+
         if variable not in dataset:
             return dataset
         arr = dataset[variable]
@@ -2162,14 +2180,25 @@ class _CoordinateComparison(ComparisonModel):
         if len(spatial) != 2:
             spatial = [dim for dim in ("latitude", "longitude") if dim in arr.dims]
         if len(spatial) != 2:
-            remaining = [dim for dim in arr.dims if dim != self._frame_dim]
-            if len(remaining) < 2:
+            remaining = [
+                dim for dim in arr.dims if dim != self._frame_dim and arr.sizes[dim] > 1
+            ]
+            if len(remaining) != 2:
                 msg = f"variable {variable!r} has no unambiguous spatial dimensions"
                 logger.error("%s", msg)
                 raise ValueError(msg)
-            spatial = remaining[-2:]
+            spatial = remaining
+        implicit_burst = (
+            "bursts" in arr.dims
+            and isinstance(dataset, DatasetViewerMixin)
+            and "bursts" not in self._coordinate_dims.values()
+        )
         unresolved = [
-            dim for dim in arr.dims if dim not in spatial and dim != self._frame_dim
+            dim
+            for dim in arr.dims
+            if dim not in spatial
+            and dim != self._frame_dim
+            and not (implicit_burst and dim == "bursts")
         ]
         if any(arr.sizes[dim] != 1 for dim in unresolved):
             msg = f"variable {variable!r} has unresolved dimensions: {unresolved}"
@@ -2255,7 +2284,15 @@ class _CoordinateComparison(ComparisonModel):
             _frame_coord=self.frame_coord,
             **self.options,
         )
-        self.models[index].close()
+        previous = self.models[index]
+        model.reference_policy = previous.reference_policy
+        model.reference_enabled = previous.reference_enabled
+        model.scale_mode = previous.scale_mode
+        model._limits = previous._limits
+        model._manual_limits = previous._manual_limits
+        model._component_limits = previous._component_limits
+        model._component_modes = previous._component_modes
+        previous.close()
         self.models[index] = model
         self.panel_coordinates[index] = coords
         if self.inventory is not None:
@@ -2274,13 +2311,9 @@ class _CoordinateComparison(ComparisonModel):
             msg = f"Unknown gridded variable: {variable}"
             logger.error("%s", msg)
             raise ValueError(msg)
-        self.panels[index].variable = variable
-        self.panels[index].component = component
-        # Rebuild to handle a variable with different spatial dimensions.
         coords = self.panel_coordinates[index]
         dataset = self._prepare(self._slice(coords), variable)
-        self.models[index].close()
-        self.models[index] = FrameModel(
+        model = FrameModel(
             dataset,
             variable=variable if variable in dataset else None,
             component="iq",
@@ -2288,6 +2321,10 @@ class _CoordinateComparison(ComparisonModel):
             _frame_coord=self.frame_coord,
             **self.options,
         )
+        self.models[index].close()
+        self.models[index] = model
+        self.panels[index].variable = variable
+        self.panels[index].component = component
         self.model = self.models[0]
         self.refresh(indices={index})
 
@@ -2343,6 +2380,57 @@ class _CoordinateComparison(ComparisonModel):
                 panel.error = model.error
             except ValueError as error:
                 panel.frame, panel.frames, panel.error = None, (), str(error)
+
+    def scale_mode_for(self, index: int) -> Literal["locked", "per_frame"]:
+        """Return the selected logical panel's scale policy."""
+        return self.models[index].scale_mode_for()
+
+    def set_scale_mode(self, index: int, mode: Literal["locked", "per_frame"]) -> None:
+        """Set a panel's independent scale policy."""
+        model = self.models[index]
+        model.set_scale_mode(mode)
+        panel = self.panels[index]
+        panel.frame, panel.frames, panel.error = (
+            model.current,
+            model.frames,
+            model.error,
+        )
+
+    def set_limits(self, index: int, vmin: float, vmax: float) -> None:
+        """Set panel-local limits, with a shared symmetric I/Q scale."""
+        model = self.models[index]
+        model.set_limits(vmin, vmax)
+        panel = self.panels[index]
+        panel.frame, panel.frames, panel.error = (
+            model.current,
+            model.frames,
+            model.error,
+        )
+
+    def reset_limits(self, index: int) -> None:
+        """Reset one panel's limits."""
+        model = self.models[index]
+        model.reset_limits()
+        panel = self.panels[index]
+        panel.frame, panel.frames, panel.error = (
+            model.current,
+            model.frames,
+            model.error,
+        )
+
+    def set_burst(self, label: object) -> None:
+        """Set the shared burst on every compatible panel."""
+        for model in self.models:
+            if model.burst_labels and label not in model.burst_labels:
+                msg = "unknown burst"
+                logger.error("%s: %s", msg, label)
+                raise ValueError(msg)
+        for model in self.models:
+            if model.burst_labels:
+                model.burst = label
+                model._complex_cache = None
+                model._select_available()
+        self.refresh()
 
     def set_reference_policy(self, policy: Literal["common", "per_image"]) -> None:
         """Update reference policy across all logical panels."""

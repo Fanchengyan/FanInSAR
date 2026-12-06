@@ -192,7 +192,8 @@ for export see :doc:`cog_export`.
 Interactive inspection
 ----------------------
 
-Select a leaf and independent look grid before opening a viewer. Qualified
+Select a leaf before opening a viewer. Independent look grids can be selected
+per panel in the viewer. Qualified
 physical bursts are merged lazily for display using the committed layout;
 select a burst first to inspect it individually:
 
@@ -235,15 +236,31 @@ finished:
 The explorer is offline by default. Selecting the built-in OpenStreetMap
 basemap explicitly sends tile requests that disclose the view extent and IP
 address to its provider. A basemap requires a real georeferenced grid; radar
-coordinates remain on a native canvas. The Matplotlib viewer shows amplitude
-and wrapped phase together by default for complex rasters. The explorer opens
-one panel, initially amplitude for an implicitly selected complex raster.
-Choose ``component="iq"`` or ``component="amplitude_phase"`` to open an
-explicit pair, or ``"amplitude"``, ``"phase"``, ``"real"`` or ``"imag"`` for
-one component. A supplied ``cmap`` applies to both initial panels; their palettes
-can then be adjusted independently (I/Q share a zero-centered scale). A complex
-pair in Matplotlib requires two axes, so a single ``ax`` is accepted only for
-an explicit single component. Preview
+coordinates remain on a native canvas. Selecting a complex variable displays
+its real (I) and imaginary (Q) components together with a shared zero-centered
+scale. Select variables by their actual names and supply them in the desired
+order. Each panel may select comparison coordinates independently while the
+frame selector navigates observations by position:
+
+.. code-block:: python
+
+   import faninsar as fi
+
+   view = stack.interferograms.default.plot(
+       variables=["complex", "coherence"],
+       compare_coords="looks", frame_coord="pairs", ncols=2,
+   )
+   assert isinstance(view, fi.DatasetPlot)
+   view.set_panel(0, looks=(5, 1))
+   view.figure.savefig("comparison.png")
+
+The public ``fi.DatasetPlot`` also accepts a native xarray Dataset without
+changing xarray's own plotting accessor. For example,
+``fi.DatasetPlot(ds, compare_coords=["member", "level"], frame_coord="time")``
+uses panel-local coordinate selectors and one shared frame selector.
+Comparison labels must be unique; duplicate frame labels remain distinct by
+position. A caller can scope the dataset with ``ds.sel(...)`` before opening
+the viewer. Preview
 reads depend on the underlying reader: a reader that eagerly opens its data
 cannot provide bounded end-to-end disk I/O. Reference and scale settings in a
 viewer are local to that viewer. The ``FanInSAR[notebook]`` extra installs
@@ -272,14 +289,13 @@ sampled. Sampling can still read every intersecting source block when no
 overview is available. Use ``leaf.plot(full_resolution=True)`` or
 ``leaf.explore(full_resolution=True)`` to request all
 pixels; this can require substantially more I/O and memory. The explorer places
-Observation, Display, Figure and Export tabs below the imagery. One tab is open
+Observation, Display and Figure tabs below the imagery. One tab is open
 at a time; clicking it again collapses it. Observation controls include first,
 previous, next and last buttons, a frame slider, and a date or pair selector.
 The toolbar above the panels provides Layout and Add variable controls. Each
 panel has a Variable selector and, when multiple panels are present, a remove
 button. Add variable appends an empty panel without reading a raster; select its variable
-to display it. The I/Q and Amplitude / Phase choices in an empty panel create
-two independently editable panels. Panels share the selected observation,
+to display it. Selecting a complex variable opens its I/Q views together. Panels share the selected observation,
 and panels on the same grid share spatial navigation. Static variables stay
 unchanged as the observation moves. Each panel has its own histogram above a
 horizontal color strip. In the Display tab, each panel groups palette filters
@@ -290,8 +306,8 @@ stacks the panels with each legend to the right. Explorer ``width`` and
 ``height`` are CSS pixels per panel; its PNG export
 scale multiplies output pixels and requires a Bokeh-compatible browser and
 Selenium. The exported PNG contains the imagery and its legends without the
-controls, follows the selected layout, and omits empty panels. The Export tab downloads a PNG through the browser; Python callers
-can also use ``explorer.export_png(path, scale_factor=2)`` to write locally. Matplotlib figure size is measured in inches and export density in
+controls, follows the selected layout, and omits empty panels. Python callers
+can use ``explorer.export_png(path, scale_factor=2)`` to write locally. Matplotlib figure size is measured in inches and export density in
 DPI. New Matplotlib figures default to 300 DPI; pass ``figsize=(width, height)``
 and ``dpi=...`` to set the initial output size and density. Interactive
 notebook and desktop controls use a stable screen preview, while Figure settings

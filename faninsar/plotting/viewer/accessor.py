@@ -26,6 +26,9 @@ class DatasetPlotAccessor:
         self,
         *,
         variable: str | None = None,
+        variables: str | list[str] | None = None,
+        compare_coords: str | list[str] | None = None,
+        frame_coord: str | None = None,
         ref_points: object = "inherit",
         interactive: bool | None = None,
         **kwargs: Any,
@@ -36,6 +39,12 @@ class DatasetPlotAccessor:
         ----------
         variable : str or None, optional
             Initial gridded variable.
+        variables : str or list of str, optional
+            Ordered actual variables to display.
+        compare_coords : str or list of str, optional
+            Panel-local comparison coordinates.
+        frame_coord : str, optional
+            Shared positional frame coordinate.
         ref_points : object, optional
             Inherited, explicit, or disabled reference points.
         interactive : bool or None, optional
@@ -60,6 +69,9 @@ class DatasetPlotAccessor:
         return plot_dataset(
             self.dataset,
             variable=variable,
+            variables=variables,
+            compare_coords=compare_coords,
+            frame_coord=frame_coord,
             ref_points=ref_points,
             interactive=interactive,
             **kwargs,
@@ -108,8 +120,15 @@ class DatasetViewerMixin:
         self,
         *,
         variable: str | None = None,
+        variables: str | list[str] | None = None,
+        compare_coords: str | list[str] | None = None,
+        frame_coord: str | None = None,
         ref_points: object = "inherit",
         basemap: object = None,
+        layout: str = "horizontal",
+        width: int = 650,
+        height: int = 500,
+        gap: int | None = None,
         **kwargs: Any,
     ) -> DatasetExplorer:
         """Open the optional interactive geographic explorer.
@@ -118,10 +137,22 @@ class DatasetViewerMixin:
         ----------
         variable : str or None, optional
             Initial gridded variable.
+        variables : str or list of str, optional
+            Ordered actual variables to display.
+        compare_coords : str or list of str, optional
+            Panel-local comparison coordinates.
+        frame_coord : str, optional
+            Shared positional frame coordinate.
         ref_points : object, optional
             Inherited, explicit, or disabled reference points.
         basemap : str or None, optional
             Explicit built-in basemap; None keeps the viewer offline.
+        layout : str
+            Panel arrangement, horizontal or vertical.
+        width, height : int
+            Panel dimensions in CSS pixels.
+        gap : int or None
+            Gap between panels in CSS pixels.
         **kwargs : Any
             Explorer options, including ``full_resolution``, ``cmap``, and
             the complex ``component`` projection.
@@ -144,7 +175,18 @@ class DatasetViewerMixin:
         from faninsar.plotting.viewer.explorer import explore_dataset
 
         return explore_dataset(
-            self, variable=variable, ref_points=ref_points, basemap=basemap, **kwargs
+            self,
+            variable=variable,
+            variables=variables,
+            compare_coords=compare_coords,
+            frame_coord=frame_coord,
+            ref_points=ref_points,
+            basemap=basemap,
+            layout=layout,
+            width=width,
+            height=height,
+            gap=gap,
+            **kwargs,
         )
 
 
