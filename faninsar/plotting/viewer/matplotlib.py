@@ -1337,7 +1337,7 @@ class DatasetPlot:
                         family_name,
                         name,
                         reverse=controls["reverse"].value,
-                        panel=index,
+                        panel=self._panel_axis_start(index),
                     )
 
             for widget in (family, category, search):
@@ -1463,6 +1463,8 @@ class DatasetPlot:
                 self._message.value = str(error)
 
         apply_spacing.on_click(update_spacing)
+        for control in self._spacing_widgets.values():
+            watch(control, lambda _change: update_spacing(None))
         figure_controls = widgets.VBox(
             [
                 widgets.HTML("<strong>Output size</strong>"),
@@ -2051,6 +2053,24 @@ class DatasetPlot:
         apply_size = Button(
             self.figure.add_axes([0.36, 0.10, 0.25, 0.045]), "Apply size"
         )
+        spacing = {
+            key: TextBox(
+                self.figure.add_axes(
+                    [
+                        0.12 + (index % 3) * 0.30,
+                        0.30 - (index // 3) * 0.055,
+                        0.12,
+                        0.035,
+                    ]
+                ),
+                f"{key} ",
+                initial=str(getattr(self.figure.subplotpars, key)),
+            )
+            for index, key in enumerate(
+                ("left", "right", "bottom", "top", "wspace", "hspace")
+            )
+        }
+        self._desktop_spacing = spacing
         observation_button = Button(
             self.figure.add_axes([0.04, 0.36, 0.21, 0.04]), "Observation"
         )
@@ -2178,7 +2198,7 @@ class DatasetPlot:
                     for control in controls
                 ],
             ],
-            "figure": [width, height, dpi, apply_size],
+            "figure": [width, height, dpi, apply_size, *spacing.values()],
         }
         self._desktop_menu = "observation"
         self._desktop_menus = menus
@@ -2211,10 +2231,22 @@ class DatasetPlot:
                 else:
                     self._desktop_output_size = size
                 self._export_dpi = float(dpi.text)
+                values = {key: float(control.text) for key, control in spacing.items()}
+                if any(
+                    values[key] != getattr(self.figure.subplotpars, key)
+                    for key in values
+                ):
+                    self.figure.set_layout_engine(None)
+                    self.figure.subplots_adjust(**values)
+                    self._layout = "manual"
+                    self._subplots_adjust = values
                 self._sync_desktop_controls()
                 self.figure.canvas.draw_idle()
             except ValueError as error:
                 self._desktop_status.set_text(str(error))
+
+        for control in spacing.values():
+            self._callback_ids.append((control, control.on_submit(apply_figure)))
 
         self._desktop_print_figure = self.figure.canvas.print_figure
 
@@ -2241,7 +2273,9 @@ class DatasetPlot:
                     )
                 if kwargs.get("dpi") in (None, "figure"):
                     kwargs["dpi"] = self._export_dpi
-                self.figure.subplots_adjust(bottom=0.11)
+                self.figure.subplots_adjust(
+                    bottom=self._subplots_adjust.get("bottom", 0.11)
+                )
                 return self._desktop_print_figure(*args, **kwargs)
             finally:
                 self.figure.set_size_inches(*screen_size, forward=False)
@@ -2264,6 +2298,7 @@ class DatasetPlot:
                 height,
                 dpi,
                 apply_size,
+                *spacing.values(),
             ]
         )
         self._callback_ids.extend(
@@ -2777,11 +2812,15 @@ def plot_dataset(
         )
     requested = variables if variables is not None else variable
     names = [requested] if isinstance(requested, str) else requested
+    if component is not None and names is not None and len(names) != 1:
+        reject("component requires exactly one variable", ValueError, logger=logger)
+    profile_names = list(dataset.data_vars) if names is None else names
     if component is None and not (
-        names
-        and len(names) == 1
-        and names[0] in dataset
-        and dataset[names[0]].ndim == 1
+        profile_names
+        and len(profile_names) == 1
+        and profile_names[0] in dataset
+        and dataset[profile_names[0]].ndim == 1
+        and dataset[profile_names[0]].dtype.kind in "iuf"
     ):
         return DatasetPlot(
             dataset,
