@@ -1458,6 +1458,12 @@ class HistColorbar:
             callback_id = getattr(self, name, None)
             if callback_id is not None:
                 self.mappable.callbacks.disconnect(callback_id)
+        # Matplotlib's constrained layout traverses this registry even after
+        # an axes is removed. Unregister the container created by make_axes.
+        parents = getattr(self.ax, "_colorbar_info", {}).get("parents", ())
+        for parent in parents:
+            if self.ax in parent._colorbars:
+                parent._colorbars.remove(self.ax)
         # Remove axes
         if hasattr(self, "ax_cbar") and self.ax_cbar is not None:
             self.ax_cbar.remove()

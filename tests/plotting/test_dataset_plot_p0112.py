@@ -152,3 +152,48 @@ def test_desktop_figure_layout_and_spacing_use_cached_frames(monkeypatch):
         assert view._layout == "manual"
     finally:
         view.close()
+
+
+def test_layout_engine_switch_rebuilds_colorbars_without_rereading(
+    monkeypatch, tmp_path
+):
+    """Both layout engine directions retain axes, limits, and valid colorbars."""
+    dataset = xr.Dataset(
+        {
+            "a": (("y", "x"), np.arange(20).reshape(4, 5)),
+            "b": (("y", "x"), np.ones((4, 5))),
+        }
+    )
+    view = DatasetPlot(dataset, variables=["a", "b"], interactive=False)
+    try:
+        axes = view.axes
+        axes[0].set_xlim(0.5, 2.5)
+        axes[0].set_ylim(2.5, 0.5)
+        limits = (axes[0].get_xlim(), axes[0].get_ylim())
+        count = len(view.figure.axes)
+        monkeypatch.setattr(
+            view._comparison, "refresh", lambda **_: pytest.fail("layout reread")
+        )
+        for layout, expected in (
+            ("tight", "TightLayoutEngine"),
+            ("constrained", "ConstrainedLayoutEngine"),
+            ("tight", "TightLayoutEngine"),
+            ("manual", None),
+            ("constrained", "ConstrainedLayoutEngine"),
+            (None, None),
+        ):
+            view._set_figure_layout(layout, 2)
+            view.figure.canvas.draw()
+            engine = view.figure.get_layout_engine()
+            assert (type(engine).__name__ if engine else None) == expected
+            assert view.axes == axes
+            assert (axes[0].get_xlim(), axes[0].get_ylim()) == limits
+            assert len(view.figure.axes) == count
+            assert all(
+                item.figure is view.figure for ax in axes for item in ax._colorbars
+            )
+        output = tmp_path / "native.png"
+        view.figure.savefig(output)
+        assert output.exists()
+    finally:
+        view.close()

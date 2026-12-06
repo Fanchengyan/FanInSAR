@@ -503,11 +503,28 @@ class DatasetPlot:
             reject("Invalid figure layout", ValueError, logger=logger)
         if ncols is not None and (isinstance(ncols, bool) or ncols < 1):
             reject("Columns must be positive", ValueError, logger=logger)
+        # Matplotlib forbids switching engines while a colorbar built under an
+        # incompatible engine remains on the figure. Our histogram colorbars
+        # have dedicated axes; remove them before the switch and let the normal
+        # cached-frame redraw recreate them under the new engine.
+        for state in self._panel_states:
+            if state["hist_colorbar"] is not None:
+                state["hist_colorbar"].remove()
+                state["hist_colorbar"] = None
+        try:
+            if layout in {"tight", "constrained"}:
+                self.figure.set_layout_engine(layout)
+            else:
+                with mpl.rc_context(
+                    {"figure.autolayout": False, "figure.constrained_layout.use": False}
+                ):
+                    self.figure.set_layout_engine(None)
+        except Exception:
+            self._layout_changed = True
+            self._draw_frames()
+            raise
         self._layout = layout
         self._ncols = ncols
-        self.figure.set_layout_engine(
-            layout if layout in {"tight", "constrained"} else None
-        )
         if layout == "manual" and self._subplots_adjust:
             self.figure.subplots_adjust(**self._subplots_adjust)
         self._layout_changed = True
