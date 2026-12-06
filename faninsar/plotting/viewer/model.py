@@ -2251,10 +2251,44 @@ class _CoordinateComparison(ComparisonModel):
         """Return the selected panel's frame model."""
         return self.models[index]
 
+    def _validate_component(self, variable: str, component: Any) -> None:
+        """Validate legacy scalar projections without changing panel state."""
+        if component is None:
+            return
+        if not isinstance(component, str) or component not in {
+            "amplitude",
+            "phase",
+            "real",
+            "imag",
+        }:
+            msg = (
+                "component must be a scalar projection: amplitude, phase, real or imag"
+            )
+            logger.error("%s", msg)
+            raise ValueError(msg)
+        leaves = (
+            (self.inventory.sel(looks=look) for look in self.looks)
+            if self.inventory is not None
+            else (self._dataset,)
+        )
+        if not any(
+            variable in leaf and np.issubdtype(leaf[variable].dtype, np.complexfloating)
+            for leaf in leaves
+        ):
+            msg = f"component {component!r} requires a complex variable: {variable!r}"
+            logger.error("%s", msg)
+            raise ValueError(msg)
+
     def add_panel(
         self, variable: str = "", component: Any = None, *, index: int | None = None
     ) -> None:
         """Add a logical panel with first-position coordinate selections."""
+        if variable:
+            self._validate_component(variable, component)
+        elif component is not None:
+            msg = "a component requires a variable"
+            logger.error("%s", msg)
+            raise ValueError(msg)
         if index is None:
             index = len(self.panels)
         coords = {name: values[0] for name, values in self._coordinates.items()}
@@ -2341,6 +2375,7 @@ class _CoordinateComparison(ComparisonModel):
             msg = f"Unknown gridded variable: {variable}"
             logger.error("%s", msg)
             raise ValueError(msg)
+        self._validate_component(variable, component)
         coords = self.panel_coordinates[index]
         dataset = self._prepare(self._slice(coords), variable)
         model = FrameModel(
@@ -2414,7 +2449,7 @@ class _CoordinateComparison(ComparisonModel):
                     model.observation_index = self.observation_index
                 model.observation = self.observation
             model.component = (
-                "iq"
+                panel.component or "iq"
                 if np.issubdtype(
                     model.dataset[panel.variable].dtype, np.complexfloating
                 )

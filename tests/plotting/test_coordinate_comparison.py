@@ -222,3 +222,44 @@ def test_selection_restores_variable_scale_and_resolution() -> None:
     comparison.set_selection(0, "second")
     assert comparison.panel_model(0).full_resolution
     comparison.close()
+
+
+def test_scalar_complex_selection_survives_coordinate_and_frame_changes() -> None:
+    """Legacy scalar projections remain scalar across panel and frame updates."""
+    values = np.arange(1, 17).reshape(2, 2, 2, 2) * (3 + 4j)
+    dataset = xr.Dataset(
+        {
+            "z": (("time", "band", "y", "x"), values),
+            "real_variable": (("y", "x"), np.ones((2, 2))),
+        },
+        coords={"time": [0, 1], "band": ["a", "b"]},
+    )
+    comparison = build_comparison(
+        dataset, variables="z", compare_coords="band", frame_coord="time"
+    )
+    assert len(comparison.panels[0].frames) == 2
+    for component, expected in (
+        ("amplitude", np.abs),
+        ("phase", np.angle),
+        ("real", np.real),
+        ("imag", np.imag),
+    ):
+        comparison.set_selection(0, "z", component)
+        assert len(comparison.panels[0].frames) == 1
+        comparison.set_panel(0, band="b")
+        comparison.set_observation_index(1)
+        np.testing.assert_allclose(
+            comparison.panels[0].frame.values, expected(values[1, 1])
+        )
+        comparison.set_panel(0, band="a")
+        comparison.set_observation_index(0)
+    for invalid in ("iq", "amplitude_phase", "unknown"):
+        with pytest.raises(ValueError, match="scalar projection"):
+            comparison.set_selection(0, "z", invalid)
+    with pytest.raises(ValueError, match="requires a complex variable"):
+        comparison.set_selection(0, "real_variable", "amplitude")
+    assert comparison.panels[0].variable == "z"
+    assert comparison.panels[0].component == "imag"
+    comparison.set_selection(0, "z", None)
+    assert len(comparison.panels[0].frames) == 2
+    comparison.close()
