@@ -87,6 +87,16 @@ def test_browser_complex_coordinates_and_navigation() -> None:
                     "=== 18 + 3*i)",
                     arg=ids,
                 )
+                page.get_by_role("button", name="Figure", exact=True).click()
+                gap = page.locator(".explorer-gap input")
+                gap.fill("25")
+                gap.press("Tab")
+                playwright.expect(gap).to_have_value("25")
+                deadline = time.monotonic() + 5
+                while viewer._panel_grid.styles.get("gap") != "25px":
+                    if time.monotonic() >= deadline:
+                        pytest.fail("Browser gap change did not reach the server")
+                    time.sleep(0.05)
                 assert page.get_by_role("button", name="Export").count() == 0
             finally:
                 browser.close()

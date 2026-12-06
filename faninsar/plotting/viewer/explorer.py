@@ -228,6 +228,12 @@ class DatasetExplorer:
         self.height = pn.widgets.IntInput(
             name="Panel height (CSS pixels)", value=height, start=100
         )
+        self.gap = pn.widgets.IntInput(
+            name="Panel gap (CSS pixels)",
+            value=gap if gap is not None else 0,
+            start=0,
+            css_classes=["explorer-gap"],
+        )
         self.export_scale = pn.widgets.FloatInput(
             name="Export pixel scale", value=1, start=0.1
         )
@@ -359,7 +365,7 @@ class DatasetExplorer:
         display_controls = pn.Column(self._display_grid)
         figure_controls = pn.Column(
             pn.Card(
-                pn.Row(self.width, self.height),
+                pn.Row(self.width, self.height, self.gap),
                 title="Canvas size",
                 collapsible=False,
                 margin=(0, 0, 8, 0),
@@ -452,6 +458,7 @@ class DatasetExplorer:
             (self.basemap, self._basemap),
             (self.width, self._resize),
             (self.height, self._resize),
+            (self.gap, self._gap_changed),
             (self.layout, self._layout_changed),
             (self.export_scale, self._validate_export_controls),
         ]:
@@ -694,7 +701,9 @@ class DatasetExplorer:
                 )
             )
         view.looks = view.coordinates.get("looks")
-        if not view.coordinates and hasattr(self.comparison, "looks"):
+        if not hasattr(self.comparison, "compare_coords") and hasattr(
+            self.comparison, "looks"
+        ):
             view.looks = pn.widgets.Select(
                 name="Looks",
                 options={str(look): look for look in self.comparison.looks},
@@ -923,6 +932,18 @@ class DatasetExplorer:
         self._display_grid.objects = [view.display for view in self._views]
         self.variable = self._views[0].variable
 
+    def _gap_changed(self, event: Any) -> None:
+        """Update panel spacing without loading data."""
+        if (
+            isinstance(event.new, int)
+            and not isinstance(event.new, bool)
+            and event.new >= 0
+        ):
+            self._panel_grid.styles = {
+                **self._panel_grid.styles,
+                "gap": f"{event.new}px",
+            }
+
     def _layout_changed(self, _event: Any) -> None:
         """Change panel arrangement without reloading raster data."""
         if not self._busy and self._valid_dimensions():
@@ -1102,12 +1123,15 @@ class DatasetExplorer:
         # Serialize the plots as one graph so shared ranges remain linked, without
         # reparenting models owned by a live Panel/Bokeh document.
         graphs = []
+        panel_sizes = []
         for index, view in enumerate(self._views):
             if not view.canvas.visible or not self.comparison.panels[index].variable:
                 continue
             graphs.append([view.figure, view.histogram])
+            panel_sizes.append(1)
             if view.imag_visual.visible:
                 graphs.append([view.imag_figure, view.imag_legend.figure])
+                panel_sizes[-1] = 2
         copies = Deserializer().deserialize(
             Serializer(deferred=False).serialize(graphs)
         )
@@ -1150,10 +1174,21 @@ class DatasetExplorer:
             message = "There are no populated panels to export."
             logger.error("%s", message)
             raise ValueError(message)
+        panels = []
+        offset = 0
+        horizontal = self.layout.value == "Horizontal"
+        for count in panel_sizes:
+            primary = copies[offset]
+            first = column(*primary) if horizontal else row(*primary)
+            if count == 2:
+                second = column(*copies[offset + 1])
+                first = row(first, second, spacing=0)
+            panels.append(first)
+            offset += count
         layout = (
-            row(*(column(*plots) for plots in copies))
-            if self.layout.value == "Horizontal"
-            else column(*(row(*plots) for plots in copies))
+            row(*panels, spacing=self.gap.value)
+            if horizontal
+            else column(*panels, spacing=self.gap.value)
         )
         result = get_screenshot_as_png(layout, scale_factor=scale_factor)
         buffer = BytesIO()

@@ -83,6 +83,8 @@ def test_public_layout_and_no_download_controls() -> None:
         assert viewer.width.value == 420
         assert viewer.height.value == 300
         assert viewer._panel_grid.styles["gap"] == "12px"
+        viewer.gap.value = 24
+        assert viewer._panel_grid.styles["gap"] == "24px"
         assert [button.name for button in viewer._tab_buttons] == [
             "Observation",
             "Display",
@@ -117,6 +119,36 @@ def test_layout_changes_do_not_read_rasters() -> None:
         viewer.layout.value = "Vertical"
         viewer.width.value = 400
         viewer.height.value = 300
+        viewer.gap.value = 25
         assert source.reads == reads
+    finally:
+        viewer.close()
+
+
+def test_export_preserves_logical_panel_gap(monkeypatch: pytest.MonkeyPatch) -> None:
+    """PNG export uses the selected gap between logical panels, not I/Q axes."""
+    import sys
+    from types import SimpleNamespace
+
+    from bokeh.io import export
+    from PIL import Image
+
+    dataset = xr.Dataset({"signal": (("y", "x"), np.ones((2, 2), dtype=complex))})
+    viewer = explore_dataset(dataset, variables=["signal", "signal"], gap=17)
+    captured = []
+
+    def screenshot(layout, **_kwargs):
+        captured.append(layout)
+        return Image.new("RGBA", (4, 3))
+
+    monkeypatch.setitem(sys.modules, "selenium", SimpleNamespace())
+    monkeypatch.setattr(export, "get_screenshot_as_png", screenshot)
+    try:
+        viewer._png_buffer(1)
+        layout = captured[-1]
+        assert layout.spacing == 17
+        assert len(layout.children) == 2
+        assert all(panel.spacing == 0 for panel in layout.children)
+        assert all(len(panel.children) == 2 for panel in layout.children)
     finally:
         viewer.close()
