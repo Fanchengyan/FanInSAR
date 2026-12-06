@@ -194,6 +194,7 @@ def test_display_controls_are_grouped_per_panel() -> None:
                 view.search,
                 view.colormap,
                 view.reverse,
+                view.imag_colormap,
             ]
             assert view.colormap.name == "Name"
             assert scale.title == "Scale"
@@ -251,7 +252,6 @@ def test_bottom_tabs_and_boundary_navigation() -> None:
         assert [content.visible for content in viewer._tab_contents] == [
             False,
             True,
-            False,
             False,
         ]
         viewer._tab_buttons[1].clicks += 1
@@ -1186,7 +1186,7 @@ def test_public_multilook_missing_pair_duplicate_navigation(tmp_path, monkeypatc
 
 
 def test_public_complex_pair_controls_reuse_selected_buffer():
-    """Pair rendering and widget changes use shared projected scientific state."""
+    """One complex selection renders linked I/Q without duplicate source reads."""
     import dask.array as da
     from dask import delayed
     from faninsar.timeseries.dataset import TimeSeriesDataset
@@ -1204,65 +1204,24 @@ def test_public_complex_pair_controls_reuse_selected_buffer():
         {"custom": (("dates", "y", "x"), data)},
         coords={"dates": [1], "y": [1, 0], "x": [0, 1]},
     )
-    viewer = dataset.explore(
-        variable="custom",
-        component="amplitude_phase",
-        ref_points=None,
-        cmap="gray",
-        width=480,
-        height=360,
-    )
+    viewer = dataset.explore(variables="custom", ref_points=None, width=480, height=360)
     try:
-        first, second = viewer._views
-        np.testing.assert_allclose(
-            viewer.comparison.panels[0].frame.values, np.abs(values[0])
-        )
-        np.testing.assert_allclose(
-            viewer.comparison.panels[1].frame.values, np.angle(values[0])
-        )
-        assert first.mapper.palette == second.mapper.palette
-        assert first.figure.x_range is second.figure.x_range
-        assert first.figure.y_range is second.figure.y_range
-        assert first.figure.width == 480 and first.figure.height == 360
-        assert len(first.source.data["image"]) == len(second.source.data["image"]) == 1
-        assert sum(first.hist_source.data["top"]) == 4
-        initial_reads = len(reads)
-        second.colormap.value = "matplotlib.viridis"
-        second.reverse.value = True
-        first.variable.value = ("custom", "real")
-        second.variable.value = ("custom", "imag")
-        np.testing.assert_allclose(
-            viewer.comparison.panels[0].frame.values, values[0].real
-        )
-        np.testing.assert_allclose(
-            viewer.comparison.panels[1].frame.values, values[0].imag
-        )
-        assert (first.mapper.low, first.mapper.high) == (
-            second.mapper.low,
-            second.mapper.high,
-        )
-        first.minimum.value, first.maximum.value = -2, 4
-        first.apply_limits.clicks += 1
-        assert (
-            (first.mapper.low, first.mapper.high)
-            == (second.mapper.low, second.mapper.high)
-            == (-4, 4)
-        )
-        first.variable.value = ("custom", "amplitude")
-        second.variable.value = ("custom", "phase")
-        assert second.colormap.value == "matplotlib.viridis"
-        assert second.reverse.value
-        assert len(reads) == initial_reads
+        view = viewer._views[0]
+        assert len(viewer._views) == 1
+        real, imag = viewer.comparison.panels[0].frames
+        np.testing.assert_allclose(real.values, values[0].real)
+        np.testing.assert_allclose(imag.values, values[0].imag)
+        assert view.figure.x_range is view.imag_figure.x_range
+        assert view.figure.y_range is view.imag_figure.y_range
+        reads_before = len(reads)
+        view.imag_colormap.value = "matplotlib.viridis"
+        view.minimum.value, view.maximum.value = -2, 4
+        view.apply_limits.clicks += 1
+        assert (view.mapper.low, view.mapper.high) == (-4, 4)
+        assert (view.imag_mapper.low, view.imag_mapper.high) == (-4, 4)
         viewer.width.value = 500
-        assert first.figure.width == second.figure.width == 500
-        assert not hasattr(viewer, "resolution")
-        assert viewer._active_tab == 0
-        assert [content.visible for content in viewer._tab_contents] == [
-            True,
-            False,
-            False,
-            False,
-        ]
+        assert view.figure.width == view.imag_figure.width == 500
+        assert len(reads) == reads_before
     finally:
         viewer.close()
     assert not viewer._watchers
@@ -1415,9 +1374,8 @@ def test_zoom_survives_display_changes_and_resets_for_new_extent():
 
 
 def test_variable_select_offers_complex_projections_and_independent_rasters():
-    """Each independent source remains accessible with unambiguous choices."""
+    """Actual complex and scalar variable names remain independently selectable."""
     from faninsar.interferograms.readers._indexed import SceneDataset
-    from faninsar.plotting.viewer.model import FrameModel
 
     values = np.ones((2, 2), dtype=complex) * (3 + 4j)
     dataset = SceneDataset(
@@ -1428,38 +1386,35 @@ def test_variable_select_offers_complex_projections_and_independent_rasters():
             "wrapped_phase": (("y", "x"), np.full((2, 2), 2.0)),
         }
     )
-    viewer = DatasetExplorer(FrameModel(dataset, variable="slc", component="iq"))
+    viewer = dataset.explore(variables="slc")
     try:
-        assert viewer.variable.value == ("slc", "real")
-        assert viewer.variable.visible
-        assert viewer.variable.options["Phase (slc)"] == ("slc", "phase")
-        assert viewer.variable.options["Phase (other)"] == ("other", "phase")
-        assert viewer.variable.options["phase"] == ("phase", None)
-        assert viewer.variable.options["wrapped_phase"] == ("wrapped_phase", None)
+        assert list(viewer.variable.options) == [
+            "slc",
+            "other",
+            "phase",
+            "wrapped_phase",
+        ]
         viewer.variable.value = ("wrapped_phase", None)
-        np.testing.assert_allclose(viewer.model.current.values, 2)
-        viewer.variable.value = ("other", "amplitude")
-        np.testing.assert_allclose(viewer.model.current.values, 10)
+        np.testing.assert_allclose(viewer.comparison.panels[0].frame.values, 2)
+        viewer.variable.value = ("other", None)
+        real, imag = viewer.comparison.panels[0].frames
+        np.testing.assert_allclose(real.values, 6)
+        np.testing.assert_allclose(imag.values, 8)
     finally:
         viewer.close()
 
 
 def test_complex_default_shows_one_panel_without_redundant_auto():
-    """The automatic complex display starts with one amplitude panel."""
+    """The default complex variable shows two axes in one logical panel."""
     from faninsar.interferograms.readers._indexed import SceneDataset
-    from faninsar.plotting.viewer.model import FrameModel
 
     dataset = SceneDataset({"slc": (("y", "x"), np.ones((2, 2), dtype=complex))})
-    viewer = DatasetExplorer(FrameModel(dataset))
+    viewer = dataset.explore()
     try:
         assert len(viewer._views) == 1
-        assert viewer.variable.value == ("slc", "amplitude")
-        assert set(viewer.variable.options) == {
-            "Amplitude",
-            "Phase",
-            "Real (I)",
-            "Imaginary (Q)",
-        }
+        assert viewer.variable.value == ("slc", None)
+        assert viewer.variable.options == {"slc": ("slc", None)}
+        assert len(viewer.comparison.panels[0].frames) == 2
     finally:
         viewer.close()
 
@@ -1507,20 +1462,22 @@ def test_source_backed_scene_aliases_keep_one_choice_after_burst_merge(tmp_path)
         assert viewer.model.variable == "phase"
         assert viewer.variable.value == ("phase", None)
         choices = dict(viewer.variable.options)
-        assert choices["Phase"] == ("phase", None)
-        assert choices["Amplitude"] == ("slc", "amplitude")
-        assert "phase" not in choices
-        assert "amplitude" not in choices
+        assert choices["phase"] == ("phase", None)
+        assert choices["slc"] == ("slc", None)
+        assert choices["amplitude"] == ("amplitude", None)
         viewer.colormap.value = "matplotlib.plasma"
         viewer.minimum.value, viewer.maximum.value = -1, 1
         viewer.apply_limits.clicks += 1
-        viewer.variable.value = ("slc", "real")
-        assert viewer.model.variable == "slc"
+        viewer.variable.value = ("slc", None)
+        assert viewer.comparison.panels[0].variable == "slc"
         assert viewer.variable.options == choices
         viewer.variable.value = ("phase", None)
-        assert viewer.model.variable == "phase"
+        assert viewer.comparison.panels[0].variable == "phase"
         assert viewer.colormap.value == "matplotlib.plasma"
-        assert (viewer.model.current.vmin, viewer.model.current.vmax) == (-1, 1)
+        assert (
+            viewer.comparison.panels[0].frame.vmin,
+            viewer.comparison.panels[0].frame.vmax,
+        ) == (-1, 1)
         assert viewer.variable.options == choices
     finally:
         viewer.close()

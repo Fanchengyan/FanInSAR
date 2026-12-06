@@ -82,8 +82,8 @@ def test_comparison_palette_is_independent() -> None:
         viewer.close()
 
 
-def test_iq_preset_shares_limits_and_reuses_complex_pixels() -> None:
-    """I/Q panels share one symmetric scale without rereading their source."""
+def test_complex_variable_shares_limits_and_reuses_complex_pixels() -> None:
+    """A complex selection gives linked I/Q axes without rereading the source."""
     import dask.array as da
 
     class Source:
@@ -108,26 +108,20 @@ def test_iq_preset_shares_limits_and_reuses_complex_pixels() -> None:
     dataset = TimeSeriesDataset(
         {"signal": (("dates", "y", "x"), values)}, coords={"dates": [1]}
     )
-    viewer = DatasetExplorer(
-        FrameModel(dataset, variable="signal", component="real", ref_points=None)
-    )
+    viewer = dataset.explore(variables="signal", ref_points=None)
     try:
         reads = source.reads
-        viewer.add_panel.clicks += 1
-        viewer._views[-1].variable.value = ("preset", "signal", "iq")
-        real, imaginary = viewer._views[-2:]
-        assert real.variable.value == ("signal", "real")
-        assert imaginary.variable.value == ("signal", "imag")
-        assert (real.mapper.low, real.mapper.high) == (
-            imaginary.mapper.low,
-            imaginary.mapper.high,
+        view = viewer._views[0]
+        assert (view.mapper.low, view.mapper.high) == (
+            view.imag_mapper.low,
+            view.imag_mapper.high,
         )
-        assert real.mapper.low == -real.mapper.high
-        real.minimum.value, real.maximum.value = -2, 3
-        real.apply_limits.clicks += 1
+        assert view.mapper.low == -view.mapper.high
+        view.minimum.value, view.maximum.value = -2, 3
+        view.apply_limits.clicks += 1
         assert (
-            (real.mapper.low, real.mapper.high)
-            == (imaginary.mapper.low, imaginary.mapper.high)
+            (view.mapper.low, view.mapper.high)
+            == (view.imag_mapper.low, view.imag_mapper.high)
             == (-3, 3)
         )
         assert source.reads == reads
@@ -261,9 +255,9 @@ def test_layout_arranges_panels_and_preserves_state_on_resize() -> None:
             assert view.canvas[0] is view.controls
             assert view.controls.objects == [view.variable, view.remove]
             assert view.remove.visible
-            assert view.canvas[1] is view.visual
+            assert view.canvas[1][0] is view.visual
             assert view.visual.flex_direction == "column"
-            assert [pane.object for pane in view.canvas[1].objects] == [
+            assert [pane.object for pane in view.visual.objects] == [
                 view.figure,
                 view.histogram,
             ]
@@ -272,9 +266,9 @@ def test_layout_arranges_panels_and_preserves_state_on_resize() -> None:
         viewer.layout.value = "Vertical"
         assert viewer._panel_grid.flex_direction == "column"
         for view in viewer._views:
-            assert view.canvas[1] is view.visual
+            assert view.canvas[1][0] is view.visual
             assert view.visual.flex_direction == "row"
-            assert [pane.object for pane in view.canvas[1].objects] == [
+            assert [pane.object for pane in view.visual.objects] == [
                 view.figure,
                 view.histogram,
             ]
@@ -353,35 +347,29 @@ def test_removing_anchor_before_filling_blank_retargets_shared_ranges() -> None:
         viewer.close()
 
 
-def test_rejected_pair_can_be_retried(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A rejected preset restores the blank selection for a subsequent retry."""
+def test_rejected_variable_can_be_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed variable selection restores the blank panel for a retry."""
     values = np.array([[[1 + 2j, 3 + 4j]]])
     dataset = TimeSeriesDataset(
         {"signal": (("dates", "y", "x"), values)}, coords={"dates": [1]}
     )
-    viewer = DatasetExplorer(
-        FrameModel(dataset, variable="signal", component="real", ref_points=None)
-    )
+    viewer = dataset.explore(variables="signal", ref_points=None)
     try:
         viewer.add_panel.clicks += 1
         blank = viewer._views[1]
-        set_pair = viewer.comparison.set_pair
+        set_selection = viewer.comparison.set_selection
 
         def reject(*_args: Any, **_kwargs: Any) -> None:
-            message = "temporary failure"
-            raise ValueError(message)
+            raise ValueError("temporary failure")
 
-        monkeypatch.setattr(viewer.comparison, "set_pair", reject)
-        blank.variable.value = ("preset", "signal", "iq")
+        monkeypatch.setattr(viewer.comparison, "set_selection", reject)
+        blank.variable.value = ("signal", None)
         assert blank.variable.value is None
         assert len(viewer._views) == 2
-        monkeypatch.setattr(viewer.comparison, "set_pair", set_pair)
-        blank.variable.value = ("preset", "signal", "iq")
-        assert len(viewer._views) == 3
-        assert [view.variable.value for view in viewer._views[1:]] == [
-            ("signal", "real"),
-            ("signal", "imag"),
-        ]
+        monkeypatch.setattr(viewer.comparison, "set_selection", set_selection)
+        blank.variable.value = ("signal", None)
+        assert len(viewer._views) == 2
+        assert blank.imag_visual.visible
     finally:
         viewer.close()
 

@@ -131,89 +131,16 @@ def _display_grid(
     return np.flipud(result), (bounds[0], bounds[2], bounds[1], bounds[3])
 
 
-_PROJECTIONS = {
-    "Amplitude / phase": "amplitude_phase",
-    "I / Q": "iq",
-    "Amplitude": "amplitude",
-    "Phase": "phase",
-    "Real": "real",
-    "Imaginary": "imag",
-}
-
-
 def _variable_options(
-    model: Any, *, single_panel: bool = False
+    model: Any,
+    *,
+    single_panel: bool = False,  # noqa: ARG001
 ) -> dict[str, tuple[str, str | None]]:
-    """Describe displayable raster selections without reading pixels.
+    """List actual displayable variables without reading their pixels.
 
-    ``single_panel`` limits options to individual rasters for the explorer.
+    ``single_panel`` remains accepted for existing viewer callers.
     """
-    from faninsar.interferograms.readers._indexed import SceneDataset
-
-    dataset = getattr(model, "dataset", None)
-    names = list(model.variables)
-    complex_names = [
-        name
-        for name in names
-        if dataset is not None
-        and np.issubdtype(dataset[name].dtype, np.complexfloating)
-    ]
-    scene_aliases: set[str] = set()
-    if (
-        dataset is not None
-        and isinstance(dataset, SceneDataset)
-        and getattr(dataset, "_faninsar_source", None) is not None
-        and "slc" in complex_names
-    ):
-        scene_aliases = {
-            name
-            for name, description in (("amplitude", "|slc|"), ("phase", "arg(slc)"))
-            if name in names and dataset[name].attrs.get("description") == description
-        }
-    real_names = [n for n in names if n not in complex_names and n not in scene_aliases]
-    options: dict[str, tuple[str, str | None]] = {}
-    real_names_casefolded = {name.casefold() for name in real_names}
-    for name in complex_names:
-        for label, projection in _PROJECTIONS.items():
-            if single_panel and projection in {"amplitude_phase", "iq"}:
-                continue
-            display = label
-            if single_panel and projection == "real":
-                display = "Real (I)"
-            elif single_panel and projection == "imag":
-                display = "Imaginary (Q)"
-            if len(complex_names) > 1 or display.casefold() in real_names_casefolded:
-                display = f"{display} ({name})"
-            options[display] = (
-                (projection, None)
-                if name == "slc"
-                and projection in scene_aliases
-                and model.variable == projection
-                else (name, projection)
-            )
-    for name in real_names:
-        label = name
-        while label in options:
-            label += " (variable)"
-        options[label] = (name, None)
-    return options
-
-
-def _preset_options(model: Any) -> dict[str, tuple[str, str, str]]:
-    """Describe paired complex projections on the selected grid."""
-    dataset = getattr(model, "dataset", None)
-    names = [
-        name
-        for name in model.variables
-        if dataset is not None
-        and np.issubdtype(dataset[name].dtype, np.complexfloating)
-    ]
-    options = {}
-    for name in names:
-        suffix = f" ({name})" if len(names) > 1 else ""
-        options[f"I/Q{suffix}"] = ("preset", name, "iq")
-        options[f"Amplitude / Phase{suffix}"] = ("preset", name, "amplitude_phase")
-    return options
+    return {name: (name, None) for name in model.variables}
 
 
 class DatasetExplorer:
@@ -231,9 +158,12 @@ class DatasetExplorer:
         cmap: Any = None,
         width: int = 650,
         height: int = 500,
+        layout: str = "horizontal",
+        gap: int | None = None,
         inventory: Any = None,
         model_options: dict[str, Any] | None = None,
         unavailable_selection: tuple[str, Any] | None = None,
+        comparison: Any = None,
     ) -> None:
         """Initialize the explorer around a shared frame model."""
         import panel as pn
@@ -241,7 +171,7 @@ class DatasetExplorer:
         from faninsar.plotting.viewer.model import ComparisonModel, MultiLookComparison
 
         self.model = model
-        self.comparison = (
+        self.comparison = comparison or (
             MultiLookComparison(model, inventory, model_options or {})
             if inventory is not None
             else ComparisonModel(model)
@@ -308,15 +238,14 @@ class DatasetExplorer:
         )
         self.export_status = pn.pane.Markdown("")
         self._views: list[Any] = []
-        add_choices: dict[str, Any] = {"Choose a variable or pair": None}
+        add_choices: dict[str, Any] = {"Choose a variable": None}
         add_choices.update(self._variable_choices)
-        add_choices.update(_preset_options(model))
         dataset = getattr(model, "dataset", None)
         self._blank_choices = add_choices
         self.layout = pn.widgets.Select(
             name="Layout",
             options=["Horizontal", "Vertical"],
-            value="Horizontal",
+            value=layout.capitalize(),
             width=135,
             margin=0,
         )
@@ -339,7 +268,10 @@ class DatasetExplorer:
             css_classes=[grid_class],
             sizing_mode="stretch_width",
             flex_wrap="nowrap",
-            styles={"overflow-x": "auto"},
+            styles={
+                "overflow-x": "auto",
+                **({"gap": f"{gap}px"} if gap is not None else {}),
+            },
         )
         self.add_panel.jscallback(
             clicks="""
@@ -379,16 +311,26 @@ class DatasetExplorer:
             and model.variable in dataset
             and np.issubdtype(dataset[model.variable].dtype, np.complexfloating)
         )
-        if is_complex and getattr(model, "component", None) in {
-            "iq",
-            "amplitude_phase",
-        }:
+        if (
+            comparison is None
+            and is_complex
+            and getattr(model, "component", None)
+            in {
+                "iq",
+                "amplitude_phase",
+            }
+        ):
             second = "imag" if model.component == "iq" else "phase"
             self.comparison.add_panel(model.variable, second)
-        elif unavailable_selection and getattr(model, "component", None) in {
-            "iq",
-            "amplitude_phase",
-        }:
+        elif (
+            comparison is None
+            and unavailable_selection
+            and getattr(model, "component", None)
+            in {
+                "iq",
+                "amplitude_phase",
+            }
+        ):
             self.comparison.add_panel()
             panel = self.comparison.panels[-1]
             panel.variable = unavailable_selection[0]
@@ -430,14 +372,10 @@ class DatasetExplorer:
                 margin=0,
             ),
         )
-        export_controls = pn.Column(
-            self.export_scale, self.export_download, self.export_status
-        )
         self._tab_contents = [
             observation_controls,
             display_controls,
             figure_controls,
-            export_controls,
         ]
         self._tab_buttons = [
             pn.widgets.Button(
@@ -454,7 +392,7 @@ class DatasetExplorer:
                     "background: white !important; color: #175aab !important; }"
                 ],
             )
-            for name in ("Observation", "Display", "Figure", "Export")
+            for name in ("Observation", "Display", "Figure")
         ]
         self._active_tab = 0
         self._tab_buttons[0].button_type = "primary"
@@ -555,6 +493,10 @@ class DatasetExplorer:
             "tools": "pan,wheel_zoom,box_zoom,reset,save",
             "active_scroll": "wheel_zoom",
             "match_aspect": True,
+            "min_border_left": 80,
+            "min_border_right": 30,
+            "min_border_top": 50,
+            "min_border_bottom": 50,
         }
         if not index:
             figure_options.update(
@@ -661,6 +603,7 @@ class DatasetExplorer:
         search = pn.widgets.TextInput(name="Search")
         colormap = pn.widgets.Select(name="Name", options=[])
         reverse = pn.widgets.Checkbox(name="Reverse")
+        imag_colormap = pn.widgets.Select(name="Imaginary colormap", options=[])
         view = SimpleNamespace(
             source=source,
             markers=markers,
@@ -679,6 +622,7 @@ class DatasetExplorer:
             search=search,
             colormap=colormap,
             reverse=reverse,
+            imag_colormap=imag_colormap,
             tile=None,
             choices={},
             geometry=None,
@@ -691,6 +635,7 @@ class DatasetExplorer:
                 search,
                 colormap,
                 reverse,
+                imag_colormap,
                 title="Colormap",
                 collapsible=False,
                 margin=(0, 0, 8, 0),
@@ -718,8 +663,38 @@ class DatasetExplorer:
             css_classes=["explorer-variable"],
         )
 
-        view.looks = None
-        if hasattr(self.comparison, "looks"):
+        view.coordinates = {}
+        for coordinate in getattr(self.comparison, "compare_coords", ()):
+            labels = list(self.comparison.coordinate_options(coordinate))
+            if (
+                coordinate == "looks"
+                and getattr(self.comparison, "inventory", None) is not None
+                and len(labels) == 1
+            ):
+                continue
+            selector = pn.widgets.Select(
+                name=coordinate.capitalize(),
+                options={str(label): label for label in labels},
+                value=labels[0],
+                width=120,
+                margin=(0, 5, 0, 0),
+            )
+            view.coordinates[coordinate] = selector
+            self._watchers.append(
+                (
+                    selector,
+                    selector.param.watch(
+                        lambda event, v=view, key=coordinate: self._panel_event(
+                            self._views.index(v),
+                            lambda e: self._coordinate(key, e),
+                            event,
+                        ),
+                        "value",
+                    ),
+                )
+            )
+        view.looks = view.coordinates.get("looks")
+        if not view.coordinates and hasattr(self.comparison, "looks"):
             view.looks = pn.widgets.Select(
                 name="Looks",
                 options={str(look): look for look in self.comparison.looks},
@@ -753,8 +728,45 @@ class DatasetExplorer:
         view.status = pn.pane.Markdown("")
         plot.sizing_mode = "fixed"
         histogram.sizing_mode = "fixed"
+        # A complex variable is one logical panel with two linked scalar axes.
+        view.imag_source = ColumnDataSource(
+            data={"image": [], "x": [], "y": [], "dw": [], "dh": []}
+        )
+        view.imag_mapper = LinearColorMapper(
+            palette=["#000000", "#ffffff"], low=0, high=1, nan_color="#00000000"
+        )
+        view.imag_figure = figure(
+            width=width,
+            height=height,
+            tools="pan,wheel_zoom,box_zoom,reset,save",
+            active_scroll="wheel_zoom",
+            match_aspect=True,
+            min_border_left=80,
+            min_border_right=30,
+            min_border_top=50,
+            min_border_bottom=50,
+            x_range=plot.x_range,
+            y_range=plot.y_range,
+        )
+        view.imag_figure.image(
+            image="image",
+            x="x",
+            y="y",
+            dw="dw",
+            dh="dh",
+            source=view.imag_source,
+            color_mapper=view.imag_mapper,
+        )
+        view.imag_legend = BokehHistColorbar(mapper=view.imag_mapper, width=width)
+        view.imag_visual = pn.Column(
+            pn.pane.Bokeh(view.imag_figure),
+            pn.pane.Bokeh(view.imag_legend.figure),
+            visible=False,
+            margin=0,
+        )
         view.controls = pn.FlexBox(
-            *([view.looks] if view.looks is not None else []),
+            *view.coordinates.values(),
+            *([view.looks] if view.looks is not None and not view.coordinates else []),
             view.variable,
             view.remove,
             flex_wrap="nowrap",
@@ -777,7 +789,11 @@ class DatasetExplorer:
             margin=0,
             css_classes=["explorer-visual"],
         )
-        view.canvas.objects = [view.controls, view.visual, view.status]
+        view.canvas.objects = [
+            view.controls,
+            pn.Row(view.visual, view.imag_visual),
+            view.status,
+        ]
         view.display.sizing_mode = "stretch_width"
         view.display.min_width = min(width, 300)
         view.display.max_width = width
@@ -811,6 +827,7 @@ class DatasetExplorer:
         for widget, callback in [
             (scale, self._scale),
             (colormap, self._color),
+            (imag_colormap, self._imag_color),
             (reverse, self._color),
             (family, self._filter),
             (category, self._filter),
@@ -889,7 +906,17 @@ class DatasetExplorer:
         for view in self._views:
             view.histogram.width = self.width.value if horizontal else 300
             view.visual.flex_direction = "column" if horizontal else "row"
-            view.canvas.width = self.width.value + (0 if horizontal else 300)
+            axes_count = max(
+                1,
+                len(
+                    getattr(
+                        self.comparison.panels[self._views.index(view)], "frames", ()
+                    )
+                ),
+            )
+            view.canvas.width = self.width.value * axes_count + (
+                0 if horizontal else 300
+            )
             view.variable.width = max(50, min(180, view.canvas.width - 40))
             view.remove.visible = len(self._views) > 1
         self._panel_grid.objects = [view.canvas for view in self._views]
@@ -991,6 +1018,11 @@ class DatasetExplorer:
         self._size_observation_controls()
         for view in self._views:
             view.figure.width, view.figure.height = self.width.value, self.height.value
+            view.imag_figure.width, view.imag_figure.height = (
+                self.width.value,
+                self.height.value,
+            )
+            view.imag_legend.figure.width = self.width.value
             view.display.max_width = self.width.value
             view.display.styles = {"flex": f"1 1 {self.width.value}px"}
             for widget in (
@@ -1069,11 +1101,13 @@ class DatasetExplorer:
 
         # Serialize the plots as one graph so shared ranges remain linked, without
         # reparenting models owned by a live Panel/Bokeh document.
-        graphs = [
-            [view.figure, view.histogram]
-            for index, view in enumerate(self._views)
-            if view.canvas.visible and self.comparison.panels[index].variable
-        ]
+        graphs = []
+        for index, view in enumerate(self._views):
+            if not view.canvas.visible or not self.comparison.panels[index].variable:
+                continue
+            graphs.append([view.figure, view.histogram])
+            if view.imag_visual.visible:
+                graphs.append([view.imag_figure, view.imag_legend.figure])
         copies = Deserializer().deserialize(
             Serializer(deferred=False).serialize(graphs)
         )
@@ -1261,8 +1295,12 @@ class DatasetExplorer:
                 )
             self.variable.visible = bool(self._variable_choices)
             view = self._views[self._active_index]
-            if view.looks is not None:
+            if view.looks is not None and not view.coordinates:
                 view.looks.value = self.comparison.panel_looks[self._active_index]
+            for name, selector in view.coordinates.items():
+                selector.value = self.comparison.panel_coordinates[self._active_index][
+                    name
+                ]
             bursts = [str(x) for x in self.model.burst_labels]
             self.burst.options = bursts
             self.burst.value = (
@@ -1280,9 +1318,8 @@ class DatasetExplorer:
             )
             selected = self._selected_variable()
             is_blank = not self.comparison.panels[self._active_index].variable
-            blank_choices = {"Choose a variable or pair": None}
+            blank_choices = {"Choose a variable": None}
             blank_choices.update(self._variable_choices)
-            blank_choices.update(_preset_options(panel_model))
             self.variable.options = (
                 blank_choices if is_blank else self._variable_choices
             )
@@ -1329,6 +1366,10 @@ class DatasetExplorer:
                     choices = [current[0], *choices]
                 self.colormap.options = choices
                 self.colormap.value, self.reverse.value = current
+                view.imag_colormap.options = choices
+                if view.imag_colormap.value not in choices:
+                    view.imag_colormap.value = current[0]
+                view.imag_colormap.visible = len(getattr(selection, "frames", ())) > 1
                 self._sync_palette_options()
         finally:
             self._busy = False
@@ -1342,12 +1383,45 @@ class DatasetExplorer:
             view.display.visible = bool(selection.variable)
             self._sync_controls()
             self._refresh_one()
+            self._imag_color(None)
         if self._valid_dimensions():
             self._size_observation_controls()
+        if self._valid_dimensions():
+            self._rebuild_panel_layout()
         self._activate(0)
 
     def _refresh_one(self) -> None:
         frame = self._frame
+        view = self._views[self._active_index]
+        frames = getattr(self.comparison.panels[self._active_index], "frames", ())
+        view.imag_visual.visible = len(frames) > 1
+        if len(frames) > 1:
+            imaginary = frames[1]
+            image, (left, right, bottom, top) = _display_grid(
+                imaginary, web_mercator=self.basemap.value != "None"
+            )
+            view.imag_source.data = {
+                "image": [image],
+                "x": [left],
+                "y": [bottom],
+                "dw": [right - left],
+                "dh": [top - bottom],
+            }
+            view.imag_figure.title.text = imaginary.title
+            view.imag_figure.x_range = view.figure.x_range
+            view.imag_figure.y_range = view.figure.y_range
+            view.imag_mapper.low, view.imag_mapper.high = imaginary.vmin, imaginary.vmax
+            if not view.imag_colormap.value:
+                view.imag_mapper.palette = list(view.mapper.palette)
+            view.imag_legend.update(
+                imaginary.values,
+                valid_mask=imaginary.valid_mask,
+                low=imaginary.vmin,
+                high=imaginary.vmax,
+                label=imaginary.units or "",
+            )
+        else:
+            view.imag_source.data = {"image": [], "x": [], "y": [], "dw": [], "dh": []}
         if frame is None:
             self.histogram.visible = False
             self.source.data = {"image": [], "x": [], "y": [], "dw": [], "dh": []}
@@ -1420,6 +1494,8 @@ class DatasetExplorer:
                     self.figure.x_range = Range1d(left, right)
                     self.figure.y_range = Range1d(bottom, top)
                 view.geometry = geometry
+            view.imag_figure.x_range = self.figure.x_range
+            view.imag_figure.y_range = self.figure.y_range
             if self._categories is None:
                 self.mapper.low, self.mapper.high = frame.vmin, frame.vmax
             else:
@@ -1520,6 +1596,29 @@ class DatasetExplorer:
             self.mapper.palette = sample_palette(
                 family, palette_name, reverse=self.reverse.value, size=256
             )
+        view = self._views[self._active_index]
+        if not view.imag_colormap.value:
+            view.imag_mapper.palette = list(self.mapper.palette)
+
+    def _imag_color(self, _event: Any) -> None:
+        if self._busy or self._closed:
+            return
+        view = self._views[self._active_index]
+        name = view.imag_colormap.value
+        if not name:
+            return
+        from faninsar.plotting.colormaps.picker import sample_palette
+
+        if name in self._custom_cmaps:
+            from matplotlib.colors import to_hex
+
+            view.imag_mapper.palette = [
+                to_hex(color, keep_alpha=True)
+                for color in self._custom_cmaps[name](np.linspace(0, 1, 256))
+            ]
+        else:
+            family, palette = name.split(".", 1)
+            view.imag_mapper.palette = sample_palette(family, palette, size=256)
 
     def _change(self, action: Any, *args: Any, **kwargs: Any) -> None:
         if self._busy or self._closed:
@@ -1534,28 +1633,16 @@ class DatasetExplorer:
             self._refresh()
             self.status.object = f"**Unable to display frame:** {exc}"
 
+    def _coordinate(self, name: str, event: Any) -> None:
+        """Update one panel coordinate using its scoped label position."""
+        self._change(self.comparison.set_panel, self._active_index, **{name: event.new})
+
     def _looks(self, event: Any) -> None:
         """Switch one panel to the chosen native grid."""
         self._change(self.comparison.set_looks, self._active_index, event.new)
 
     def _variable(self, event: Any) -> None:
         if event.new is None:
-            return
-        if len(event.new) == 3 and event.new[0] == "preset":
-            _, name, preset = event.new
-            first, second = (
-                ("real", "imag") if preset == "iq" else ("amplitude", "phase")
-            )
-            index = self._active_index
-            try:
-                self.comparison.set_pair(index, name, first, second)
-                self._add_view()
-                self._views.insert(index + 1, self._views.pop())
-                self._rebuild_panel_layout()
-                self._refresh()
-            except Exception as exc:
-                self._sync_controls()
-                self.status.object = f"**Unable to add panels:** {exc}"
             return
         name, component = event.new
         self._change(self.comparison.set_selection, self._active_index, name, component)
@@ -1641,6 +1728,20 @@ class DatasetExplorer:
         self._tile = self._views[0].tile
         self._refresh()
 
+    def set_panel(self, index: int, **coords: Any) -> None:
+        """Select panel-local comparison coordinate labels.
+
+        Parameters
+        ----------
+        index : int
+            Zero-based logical panel index.
+        **coords
+            Coordinate labels to select on that panel.
+
+        """
+        self.comparison.set_panel(index, **coords)
+        self._refresh()
+
     def show(self, **kwargs: Any) -> Any:
         """Start a local Panel server and open the interactive view."""
         self._server = self.panel.show(**kwargs)
@@ -1665,6 +1766,7 @@ class DatasetExplorer:
         for view in self._views:
             view.source.data = {"image": [], "x": [], "y": [], "dw": [], "dh": []}
             view.markers.data = {"x": [], "y": [], "color": []}
+            view.imag_source.data = {"image": [], "x": [], "y": [], "dw": [], "dh": []}
             view.hist_source.data = {
                 "left": [],
                 "right": [],
@@ -1680,6 +1782,11 @@ def explore_dataset(
     dataset: Dataset,
     *,
     variable: str | None = None,
+    variables: str | list[str] | None = None,
+    compare_coords: str | list[str] | None = None,
+    frame_coord: str | None = None,
+    layout: str = "horizontal",
+    gap: int | None = None,
     ref_points: Any = "inherit",
     basemap: str | None = None,
     full_resolution: bool = False,
@@ -1695,6 +1802,16 @@ def explore_dataset(
         Selected typed Dataset to inspect.
     variable : str, optional
         Initial raster variable.
+    variables : str or list of str, optional
+        Ordered actual variable names, one per logical panel.
+    compare_coords : str or list of str, optional
+        Coordinates selected independently in each panel.
+    frame_coord : str, optional
+        Coordinate used for shared positional navigation.
+    layout : {"horizontal", "vertical"}
+        Panel arrangement.
+    gap : int, optional
+        Space between logical panels in CSS pixels.
     ref_points : Points, str or None
         Spatial reference override, or ``'inherit'``.
     basemap : str, optional
@@ -1721,7 +1838,7 @@ def explore_dataset(
         message = "Explorer requires optional dependencies; install FanInSAR[explore]."
         logger.exception(message)
         raise ImportError(message) from exc
-    from faninsar.plotting.viewer.model import FrameModel, resolve_looks_selection
+    from faninsar.plotting.viewer.model import build_comparison
 
     if basemap is not None and basemap not in _TILES:
         msg = f"Unknown basemap {basemap!r}; choose one of {list(_TILES)} or None."
@@ -1732,41 +1849,45 @@ def explore_dataset(
         msg = f"Unexpected explorer options: {sorted(unexpected)}"
         logger.error("%s", msg)
         raise TypeError(msg)
+    if layout not in {"horizontal", "vertical"}:
+        message = "layout must be 'horizontal' or 'vertical'."
+        logger.error(message)
+        raise ValueError(message)
+    if gap is not None and (
+        isinstance(gap, bool) or not isinstance(gap, int) or gap < 0
+    ):
+        message = "gap must be a non-negative integer or None."
+        logger.error(message)
+        raise ValueError(message)
+    if variables is not None and variable is not None:
+        message = "Use variables or variable, not both."
+        logger.error(message)
+        raise ValueError(message)
     component = kwargs.get("component")
-    dataset, inventory, unavailable = resolve_looks_selection(
-        dataset, variable, component
-    )
-    model = FrameModel(
+    if component in {"iq", "amplitude_phase"}:
+        message = (
+            "Paired component presets were removed; select the complex "
+            "variable by name using variables=."
+        )
+        logger.error(message)
+        raise ValueError(message)
+    comparison = build_comparison(
         dataset,
-        variable=None if unavailable else variable,
+        variables=variables if variables is not None else variable,
+        compare_coords=compare_coords,
+        frame_coord=frame_coord,
         ref_points=ref_points,
-        component=component,
         full_resolution=full_resolution,
-        _defer_render=unavailable is not None,
     )
-    if unavailable is not None:
-        model.error = f"{variable} is unavailable on this looks grid"
-        for look in inventory._faninsar_look_leaves:
-            leaf = inventory.sel(looks=look)
-            if variable in leaf and np.issubdtype(
-                leaf[variable].dtype, np.complexfloating
-            ):
-                unavailable = (
-                    variable,
-                    {
-                        None: "amplitude",
-                        "amplitude_phase": "amplitude",
-                        "iq": "real",
-                    }.get(component, component),
-                )
-                break
+    if component is not None:
+        comparison.set_selection(0, comparison.panels[0].variable, component)
     return DatasetExplorer(
-        model,
+        comparison.model,
+        comparison=comparison,
         basemap=basemap,
         cmap=kwargs.get("cmap"),
         width=width,
         height=height,
-        inventory=inventory,
-        model_options={"ref_points": ref_points, "full_resolution": full_resolution},
-        unavailable_selection=unavailable,
+        layout=layout,
+        gap=gap,
     )
