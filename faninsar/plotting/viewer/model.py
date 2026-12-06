@@ -1691,11 +1691,11 @@ class ComparisonModel:
 
 
 def resolve_looks_selection(
-    dataset: Any, variable: str | None, component: Any, *, include_single: bool = False
+    dataset: Any, variable: str | None, component: Any
 ) -> tuple[Any, Any, tuple[str, Any] | None]:
     """Resolve the first scoped look and an initially unavailable selection."""
     leaves = getattr(dataset, "_faninsar_look_leaves", None)
-    if leaves is None or not leaves or (len(leaves) == 1 and not include_single):
+    if leaves is None or len(leaves) <= 1:
         return dataset, None, None
     inventory = dataset
     dataset = inventory.sel(looks=next(iter(leaves)))

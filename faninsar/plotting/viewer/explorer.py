@@ -1734,7 +1734,7 @@ def explore_dataset(
         raise TypeError(msg)
     component = kwargs.get("component")
     dataset, inventory, unavailable = resolve_looks_selection(
-        dataset, variable, component, include_single=True
+        dataset, variable, component
     )
     model = FrameModel(
         dataset,

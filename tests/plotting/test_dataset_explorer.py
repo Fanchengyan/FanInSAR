@@ -884,6 +884,8 @@ def test_public_multilook_first_and_scoped_selection_for_both_viewers(tmp_path):
             np.testing.assert_array_equal(
                 plot.model.current.values, explorer.model.current.values
             )
+            if len(selected.coords["looks"]) == 1:
+                assert explorer._views[0].looks is None
         finally:
             plot.close()
             explorer.close()
