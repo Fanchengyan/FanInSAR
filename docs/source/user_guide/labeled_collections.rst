@@ -272,7 +272,8 @@ In a live notebook, an interactive viewer uses its own ipympl canvas when
 ipympl is installed, without changing the global Matplotlib backend. Its toolbar provides
 Home, Back, Forward, Pan, Zoom and Save without requiring PyQt. The notebook
 viewer has an Add variable button above the image and a Variable selector for
-each panel; Remove closes a panel when more than one is present. Empty panels
+each panel; Remove is visible and closes a panel when more than one is present.
+It is disabled when only one panel remains. Empty panels
 do not read a raster until a variable is selected. Panels share observation
 navigation, while Display controls set each panel's colors and scale. Panels
 on the same grid share spatial navigation. Wide views scroll horizontally. When
@@ -295,9 +296,10 @@ Observation, Display and Figure tabs below the imagery. One tab is open
 at a time; clicking it again collapses it. Observation controls include first,
 previous, next and last buttons, a frame slider, and a date or pair selector.
 The toolbar above the panels provides Layout and Add variable controls. Each
-panel has a Variable selector and, when multiple panels are present, a remove
-button. Add variable appends an empty panel without reading a raster; select its variable
-to display it. Selecting a complex variable opens its I/Q views together. Panels share the selected observation,
+panel has a Variable selector and a remove button, which is enabled when more
+than one panel is present. Add variable appends an empty panel without reading a
+raster; select its variable to display it. Selecting a complex variable opens
+its I/Q views together. Panels share the selected observation,
 and panels on the same grid share spatial navigation. Static variables stay
 unchanged as the observation moves. Each panel has its own histogram above a
 horizontal color strip. In the Display tab, each panel groups palette filters

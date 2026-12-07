@@ -927,7 +927,7 @@ class DatasetExplorer:
                 0 if horizontal else 300
             )
             view.variable.width = max(50, min(180, view.canvas.width - 40))
-            view.remove.visible = len(self._views) > 1
+            view.remove.disabled = len(self._views) <= 1
         self._panel_grid.objects = [view.canvas for view in self._views]
         self._display_grid.objects = [view.display for view in self._views]
         self.variable = self._views[0].variable

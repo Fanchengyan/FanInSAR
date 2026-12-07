@@ -45,6 +45,19 @@ def _set_control_visible(control: Any, visible: bool) -> None:
     control.set_active(visible)
 
 
+def _visible_compare_coords(comparison: Any) -> tuple[str, ...]:
+    """Return panel coordinates with redundant managed single-look grids hidden."""
+    return tuple(
+        name
+        for name in getattr(comparison, "compare_coords", ())
+        if not (
+            name == "looks"
+            and getattr(comparison, "inventory", None) is not None
+            and len(comparison.coordinate_options(name)) == 1
+        )
+    )
+
+
 def _preview_size(
     size: tuple[float, float], panel_count: int = 1
 ) -> tuple[float, float]:
@@ -1277,6 +1290,7 @@ class DatasetPlot:
             looks = (
                 widgets.Dropdown(description="Looks")
                 if hasattr(self._comparison, "looks")
+                and not hasattr(self._comparison, "compare_coords")
                 else None
             )
             if looks is not None:
@@ -1287,8 +1301,8 @@ class DatasetPlot:
                     else self._apply("set_looks", index, c["new"]),
                 )
             coordinates = {}
-            for name in getattr(self._comparison, "compare_coords", ()):
-                control = widgets.Dropdown(description=name)
+            for name in _visible_compare_coords(self._comparison):
+                control = widgets.Dropdown(description=name.capitalize())
                 watch(
                     control,
                     lambda c, name=name: None
@@ -1297,15 +1311,24 @@ class DatasetPlot:
                 )
                 coordinates[name] = control
             remove = widgets.Button(
-                description="Remove", layout=widgets.Layout(width="90px")
+                description="Remove",
+                layout=widgets.Layout(width="90px", min_width="90px"),
             )
+            selectors = ([looks] if looks is not None else []) + list(
+                coordinates.values()
+            )
+            for control in selectors:
+                control.layout.width = "180px"
+                control.layout.min_width = "180px"
+            variable.layout.width = "200px"
+            variable.layout.min_width = "200px"
+            minimum_width = 290 + 180 * len(selectors)
             selector = widgets.HBox(
-                ([looks] if looks is not None else [])
-                + list(coordinates.values())
-                + [variable, remove],
-                layout=widgets.Layout(min_width="280px", flex="1 0 280px"),
+                [*selectors, variable, remove],
+                layout=widgets.Layout(
+                    min_width=f"{minimum_width}px", flex=f"1 0 {minimum_width}px"
+                ),
             )
-            variable.layout.width = "100%"
             watch(
                 variable,
                 lambda c: (
@@ -1375,7 +1398,12 @@ class DatasetPlot:
                 "box": box,
                 "selector": selector,
                 "variable": variable,
-                "looks": looks,
+                "looks": looks
+                or (
+                    coordinates.get("looks")
+                    if getattr(self._comparison, "inventory", None) is not None
+                    else None
+                ),
                 "coordinates": coordinates,
                 "remove": remove,
                 "title": title,
@@ -1688,11 +1716,15 @@ class DatasetPlot:
             for index, (controls, (name, component)) in enumerate(
                 zip(visible_controls, selections, strict=True)
             ):
-                if controls["looks"] is not None:
+                if (
+                    controls["looks"] is not None
+                    and "looks" not in controls["coordinates"]
+                ):
                     controls["looks"].options = [
                         (str(look), look) for look in self._comparison.looks
                     ]
                     controls["looks"].value = self._comparison.panel_looks[index]
+                if controls["looks"] is not None or controls["coordinates"]:
                     choices = _variable_options(
                         self._comparison.panel_model(index),
                         single_panel=not self._owns_figure,
@@ -1729,9 +1761,7 @@ class DatasetPlot:
                 controls["variable"].value = next(
                     (value for value in candidates if value in choices.values()), None
                 )
-                controls["remove"].layout.display = (
-                    "" if len(selections) > 1 else "none"
-                )
+                controls["remove"].disabled = len(selections) <= 1
             navigation = self._navigation_model
             labels = [str(v) for v in navigation.observation_labels]
             counts = Counter(labels)
@@ -1920,16 +1950,20 @@ class DatasetPlot:
         looks = (
             Button(self.figure.add_axes([0.23, 0.06, 0.22, 0.04]), "Looks")
             if hasattr(self._comparison, "looks")
+            and not hasattr(self._comparison, "compare_coords")
             else None
         )
         self._desktop_looks = looks
-        coord_names = tuple(getattr(self._comparison, "compare_coords", ()))
-        coord_buttons = {
-            name: Button(
-                self.figure.add_axes([0.05 + i * 0.20, 0.30, 0.19, 0.04]), name
-            )
-            for i, name in enumerate(coord_names)
-        }
+        coord_names = _visible_compare_coords(self._comparison)
+        coord_buttons = {}
+        other_coord_index = 0
+        for name in coord_names:
+            if name == "looks":
+                position = [0.23, 0.06, 0.22, 0.04]
+            else:
+                position = [0.05 + other_coord_index * 0.20, 0.30, 0.19, 0.04]
+                other_coord_index += 1
+            coord_buttons[name] = Button(self.figure.add_axes(position), name)
         self._desktop_coordinates = coord_buttons
         self._desktop_panel_index = 0
         panel_target = Button(self.figure.add_axes([0.04, 0.06, 0.17, 0.04]), "Panel 1")
@@ -1940,7 +1974,9 @@ class DatasetPlot:
             self.figure.add_axes([0.51, 0.015, 0.27, 0.04]), "Remove panel"
         )
         variable.ax.set_position(
-            [0.46, 0.06, 0.34, 0.04] if looks is not None else [0.23, 0.06, 0.57, 0.04]
+            [0.46, 0.06, 0.34, 0.04]
+            if looks is not None or "looks" in coord_buttons
+            else [0.23, 0.06, 0.57, 0.04]
         )
         self._desktop_panel_target = panel_target
         self._desktop_add_panel = add_panel
@@ -2695,7 +2731,7 @@ class DatasetPlot:
         for coord, button in self._desktop_coordinates.items():
             _set_control_visible(button, active)
             value = self._comparison.panel_coordinates[self._desktop_panel_index][coord]
-            button.label.set_text(f"{coord}: {value}")
+            button.label.set_text(f"{coord.capitalize()}: {value}")
         selections = self._panel_selections()
         self._desktop_panel_index = min(self._desktop_panel_index, len(selections) - 1)
         selected = selections[self._desktop_panel_index]
@@ -2708,7 +2744,9 @@ class DatasetPlot:
             self._desktop_remove_panel,
         ):
             _set_control_visible(control, active)
-        self._desktop_remove_panel.set_active(active and len(selections) > 1)
+        can_remove = active and len(selections) > 1
+        self._desktop_remove_panel.set_active(can_remove)
+        self._desktop_remove_panel.label.set_alpha(1.0 if can_remove else 0.4)
         label = next(
             (name for name, value in options.items() if value == selected), None
         )

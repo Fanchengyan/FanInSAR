@@ -59,8 +59,9 @@ def test_comparison_panels_share_navigation_and_link_ranges() -> None:
         first.remove.clicks += 1
         assert viewer._views == [third]
         assert (third.figure.x_range.start, third.figure.x_range.end) == (0.5, 1.5)
-        assert not third.remove.visible
+        assert third.remove.visible and third.remove.disabled
         viewer.add_panel.clicks += 1
+        assert all(not view.remove.disabled for view in viewer._views)
         viewer._views[-1].variable.value = ("coherence", None)
         assert viewer._views[1].figure.x_range is third.figure.x_range
     finally:

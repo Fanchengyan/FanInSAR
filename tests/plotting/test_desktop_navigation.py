@@ -194,7 +194,9 @@ def test_desktop_add_select_and_remove_panel():
     plot._make_desktop_controls()
     try:
         assert plot.figure.subplotpars.bottom == 0.40
+        assert not plot._desktop_remove_panel.active
         _click(plot._desktop_add_panel)
+        assert plot._desktop_remove_panel.active
         labels = [c.label.get_text() for c in plot._observation_browser_controls[:10]]
         _click(plot._observation_browser_controls[labels.index("coherence")])
         assert plot._panel_selections() == [("amplitude", None), ("coherence", None)]
@@ -218,5 +220,27 @@ def test_desktop_add_select_and_remove_panel():
         _click(plot._desktop_tabs["observation"])
         _click(plot._desktop_remove_panel)
         assert plot._panel_selections() == [("amplitude", None)]
+        assert not plot._desktop_remove_panel.active
+    finally:
+        plot.close()
+
+
+def test_desktop_looks_coordinate_precedes_variable():
+    """The shared looks selector occupies the slot immediately before Variable."""
+    ds = xr.Dataset(
+        {"image": (("looks", "y", "x"), np.ones((2, 3, 4)))},
+        coords={"looks": [1, 2]},
+    )
+    plot = DatasetPlot(ds, variables="image", compare_coords="looks", interactive=False)
+    plot._make_desktop_controls()
+    try:
+        looks = plot._desktop_coordinates["looks"]
+        assert plot._desktop_looks is None
+        assert looks.ax.get_position().x1 < plot._desktop_variable.ax.get_position().x0
+        assert looks.ax.get_position().y0 == plot._desktop_variable.ax.get_position().y0
+        assert looks.label.get_text().startswith("Looks:")
+        _click(looks)
+        _click(plot._observation_browser_controls[1])
+        assert plot._comparison.panel_coordinates[0]["looks"] == 2
     finally:
         plot.close()

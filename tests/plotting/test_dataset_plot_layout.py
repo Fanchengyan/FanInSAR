@@ -147,7 +147,10 @@ def test_notebook_add_select_and_remove_panels(monkeypatch: pytest.MonkeyPatch) 
     )
     plot = dataset.plot(variable="first", interactive=True)
     try:
+        assert plot._panel_controls[0]["remove"].disabled
+        assert plot._panel_controls[0]["remove"].layout.display != "none"
         plot._add_variable.click()
+        assert not plot._panel_controls[0]["remove"].disabled
         assert plot._panel_selections() == [("first", None), ("", None)]
         assert plot.images[1] is None
         two_panel_size = plot.figure.get_size_inches().copy()
@@ -269,5 +272,68 @@ def test_notebook_controls_follow_square_raster_bounds(
         check_bounds()
         assert plot._notebook_control_width == pytest.approx(first_width)
         np.testing.assert_array_equal(plot.images[0].get_array(), data)
+    finally:
+        plot.close()
+
+
+def test_notebook_coordinate_selectors_have_room(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Coordinate selectors and Remove remain accessible in a narrow plot."""
+    import IPython.display
+    import xarray as xr
+
+    from faninsar.plotting.viewer import matplotlib as viewer
+
+    monkeypatch.setattr(viewer, "_notebook", lambda: True)
+    monkeypatch.setattr(IPython.display, "display", lambda *_args: None)
+    dataset = xr.Dataset(
+        {"image": (("band", "polarization", "y", "x"), np.ones((2, 2, 3, 4)))},
+        coords={"band": [1, 2], "polarization": ["VV", "VH"]},
+    )
+    plot = viewer.DatasetPlot(
+        dataset,
+        variables="image",
+        compare_coords=["band", "polarization"],
+        interactive=True,
+    )
+    try:
+        controls = plot._panel_controls[0]
+        assert controls["selector"].layout.min_width == "650px"
+        assert all(
+            c.layout.min_width == "180px" for c in controls["coordinates"].values()
+        )
+        assert controls["variable"].layout.min_width == "200px"
+        assert controls["remove"].layout.min_width == "90px"
+        assert controls["remove"].disabled
+        controls["coordinates"]["band"].value = 2
+        assert plot._comparison.panel_coordinates[0]["band"] == 2
+    finally:
+        plot.close()
+
+
+def test_notebook_explicit_single_look_remains_selectable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A native explicitly requested singleton coordinate remains visible."""
+    import IPython.display
+    import xarray as xr
+
+    from faninsar.plotting.viewer import matplotlib as viewer
+
+    monkeypatch.setattr(viewer, "_notebook", lambda: True)
+    monkeypatch.setattr(IPython.display, "display", lambda *_args: None)
+    dataset = xr.Dataset(
+        {"image": (("looks", "y", "x"), np.ones((1, 3, 4)))},
+        coords={"looks": [2]},
+    )
+    plot = viewer.DatasetPlot(
+        dataset, variables="image", compare_coords="looks", interactive=True
+    )
+    try:
+        controls = plot._panel_controls[0]
+        assert controls["coordinates"]["looks"].description == "Looks"
+        assert controls["coordinates"]["looks"].value == 2
+        assert controls["remove"].disabled
     finally:
         plot.close()

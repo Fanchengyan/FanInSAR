@@ -1,5 +1,6 @@
 """Tests for the optional Panel explorer's view and controls."""
 
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -948,6 +949,25 @@ def test_public_multilook_explorer_panels_are_independent_and_lazy(
         explorer.close()
 
 
+def test_explorer_panel_remove_and_looks_controls(tmp_path: Path) -> None:
+    """Keep one looks selector per panel and retain the last panel's button."""
+    explorer = _public_multilook_inventory(tmp_path).explore(ref_points=None)
+    try:
+        first = explorer._views[0]
+        assert first.controls.objects.count(first.looks) == 1
+        assert first.remove.visible and first.remove.disabled
+        explorer._add_panel()
+        second = explorer._views[1]
+        assert second.controls.objects.count(second.looks) == 1
+        assert all(
+            view.remove.visible and not view.remove.disabled for view in explorer._views
+        )
+        explorer._remove_panel(second)
+        assert first.remove.visible and first.remove.disabled
+    finally:
+        explorer.close()
+
+
 def test_public_multilook_explorer_initial_missing_variable_recovers(
     tmp_path, monkeypatch
 ):
@@ -1036,6 +1056,13 @@ def test_public_multilook_notebook_panels_select_native_grids(tmp_path, monkeypa
     plot = inventory.plot(variable="wrapped_phase", ref_points=None, interactive=True)
     try:
         left = plot._panel_controls[0]
+        assert (
+            sum(
+                getattr(child, "description", "").casefold() == "looks"
+                for child in left["selector"].children
+            )
+            == 1
+        )
         assert left["selector"].children.index(left["looks"]) < left[
             "selector"
         ].children.index(left["variable"])
@@ -1046,6 +1073,14 @@ def test_public_multilook_notebook_panels_select_native_grids(tmp_path, monkeypa
         reads.clear()
         plot._add_variable.click()
         right = plot._panel_controls[1]
+        for controls in (left, right):
+            assert (
+                sum(
+                    getattr(child, "description", "").casefold() == "looks"
+                    for child in controls["selector"].children
+                )
+                == 1
+            )
         assert plot.images[1] is None
         assert reads == []
         look_values = [value for _, value in right["looks"].options]
