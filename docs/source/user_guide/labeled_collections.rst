@@ -331,11 +331,11 @@ compatible declared role, or ``keep_attrs=False`` to drop it. These options do
 not change the numerical operation or confer scientific provenance.
 
 If a Dataset mean also reduces a boolean ``valid_mask``, its numeric result is
-a fraction rather than a validity mask. To use the native Dataset in a
-FanInSAR viewer, select the science variable without that fractional variable::
+a fraction rather than a validity mask. The native conversion preserves that
+fraction without using it as pixel support::
 
     reduced = leaf.mean("pairs")
-    fi.DatasetPlot(reduced.to_xarray()[["wrapped_phase"]])
+    fi.DatasetPlot(reduced.to_xarray(), variables=["wrapped_phase"])
 
 Other nonspatial data has no raster viewer; convert explicitly to use an
 xarray plotting method.

@@ -7,12 +7,11 @@ from typing import TYPE_CHECKING, Any, Self
 import numpy as np
 import xarray as xr
 
+from faninsar.core.dataset_reductions import _carry_reduced_masks, _is_reduced_mask
 from faninsar.logging import reject, setup_logger
 from faninsar.plotting.render._xarray_display import FanInSARDisplayMixin
 from faninsar.plotting.viewer.accessor import (
     DatasetViewerMixin,
-    _carry_reduced_masks,
-    _is_reduced_mask,
     remember_view,
     trusted_full_view,
 )
@@ -135,9 +134,15 @@ class TimeSeriesDataset(DatasetViewerMixin, FanInSARDisplayMixin, xr.Dataset):
 
     def to_xarray(self) -> xr.Dataset:
         """Return a native Dataset over the same lazy values."""
+        from faninsar.core.xarray_support import native_dataset_with_supports
         from faninsar.interferograms.readers._indexed import _plain_dataset
 
-        return _plain_dataset(self, deep=False)
+        supports = {
+            str(name): getattr(self[name], "_faninsar_support", None)
+            for name in self.data_vars
+            if name not in {"valid_mask", "residual_valid_mask"}
+        }
+        return native_dataset_with_supports(_plain_dataset(self, deep=False), supports)
 
     def sel(self, *args: Any, **kwargs: Any) -> TimeSeriesDataset:
         """Select labels while retaining the owning Stack context."""

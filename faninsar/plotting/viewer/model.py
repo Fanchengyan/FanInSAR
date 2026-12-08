@@ -42,8 +42,27 @@ def _title_variable(value: object, *, interferogram: bool = False) -> str:
 
 def _optional_support(array: Any, dataset: Any) -> Any:
     """Find optional boolean support on the array or its Dataset."""
+    from faninsar.core.xarray_support import SUPPORT_REFERENCE
     from faninsar.interferograms.readers._indexed import InSARDataArray
 
+    if isinstance(array, InSARDataArray):
+        managed_support = array.valid_mask
+        if managed_support is not None:
+            return managed_support
+    reference = array.attrs.get(SUPPORT_REFERENCE)
+    if reference is not None:
+        if reference == "":
+            return None
+        if not isinstance(reference, str) or reference not in dataset:
+            message = "valid mask reference must name an existing coordinate"
+            logger.error("%s", message)
+            raise ValueError(message)
+        support = dataset[reference]
+        if reference not in dataset.coords or support.dtype.kind != "b":
+            message = "valid mask reference must name a boolean coordinate"
+            logger.error("%s", message)
+            raise ValueError(message)
+        return support
     support = (
         getattr(array, "valid_mask", None)
         if array.name != "valid_mask" or isinstance(array, InSARDataArray)
@@ -53,7 +72,7 @@ def _optional_support(array: Any, dataset: Any) -> Any:
         return support
     if support is None and "valid_mask" in dataset:
         candidate = dataset["valid_mask"]
-        from faninsar.plotting.viewer.accessor import _is_reduced_mask
+        from faninsar.core.dataset_reductions import _is_reduced_mask
 
         if set(candidate.dims).issubset(array.dims) and not (
             candidate.dtype.kind != "b" and _is_reduced_mask(dataset, "valid_mask")

@@ -4708,7 +4708,7 @@ def _shared_dataset_support(
     if array.name == "valid_mask" or "valid_mask" not in dataset.variables:
         return None
     mask = dataset.variables["valid_mask"]
-    from faninsar.plotting.viewer.accessor import _is_reduced_mask
+    from faninsar.core.dataset_reductions import _is_reduced_mask
 
     if mask.dtype.kind != "b" and _is_reduced_mask(dataset, "valid_mask"):
         return None
@@ -4971,7 +4971,7 @@ class _ProductDataset(DatasetViewerMixin, FanInSARDisplayMixin, xr.Dataset):
                 key,
             )
         if isinstance(result, _ProductDataset):
-            from faninsar.plotting.viewer.accessor import _carry_reduced_masks
+            from faninsar.core.dataset_reductions import _carry_reduced_masks
 
             _carry_reduced_masks(self, result)
             source = _source_view(self)
@@ -5040,7 +5040,7 @@ class _ProductDataset(DatasetViewerMixin, FanInSARDisplayMixin, xr.Dataset):
                 _plain_dataset(selected), _plain_dataset(probe)
             )
         selected._faninsar_session = getattr(self, "_faninsar_session", None)
-        from faninsar.plotting.viewer.accessor import _carry_reduced_masks
+        from faninsar.core.dataset_reductions import _carry_reduced_masks
 
         _carry_reduced_masks(self, selected)
         remember_view(selected, trusted_full_view(self))
@@ -5088,7 +5088,7 @@ class _ProductDataset(DatasetViewerMixin, FanInSARDisplayMixin, xr.Dataset):
                 _plain_dataset(selected), _plain_dataset(probe)
             )
         selected._faninsar_session = getattr(self, "_faninsar_session", None)
-        from faninsar.plotting.viewer.accessor import _carry_reduced_masks
+        from faninsar.core.dataset_reductions import _carry_reduced_masks
 
         _carry_reduced_masks(self, selected)
         remember_view(selected, trusted_full_view(self))
@@ -5112,7 +5112,14 @@ class _ProductDataset(DatasetViewerMixin, FanInSARDisplayMixin, xr.Dataset):
 
     def to_xarray(self) -> xr.Dataset:
         """Return a native base Dataset over the same lazy values."""
-        return _plain_dataset(self, deep=False)
+        from faninsar.core.xarray_support import native_dataset_with_supports
+
+        supports = {
+            str(name): getattr(self[name], "_faninsar_support", None)
+            for name in self.data_vars
+            if name != "valid_mask"
+        }
+        return native_dataset_with_supports(_plain_dataset(self, deep=False), supports)
 
     def compute(self, **kwargs: Any) -> Self:
         """Compute dataset values and external per-variable support together."""
@@ -5144,7 +5151,7 @@ class _ProductDataset(DatasetViewerMixin, FanInSARDisplayMixin, xr.Dataset):
             native._encoding,
         )
         result._faninsar_source = getattr(self, "_faninsar_source", None)
-        from faninsar.plotting.viewer.accessor import _carry_reduced_masks
+        from faninsar.core.dataset_reductions import _carry_reduced_masks
 
         _carry_reduced_masks(self, result)
         result._faninsar_supports = dict(zip(names, computed[1:], strict=True))
@@ -6230,7 +6237,7 @@ def _classify_dataset(dataset: _ProductDataset) -> _ProductDataset:
     )
     result._faninsar_source = source
     result._faninsar_supports = getattr(dataset, "_faninsar_supports", {})
-    from faninsar.plotting.viewer.accessor import _carry_reduced_masks
+    from faninsar.core.dataset_reductions import _carry_reduced_masks
 
     _carry_reduced_masks(dataset, result)
     return result

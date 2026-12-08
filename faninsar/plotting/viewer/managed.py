@@ -23,12 +23,10 @@ def plain_array(array: xr.DataArray) -> xr.DataArray:
         fastpath=True,
     )
     support = getattr(array, "_faninsar_support", None)
-    if (
-        support is not None
-        and "valid_mask" not in result.coords
-        and result.name != "valid_mask"
-    ):
-        result = result.assign_coords(valid_mask=support)
+    if result.name != "valid_mask":
+        from faninsar.core.xarray_support import native_array_with_support
+
+        result = native_array_with_support(result, support)
     return result
 
 
