@@ -342,10 +342,11 @@ def favorites(
     """
     if component in {"real", "imag"}:
         names = ("RdBu_r", "coolwarm")
-    elif role == "phase":
+    elif role in {"phase", "circular_phase"}:
         names = ("twilight", "hsv")
     elif role in {
         "unwrapped_phase",
+        "linear_phase",
         "cumulative_phase",
         "displacement",
         "residual_phase",

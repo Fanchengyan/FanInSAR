@@ -18,6 +18,7 @@ import xarray as xr
 import zarr
 from xarray.core.indexes import PandasIndex
 
+from faninsar.core.variable_role import normalize_variable_role
 from faninsar.io.storage._contained_zarr import (
     MAX_CHUNK_BYTES,
     METADATA_KEYS,
@@ -629,18 +630,18 @@ class ProductWriter:
         if self.metadata.get("family") == "interferograms":
             scientific_roles = {
                 "complex",
-                "phase",
+                "circular_phase",
                 "amplitude",
                 "intensity",
                 "coherence",
-                "unwrapped_phase",
+                "linear_phase",
                 "labels",
             }
         else:
-            scientific_roles = {"unwrapped_phase", "labels"}
+            scientific_roles = {"linear_phase", "labels"}
         support_refs: dict[str, str] = {}
         for name, spec in self.specs.items():
-            role = spec["attrs"].get("faninsar:role")
+            role = normalize_variable_role(spec["attrs"].get("faninsar:role"))
             if role not in scientific_roles:
                 continue
             internal = f"__faninsar_support_{name}"
@@ -652,7 +653,7 @@ class ProductWriter:
             elif internal in self.specs:
                 support_refs[name] = internal
             elif (
-                role in {"unwrapped_phase", "labels"}
+                role in {"linear_phase", "labels"}
                 and native_mask is not None
                 and spec["dims"] == native_mask["dims"]
                 and spec["shape"] == native_mask["shape"]

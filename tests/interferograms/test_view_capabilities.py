@@ -195,11 +195,12 @@ def test_numeric_where_keeps_boolean_support_and_role(tmp_path: Path) -> None:
 
 def test_nonboolean_support_cannot_authorize_science(tmp_path: Path) -> None:
     """Rechecking execution rejects stale nonboolean physical evidence."""
+    from faninsar import VariableRole
     from faninsar.processing.errors import InvalidProcessingStateError
 
     array = _scene_stack(tmp_path).scenes.default.phase.isel(dates=0)
     array._faninsar_support = array.valid_mask.astype(np.int8)
-    assert array.role is None
+    assert array.role == VariableRole.PHASE
     with pytest.raises(InvalidProcessingStateError):
         array.merge_bursts()
     with pytest.raises(InvalidProcessingStateError):

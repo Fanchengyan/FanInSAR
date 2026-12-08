@@ -28,7 +28,8 @@ A standalone external product requires an explicit reader that returns an
 
 The built-in ``netcdf`` reader accepts a labeled NetCDF file containing
 ``unwrapped_phase`` and boolean ``valid_mask`` on ``(pairs, y, x)``. The phase
-must declare ``units="rad"`` and ``faninsar:role="unwrapped_phase"``. Signed
+must declare ``units="rad"`` and ``faninsar:role="linear_phase"`` (the legacy
+role ``"unwrapped_phase"`` is also accepted). Signed
 LOS requires its ``faninsar:phase_convention`` attribute to be
 ``primary_minus_secondary``; without this declaration only phase inversion is
 available. Optional ``faninsar:source_version``, ``faninsar:source_uri`` and

@@ -33,6 +33,34 @@ class TimeSeriesDataset(DatasetViewerMixin, FanInSARDisplayMixin, xr.Dataset):
         "_faninsar_view_evidence",
     )
 
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        """Construct a time-series view and qualify known physical variables."""
+        super().__init__(*args, **kwargs)
+        from faninsar.core.variable_role import VariableRole
+
+        roles = {
+            "los_displacement": VariableRole.DISPLACEMENT,
+            "cumulative_phase": VariableRole.CUMULATIVE_PHASE,
+            "residual_phase": VariableRole.RESIDUAL_PHASE,
+        }
+        for name, role in roles.items():
+            if name not in self.data_vars:
+                continue
+            array = super().__getitem__(name)
+            if "faninsar:role" in array.attrs:
+                continue
+            units = array.attrs.get("units")
+            allowed_units = (
+                {"m", "mm"}
+                if role == VariableRole.DISPLACEMENT
+                else {"rad", "radian", "radians"}
+            )
+            if array.dtype.kind != "f" or units not in allowed_units:
+                continue
+            self[name] = array.assign_attrs(
+                {**array.attrs, "faninsar:role": role.value}
+            )
+
     def __getitem__(self, key: Any) -> Any:
         """Return managed scientific arrays while preserving context."""
         result = super().__getitem__(key)
@@ -49,18 +77,42 @@ class TimeSeriesDataset(DatasetViewerMixin, FanInSARDisplayMixin, xr.Dataset):
             and key in self.data_vars
             and isinstance(result, xr.DataArray)
         ):
-            from faninsar.interferograms.readers._indexed import InSARDataArray
+            from faninsar.interferograms.readers._indexed import (
+                InSARDataArray,
+                _shared_dataset_support,
+            )
 
             support = result.coords.get("valid_mask")
             if key == "residual_phase" and "residual_valid_mask" in self:
                 support = super().__getitem__("residual_valid_mask")
-            elif key == "residual_valid_mask":
+            elif key in {"valid_mask", "residual_valid_mask"}:
                 support = None
+            elif support is None:
+                support = _shared_dataset_support(self, result)
             return bind_array(
                 InSARDataArray.from_array(result, support=support),
                 self,
                 key,
             )
+        if isinstance(result, TimeSeriesDataset):
+            from faninsar.interferograms.readers._indexed import _shared_dataset_support
+
+            if "valid_mask" in self.data_vars and "valid_mask" not in result.variables:
+                for name in result.data_vars:
+                    array = super(TimeSeriesDataset, result).__getitem__(name)
+                    support = _shared_dataset_support(self, array)
+                    if support is not None:
+                        result = result.assign_coords(valid_mask=support)
+                        break
+            if (
+                "residual_phase" in result.data_vars
+                and "residual_valid_mask" in self.data_vars
+                and "residual_valid_mask" not in result.variables
+            ):
+                support = super().__getitem__("residual_valid_mask")
+                phase = super(TimeSeriesDataset, result).__getitem__("residual_phase")
+                if set(support.dims).issubset(phase.dims):
+                    result = result.assign_coords(residual_valid_mask=support)
         return result
 
     def to_dataarray(self, *args: Any, **kwargs: Any) -> InSARDataArray:

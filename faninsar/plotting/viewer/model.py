@@ -40,6 +40,47 @@ def _title_variable(value: object, *, interferogram: bool = False) -> str:
     return " ".join(words)
 
 
+def _optional_support(array: Any, dataset: Any) -> Any:
+    """Find optional boolean support on the array or its Dataset."""
+    from faninsar.interferograms.readers._indexed import InSARDataArray
+
+    support = (
+        getattr(array, "valid_mask", None)
+        if array.name != "valid_mask" or isinstance(array, InSARDataArray)
+        else None
+    )
+    if array.name == "valid_mask":
+        return support
+    if support is None and "valid_mask" in dataset:
+        candidate = dataset["valid_mask"]
+        if set(candidate.dims).issubset(array.dims):
+            support = candidate
+    if support is not None and support.dtype.kind != "b":
+        message = "valid_mask must have boolean dtype"
+        logger.error("%s", message)
+        raise ValueError(message)
+    return support
+
+
+def _display_role(array: Any) -> VariableRole | None:
+    """Resolve native declarations and the narrow external display heuristic."""
+    import xarray as xr
+
+    if type(array) is not xr.DataArray:
+        return getattr(array, "role", None)
+    declared = array.attrs.get("faninsar:role")
+    if declared is not None:
+        return validate_variable_role(array, declared)
+    if (
+        "faninsar:role" not in array.attrs
+        and array.name == "wrapped_phase"
+        and array.dtype.kind == "f"
+        and array.attrs.get("units") in {"rad", "radian", "radians"}
+    ):
+        return VariableRole.CIRCULAR_PHASE
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class Frame:
     """A selected, supported preview and its scientific display metadata."""
@@ -839,7 +880,7 @@ class FrameModel:
             logger.error("%s", msg)
             raise ValueError(msg)
         linear = role in {
-            VariableRole.UNWRAPPED_PHASE,
+            VariableRole.LINEAR_PHASE,
             VariableRole.CUMULATIVE_PHASE,
             VariableRole.DISPLACEMENT,
         }
@@ -851,10 +892,7 @@ class FrameModel:
         samples = {}
         for index in indices:
             arr = original
-            try:
-                support = original.valid_mask
-            except (AttributeError, ValueError, InvalidProcessingStateError):
-                support = full_view.coords.get("valid_mask")
+            support = _optional_support(original, full_view)
             if self.observation_axis and index is not None:
                 arr = arr.isel({self.observation_axis: index})
                 if support is not None and self.observation_axis in support.dims:
@@ -863,6 +901,8 @@ class FrameModel:
                 arr = arr.sel(bursts=self.burst)
                 if support is not None and "bursts" in support.dims:
                     support = support.sel(bursts=self.burst)
+            if support is not None:
+                support = support.broadcast_like(arr).transpose(*arr.dims)
             sample = np.full(len(rows), np.nan)
             for i, (row, col) in enumerate(zip(rows, cols, strict=True)):
                 if row is None or col is None:
@@ -924,11 +964,8 @@ class FrameModel:
             self.error = "No data is available for this observation"
             return None
         original = self.dataset[self.variable]
-        role = getattr(original, "role", None)
-        try:
-            support = original.valid_mask
-        except (AttributeError, ValueError, InvalidProcessingStateError):
-            support = self.dataset.coords.get("valid_mask")
+        role = _display_role(original)
+        support = _optional_support(original, self.dataset)
         arr = original
         if self.observation_axis:
             arr = arr.isel({self.observation_axis: self.observation_index})
@@ -944,15 +981,16 @@ class FrameModel:
             raise ValueError(msg)
         arr = arr.transpose("y", "x")
         if support is not None:
-            support = support.transpose("y", "x")
-        if role is None and type(self.dataset).__name__ == "TimeSeriesDataset":
-            role_names = {
-                "los_displacement": VariableRole.DISPLACEMENT,
-                "cumulative_phase": VariableRole.CUMULATIVE_PHASE,
-                "residual_phase": VariableRole.RESIDUAL_PHASE,
-            }
-            if self.variable in role_names:
-                role = validate_variable_role(arr, role_names[self.variable])
+            if not set(support.dims).issubset(arr.dims):
+                message = (
+                    "valid_mask dimensions must be a subset of the raster dimensions"
+                )
+                logger.error("%s", message)
+                raise ValueError(message)
+            import xarray as xr
+
+            _, support = xr.align(arr, support, join="exact", copy=False)
+            support = support.broadcast_like(arr).transpose("y", "x")
         is_complex = np.issubdtype(arr.dtype, np.complexfloating)
         height, width = arr.sizes["y"], arr.sizes["x"]
         if height == 0 or width == 0:
@@ -1188,7 +1226,7 @@ class FrameModel:
             if projection == "amplitude":
                 values, role = np.abs(raw_values), VariableRole.AMPLITUDE
             elif projection == "phase":
-                values, role = np.angle(raw_values), VariableRole.PHASE
+                values, role = np.angle(raw_values), VariableRole.CIRCULAR_PHASE
             elif projection == "real":
                 values, role = raw_values.real, None
             elif projection == "imag":
@@ -1203,13 +1241,15 @@ class FrameModel:
                 else self.scale_mode
             )
             finite = values[valid & np.isfinite(values)]
-            if role == VariableRole.PHASE:
+            if finite.dtype.kind == "b":
+                finite = finite.astype(np.uint8)
+            if role == VariableRole.CIRCULAR_PHASE:
                 limits = (-np.pi, np.pi)
             elif role == VariableRole.COHERENCE:
                 limits = (0.0, 1.0)
             elif finite.size:
                 if projection in {"real", "imag"} or role in {
-                    VariableRole.UNWRAPPED_PHASE,
+                    VariableRole.LINEAR_PHASE,
                     VariableRole.CUMULATIVE_PHASE,
                     VariableRole.DISPLACEMENT,
                     VariableRole.RESIDUAL_PHASE,

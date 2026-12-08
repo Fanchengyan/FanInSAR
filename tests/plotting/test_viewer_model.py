@@ -34,6 +34,127 @@ def _timeseries() -> TimeSeriesDataset:
     )
 
 
+@pytest.mark.parametrize("units", ["rad", "radian", "radians"])
+def test_native_wrapped_phase_display_role(units: str) -> None:
+    """A narrow native phase convention affects only viewer presentation."""
+    ds = xr.Dataset(
+        {"wrapped_phase": (("y", "x"), [[0.1, 0.4], [0.2, 0.3]], {"units": units})}
+    )
+    frame = FrameModel(ds, ref_points=None).current
+    assert frame.role == "circular_phase"
+    assert (frame.vmin, frame.vmax) == (-np.pi, np.pi)
+    assert "faninsar:role" not in ds.wrapped_phase.attrs
+
+
+@pytest.mark.parametrize(
+    ("name", "values", "attrs"),
+    [
+        ("phase", [[0.1]], {"units": "rad"}),
+        ("wrapped_phase", [[1]], {"units": "rad"}),
+        ("wrapped_phase", [[0.1]], {}),
+        ("wrapped_phase", [[0.1]], {"units": "degrees"}),
+        ("wrapped_phase", [[0.1]], {"units": "rad", "faninsar:role": None}),
+    ],
+)
+def test_native_phase_heuristic_is_narrow(name: str, values: Any, attrs: Any) -> None:
+    """Unqualified or explicitly neutral native data remain generic."""
+    ds = xr.Dataset({name: (("y", "x"), values, attrs)})
+    assert FrameModel(ds, ref_points=None).current.role is None
+
+
+def test_native_declared_role_and_invalid_metadata() -> None:
+    """Native role declarations are validated before display."""
+    ds = xr.Dataset(
+        {"other": (("y", "x"), [[0.1]], {"units": "rad", "faninsar:role": "phase"})}
+    )
+    assert FrameModel(ds, ref_points=None).current.role == "circular_phase"
+    ds.other.attrs["units"] = "m"
+    invalid = FrameModel(ds, ref_points=None)
+    assert invalid.current is None
+    assert "radians" in invalid.error
+
+
+def test_mask_broadcast_and_managed_phase_without_support() -> None:
+    """Optional coordinate support broadcasts without requiring a managed mask."""
+    raw = xr.Dataset(
+        {"wrapped_phase": (("y", "x"), [[0.1, 0.2], [0.3, 0.4]], {"units": "rad"})},
+        coords={"valid_mask": ("x", [True, False])},
+    )
+    frame = FrameModel(raw, ref_points=None).current
+    np.testing.assert_array_equal(frame.valid_mask, [[True, False], [True, False]])
+    managed = SceneDataset.from_dataset(raw.drop_vars("valid_mask"))
+    assert FrameModel(managed, ref_points=None).current.role is None
+
+
+def test_native_dataset_mask_variable_and_invalid_mask() -> None:
+    """A boolean Dataset variable can supply support but cannot mask itself."""
+    ds = xr.Dataset(
+        {
+            "value": (("y", "x"), [[1.0, 2.0], [3.0, 4.0]]),
+            "valid_mask": (("y", "x"), [[True, False], [True, True]]),
+        }
+    )
+    frame = FrameModel(ds, variable="value", ref_points=None).current
+    np.testing.assert_array_equal(frame.valid_mask, ds.valid_mask.values)
+    mask_frame = FrameModel(ds, variable="valid_mask", ref_points=None).current
+    assert mask_frame.valid_mask.all()
+    ds["valid_mask"] = ds.valid_mask.astype(int)
+    invalid = FrameModel(ds, variable="value", ref_points=None)
+    assert invalid.current is None
+    assert "boolean" in invalid.error
+
+
+def test_native_public_plot_uses_phase_and_explicit_palette() -> None:
+    """The public Matplotlib viewer respects role defaults and caller colors."""
+    import faninsar as fi
+
+    ds = xr.Dataset({"wrapped_phase": (("y", "x"), [[0.1, 0.4]], {"units": "rad"})})
+    view = fi.DatasetPlot(ds, ref_points=None, interactive=False, cmap="viridis")
+    try:
+        assert view.model.current.role == "circular_phase"
+        assert view.image.get_cmap().name == "viridis"
+        assert view.image.get_clim() == (-np.pi, np.pi)
+    finally:
+        view.close()
+
+
+@pytest.mark.parametrize(
+    ("declared", "expected", "palette"),
+    [
+        ("phase", "circular_phase", "twilight"),
+        ("circular_phase", "circular_phase", "twilight"),
+        ("unwrapped_phase", "linear_phase", "RdBu_r"),
+        ("linear_phase", "linear_phase", "RdBu_r"),
+    ],
+)
+def test_native_phase_declarations_select_plot_palette(
+    declared: str, expected: str, palette: str
+) -> None:
+    """Both historical and canonical roles select their physical display."""
+    import faninsar as fi
+
+    ds = xr.Dataset(
+        {
+            "other": (
+                ("y", "x"),
+                [[-8.0, 10.0]],
+                {"units": "rad", "faninsar:role": declared},
+            )
+        }
+    )
+    view = fi.DatasetPlot(ds, ref_points=None, interactive=False)
+    try:
+        assert view.model.current.role == expected
+        assert view.image.get_cmap().name == palette
+        low, high = view.image.get_clim()
+        if expected == "circular_phase":
+            assert (low, high) == (-np.pi, np.pi)
+        else:
+            assert low == -high and high > np.pi
+    finally:
+        view.close()
+
+
 def test_reference_and_limits_are_temporary() -> None:
     """Geographic references sample full-resolution pixels and preserve source."""
     ds = _timeseries()
@@ -105,7 +226,7 @@ def test_real_scene_selection_preserves_session_and_role(tmp_path: Path) -> None
     selected = stack.scenes.default.isel(bursts=0)
     assert selected._faninsar_session is stack
     model = FrameModel(selected, ref_points=None)
-    assert str(model.current.role) == "phase"
+    assert str(model.current.role) == "circular_phase"
     assert model.current.valid_mask[0, 0]
     assert not model.current.valid_mask[0, 1]
 
@@ -152,8 +273,22 @@ def test_modified_crop_does_not_reference_stale_parent() -> None:
     cropped = ds.isel(y=slice(1, 2), x=slice(1, 2))
     cropped["cumulative_phase"] = cropped["cumulative_phase"] + 100
     model = FrameModel(cropped, ref_points=Points([[0.5, 1.5]], crs="EPSG:4326"))
-    assert model.current is None
-    assert model.error is not None
+    assert model.current.role is None
+    np.testing.assert_array_equal(model.current.values, [[130.0]])
+
+
+def test_timeseries_roles_are_not_reinferred_after_computation() -> None:
+    """Known inputs are qualified once and computed data remain generic."""
+    ds = _timeseries()
+    assert ds.cumulative_phase.role == "cumulative_phase"
+    assert ds.isel(dates=0).cumulative_phase.role == "cumulative_phase"
+    assert ds.cumulative_phase.mean("dates", keep_attrs=True).role is None
+    assert ds.mean("dates", keep_attrs=True).cumulative_phase.role is None
+    assert (ds + 1).cumulative_phase.role is None
+    assert (
+        FrameModel(ds.mean("dates", keep_attrs=True), ref_points=None).current.role
+        is None
+    )
 
 
 def test_reference_policy_uses_per_observation_support() -> None:
@@ -669,5 +804,5 @@ def test_iq_invalid_frames_preserve_shared_scale_and_truthful_roles() -> None:
     )
     assert [(f.vmin, f.vmax) for f in empty.frames] == [(-1, 1), (-1, 1)]
     empty.set_component("phase")
-    assert str(empty.current.role) == "phase"
+    assert str(empty.current.role) == "circular_phase"
     assert empty.current.units == "rad"

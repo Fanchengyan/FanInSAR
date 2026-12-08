@@ -107,7 +107,7 @@ phase values.
    source = stack.scenes.default
    corrected = stack.add_scenes("corrected", source)
    corrected = corrected.add_variable(
-       "phase_corrected", source.phase, role=VariableRole.PHASE
+       "phase_corrected", source.phase, role=VariableRole.CIRCULAR_PHASE
    )
    trial = corrected.form_interferograms(phase="phase_corrected", multilook=(1, 1))
    ifgs = stack.add_interferograms("corrected", trial)
@@ -115,8 +115,39 @@ phase values.
    inversion = unwrapped.invert_timeseries()
    output = stack.add_timeseries("corrected", inversion.to_dataset())
 
-A role states the physical meaning of a variable; its dtype, units and support
-must satisfy that role. Ordinary xarray ``assign`` constructs an in-memory or
+A role states the physical meaning of a variable; its dtype and units must
+match that role. The variable name and its role are separate:
+
+=================== ==================== =============================
+Example name        Role                 Meaning
+=================== ==================== =============================
+``wrapped_phase``   ``circular_phase``   Phase on a circular cycle
+``unwrapped_phase`` ``linear_phase``     Phase without a fixed cycle
+=================== ==================== =============================
+
+Existing variable names remain unchanged. Wrap an external xarray DataArray
+with an explicit role and optional boolean pixel support:
+
+.. code-block:: python
+
+   import faninsar as fi
+   import xarray as xr
+   from faninsar.interferograms import InSARDataArray
+
+   raw = xr.DataArray(
+       [[0.1, -0.2]], dims=("y", "x"), name="wrapped_phase",
+       attrs={"units": "rad"},
+   )
+   support = xr.DataArray([[True, False]], dims=("y", "x"))
+   phase = InSARDataArray.from_array(
+       raw, role=fi.VariableRole.CIRCULAR_PHASE, support=support
+   )
+
+Omit ``support`` when no mask is available; no validity mask is invented.
+For a Dataset, a compatible boolean ``valid_mask`` coordinate or variable
+can provide shared support to its displayed variables.
+
+Ordinary xarray ``assign`` constructs an in-memory or
 lazy result and does not publish it. ``add_variable`` requires the complete
 bound leaf. To publish a subset, first add it under a new product name, then
 update that full named leaf.
@@ -262,7 +293,15 @@ changing xarray's own plotting accessor. For example,
 uses panel-local coordinate selectors and one shared frame selector.
 Comparison labels must be unique; duplicate frame labels remain distinct by
 position. A caller can scope the dataset with ``ds.sel(...)`` before opening
-the viewer. Preview
+the viewer. Native variables can declare a validated scientific display role
+with ``attrs["faninsar:role"]``, such as ``"circular_phase"`` with radians in
+``attrs["units"]``. An undeclared floating-point variable named exactly
+``wrapped_phase`` with radians is displayed as wrapped phase; this is a
+display convention and does not modify the Dataset or confer scientific
+capabilities. ``"linear_phase"`` describes a non-circular phase and uses a
+signed scale rather than a fixed phase cycle. The historical declarations
+``"phase"`` and ``"unwrapped_phase"`` remain accepted. The caller can still
+choose a colormap explicitly. Preview
 reads depend on the underlying reader: a reader that eagerly opens its data
 cannot provide bounded end-to-end disk I/O. Reference and scale settings in a
 viewer are local to that viewer. The ``FanInSAR[notebook]`` extra installs

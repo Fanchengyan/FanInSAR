@@ -17,8 +17,10 @@ class VariableRole(StrEnum):
     """Physical interpretation of a product variable."""
 
     COMPLEX = "complex"
-    PHASE = "phase"
-    UNWRAPPED_PHASE = "unwrapped_phase"
+    CIRCULAR_PHASE = "circular_phase"
+    LINEAR_PHASE = "linear_phase"
+    PHASE = CIRCULAR_PHASE
+    UNWRAPPED_PHASE = LINEAR_PHASE
     AMPLITUDE = "amplitude"
     INTENSITY = "intensity"
     COHERENCE = "coherence"
@@ -28,6 +30,24 @@ class VariableRole(StrEnum):
     CUMULATIVE_PHASE = "cumulative_phase"
     DISPLACEMENT = "displacement"
     RESIDUAL_PHASE = "residual_phase"
+
+    @classmethod
+    def _missing_(cls, value: object) -> VariableRole | None:
+        """Interpret historical serialized role names."""
+        if isinstance(value, str):
+            return {
+                "phase": cls.CIRCULAR_PHASE,
+                "unwrapped_phase": cls.LINEAR_PHASE,
+            }.get(value)
+        return None
+
+
+def normalize_variable_role(role: object) -> VariableRole | None:
+    """Normalize a role declaration, returning None for absent or unknown values."""
+    try:
+        return VariableRole(role)
+    except (TypeError, ValueError):
+        return None
 
 
 def validate_variable_role(
@@ -61,8 +81,8 @@ def validate_variable_role(
     kind = array.dtype.kind
     kinds = {
         VariableRole.COMPLEX: "c",
-        VariableRole.PHASE: "f",
-        VariableRole.UNWRAPPED_PHASE: "f",
+        VariableRole.CIRCULAR_PHASE: "f",
+        VariableRole.LINEAR_PHASE: "f",
         VariableRole.AMPLITUDE: "f",
         VariableRole.INTENSITY: "f",
         VariableRole.COHERENCE: "f",
@@ -79,8 +99,8 @@ def validate_variable_role(
         raise ValueError(message)
     units = array.attrs.get("units")
     phase_roles = {
-        VariableRole.PHASE,
-        VariableRole.UNWRAPPED_PHASE,
+        VariableRole.CIRCULAR_PHASE,
+        VariableRole.LINEAR_PHASE,
         VariableRole.CUMULATIVE_PHASE,
         VariableRole.RESIDUAL_PHASE,
     }

@@ -8,9 +8,8 @@ import numpy as np
 import pytest
 import xarray as xr
 
-from faninsar.interferograms.readers._indexed import InSARDataArray
-
 from faninsar import Pairs
+from faninsar.interferograms.readers._indexed import InSARDataArray
 from faninsar.io.storage.scene_store import write_scene
 from tests.support.local_stack import LocalStack
 
@@ -113,7 +112,7 @@ def test_scene_metadata_is_a_real_dataset_without_reads(
         "phase",
         "valid_mask",
     ]
-    assert view.phase.role.value == "phase"
+    assert view.phase.role.value == "circular_phase"
     assert view.slc.role.value == "complex"
     assert "dates" in view.coords
     assert view.indexes["bursts"].names == ["bursts"]
@@ -307,9 +306,9 @@ def test_scene_drop_true_bindings_survive_export(tmp_path: Path) -> None:
     import rasterio
 
     stack = _stack_with_bursts(tmp_path)
-    narrow = stack.scenes.default.sel(dates=np.datetime64("2024-01-13"), drop=True).isel(
-        bursts=0
-    )[["amplitude"]]
+    narrow = stack.scenes.default.sel(
+        dates=np.datetime64("2024-01-13"), drop=True
+    ).isel(bursts=0)[["amplitude"]]
     assert narrow.dims == {"y": 4, "x": 6}
     report = narrow.to_cog(path=tmp_path / "export")
     assert report.complete

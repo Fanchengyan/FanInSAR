@@ -7,12 +7,14 @@ import pytest
 import xarray as xr
 
 from faninsar import Look, Looks, Pair, Pairs
-from faninsar.interferograms.readers._indexed import InSARDataArray, InterferogramDataset
+from faninsar.interferograms.readers._indexed import (
+    InSARDataArray,
+    InterferogramDataset,
+)
 from faninsar.interferograms.readers._product_indexes import (
     decode_product_indexes,
     encode_product_indexes,
 )
-from faninsar.processing.errors import InvalidProcessingStateError
 
 A = "20200101_20200113"
 B = "20200113_20200125"
@@ -45,7 +47,7 @@ def test_pair_selection_orders_complete_rows_and_preserves_identity() -> None:
     assert ds.isel(pairs=slice(None, None, -1)).v.values.tolist() == [3, 2, 1]
     assert ds.sel(pairs=slice(C, A, -1)).v.values.tolist() == [3, 2, 1]
     assert ds.sel(pairs=[]).sizes["pairs"] == 0
-    with pytest.raises(ValueError, match=".+"):
+    with pytest.raises(ValueError, match=r".+"):
         ds.sel(pairs="20200113_20200101")
     with pytest.raises(KeyError):
         ds.sel(pairs="20210101_20210113")
@@ -71,7 +73,7 @@ def test_pair_sortedness_is_derived_and_selection_preserves_rows() -> None:
 
 
 def test_array_pair_index_identity_and_coordinate_fallback() -> None:
-    """Scientific indexes are exposed on arrays without changing ordinary coordinates."""
+    """Expose scientific indexes without changing ordinary coordinates."""
     ds = product()
     views = [
         ds.v,
@@ -112,14 +114,14 @@ def test_scalar_copy_alignment_and_codec(tmp_path: Path) -> None:
     ds = product()
     scalar = ds.sel(pairs=B)
     assert scalar.sel(pairs=B).v.item() == 2
-    with pytest.raises(ValueError, match=".+"):
+    with pytest.raises(ValueError, match=r".+"):
         scalar.isel(pairs=0)
     assert ds.isel(pairs=[1]).sizes["pairs"] == 1
     assert ds.copy().pairs.sbas_matrix().shape == (3, 3)
-    with pytest.raises(ValueError, match=".+"):
+    with pytest.raises(ValueError, match=r".+"):
         ds.isel(pairs=[0, 0]).pairs.sbas_matrix()
     for buffer in (ds.pairs.values, ds.pairs.names, ds.pairs.edge_index):
-        with pytest.raises(ValueError, match=".+"):
+        with pytest.raises(ValueError, match=r".+"):
             buffer.setflags(write=True)
     with pytest.raises(TypeError):
         ds.pairs.sort()
@@ -155,8 +157,7 @@ def test_array_alignment_and_concat_keep_index_and_fail_closed_support() -> None
         assert result.pairs is result.xindexes["pairs"]
         assert result.coords["pairs"].xindexes["pairs"] is result.pairs
         np.testing.assert_equal(result.values, values)
-        with pytest.raises(InvalidProcessingStateError):
-            _ = result.valid_mask
+        assert result.valid_mask is None
 
 
 def test_look_collection_is_distinct_from_one_look() -> None:
@@ -223,6 +224,42 @@ def test_look_index_alignment_concat_and_selection() -> None:
     assert combined.v.values.tolist() == [3, 1, 2]
 
 
+@pytest.mark.parametrize("method", ["compute", "load"])
+def test_look_inventory_compute_retains_lazy_independent_grids(method: str) -> None:
+    """Loading inventory metadata preserves look selection without reading leaves."""
+    import dask.array as da
+    from dask import delayed
+
+    from faninsar.interferograms.readers._indexed import build_look_inventory
+
+    def unreadable() -> np.ndarray:
+        message = "inventory metadata must not read raster payloads"
+        raise AssertionError(message)
+
+    leaves = {}
+    for look, shape in (((5, 1), (1, 2)), ((10, 2), (2, 1))):
+        data = da.from_delayed(
+            delayed(unreadable)(), shape=(1, *shape), dtype=np.float32
+        )
+        leaves[look] = InterferogramDataset.from_dataset(
+            xr.Dataset({"v": (("pairs", "y", "x"), data)}, coords={"pairs": [A]})
+        )
+    inventory = build_look_inventory(leaves)
+    expected = {look: inventory.sel(looks=look) for look in leaves}
+    result = getattr(inventory, method)()
+    assert result.available_looks == inventory.available_looks
+    xr.testing.assert_equal(result.coords["pairs"], inventory.coords["pairs"])
+    xr.testing.assert_equal(result.available("v"), inventory.available("v"))
+    for look, leaf in leaves.items():
+        selected = result.sel(looks=look)
+        xr.testing.assert_equal(selected.coords, expected[look].coords)
+        assert selected.v.shape == leaf.v.shape
+        xr.testing.assert_equal(
+            selected.coords["pairs"].variable, leaf.coords["pairs"].variable
+        )
+        assert isinstance(selected.v.data, da.Array)
+
+
 def test_look_inventory_preserves_grid_scope_and_availability() -> None:
     """Different grids expose availability without constructing a dense raster."""
     from faninsar.interferograms.readers._indexed import build_look_inventory
@@ -257,7 +294,7 @@ def test_look_inventory_preserves_grid_scope_and_availability() -> None:
     assert list(scalar.xindexes["looks"]) == [scalar.looks]
     assert "looks" not in scalar.dims
     assert scalar.sel(looks=(10, 2)).v.values.tolist() == [20, 30]
-    with pytest.raises(ValueError, match=".+"):
+    with pytest.raises(ValueError, match=r".+"):
         scalar.isel(looks=0)
     with pytest.raises(KeyError):
         singleton.sel(looks=(5, 1))

@@ -12,6 +12,7 @@ import xarray as xr
 from affine import Affine
 from dask import delayed
 
+from faninsar.core.variable_role import normalize_variable_role
 from faninsar.interferograms.products import ASSET_KIND_GEOCODE_KERNELS, AssetKind
 from faninsar.logging import setup_logger
 from faninsar.processing.errors import reject_invalid_state
@@ -81,8 +82,8 @@ def _qualification(
     if asset is None and frozen is not None:
         role_kinds = {
             "complex": AssetKind.COMPLEX_INTERFEROGRAM,
-            "phase": AssetKind.WRAPPED_PHASE,
-            "unwrapped_phase": AssetKind.UNWRAPPED_PHASE,
+            "circular_phase": AssetKind.WRAPPED_PHASE,
+            "linear_phase": AssetKind.UNWRAPPED_PHASE,
             "amplitude": AssetKind.AMPLITUDE,
             "intensity": AssetKind.AMPLITUDE,
             "coherence": AssetKind.COHERENCE,
@@ -90,7 +91,9 @@ def _qualification(
             "mask": AssetKind.LABEL,
             "displacement": AssetKind.DISPLACEMENT,
         }
-        asset = role_kinds.get(array.attrs.get("faninsar:role"))
+        asset = role_kinds.get(
+            normalize_variable_role(array.attrs.get("faninsar:role"))
+        )
     if asset is None or (not sources and frozen is None):
         msg = "unknown physical asset kind or missing source"
         raise ValueError(msg)

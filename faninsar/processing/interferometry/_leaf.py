@@ -10,7 +10,11 @@ import xarray as xr
 
 from faninsar.core.pair import Pair, Pairs
 from faninsar.core.sar_tools import Look, Looks, coerce_looks
-from faninsar.core.variable_role import VariableRole, validate_variable_role
+from faninsar.core.variable_role import (
+    VariableRole,
+    normalize_variable_role,
+    validate_variable_role,
+)
 from faninsar.logging import reject, setup_logger
 
 logger = setup_logger(__name__)
@@ -32,7 +36,8 @@ def _plain(array: xr.DataArray) -> xr.DataArray:
 
 
 def _supported(array: xr.DataArray, role: VariableRole) -> xr.DataArray:
-    if array.attrs.get("faninsar:role") != role:
+    declared = array.attrs.get("faninsar:role")
+    if normalize_variable_role(declared) != role:
         reject(f"operation requires {role} role", ValueError, logger=logger)
     validate_variable_role(array, role)
     support = getattr(array, "_faninsar_support", None)
@@ -147,8 +152,8 @@ def form_leaf(
     """Form supported, lazily multilooked interferograms from selected scenes."""
     from faninsar.interferograms.readers._indexed import InterferogramDataset
 
-    role = array.attrs.get("faninsar:role")
-    if role not in (VariableRole.COMPLEX, VariableRole.PHASE):
+    role = normalize_variable_role(array.attrs.get("faninsar:role"))
+    if role not in (VariableRole.COMPLEX, VariableRole.CIRCULAR_PHASE):
         reject("formation requires a complex or phase role", ValueError, logger=logger)
     support = _supported(array, VariableRole(role))
     scene_convention = array.attrs.get("faninsar:phase_convention")
@@ -159,7 +164,7 @@ def form_leaf(
             logger=logger,
         )
     raw = _plain(array)
-    if role == VariableRole.PHASE:
+    if role == VariableRole.CIRCULAR_PHASE:
         if amplitude is None:
             amplitude = _pinned_amplitude(array)
         if amplitude is None:
@@ -405,7 +410,7 @@ def form_leaf(
                 common["transform"] = tuple(transform)[:6]
         for name, role_name in (
             ("complex", "complex"),
-            ("wrapped_phase", "phase"),
+            ("wrapped_phase", "circular_phase"),
             ("amplitude", "amplitude"),
             ("coherence", "coherence"),
             ("valid_mask", "mask"),
@@ -435,7 +440,9 @@ def unwrap_leaf(dataset: xr.Dataset, *, method: str = "snaphu", **kwargs: Any) -
     from faninsar.processing.unwrapping.api import unwrap
 
     array = dataset["complex"] if method == "snaphu" else dataset["wrapped_phase"]
-    expected = VariableRole.COMPLEX if method == "snaphu" else VariableRole.PHASE
+    expected = (
+        VariableRole.COMPLEX if method == "snaphu" else VariableRole.CIRCULAR_PHASE
+    )
     support = _supported(array, expected)
     raw = _plain(array)
     if "pairs" not in raw.dims and "pairs" in raw.coords:
@@ -514,7 +521,7 @@ def unwrap_leaf(dataset: xr.Dataset, *, method: str = "snaphu", **kwargs: Any) -
     phase.attrs = {
         **raw.attrs,
         **source_lineage,
-        "faninsar:role": "unwrapped_phase",
+        "faninsar:role": "linear_phase",
         "units": "rad",
     }
     components.attrs = {"faninsar:role": "labels"}

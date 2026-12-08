@@ -44,7 +44,7 @@ def test_open_and_invert_standalone_without_stack() -> None:
     )
 
     class Reader:
-        def read(self, path: str) -> InterferogramDataset:
+        def read(self, path: str) -> InterferogramDataset:  # noqa: ARG002
             return leaf
 
     opened = InterferogramDataset.open("ignored", reader=Reader)
@@ -105,7 +105,7 @@ def test_inversion_rejects_unqualified_phase() -> None:
     """Missing physical role cannot be inferred from a variable name."""
     leaf = make_leaf()
     leaf["unwrapped_phase"].attrs.pop("faninsar:role")
-    with pytest.raises(ValueError, match="unwrapped_phase role"):
+    with pytest.raises(ValueError, match="linear_phase role"):
         leaf.invert_timeseries()
 
 
@@ -140,7 +140,9 @@ def test_weighted_inversion_matches_independent_least_squares() -> None:
     phase_data = phase.data.compute()
     phase_data[2, 0, 0] = 4.0
     phase = type(phase).from_array(
-        phase.copy(data=phase_data), support=phase._faninsar_support
+        phase.copy(data=phase_data),
+        support=phase._faninsar_support,
+        role="unwrapped_phase",
     )
     coherence = xr.full_like(phase, 0.8)
     coherence.data[0] = 0.5

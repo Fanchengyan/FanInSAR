@@ -62,7 +62,11 @@ def invert_leaf(
     Phase must carry an explicit unwrapped-phase role, radians, and boolean
     support. Pair rows retain their measured sign and selected order.
     """
-    from faninsar.core.variable_role import VariableRole, validate_variable_role
+    from faninsar.core.variable_role import (
+        VariableRole,
+        normalize_variable_role,
+        validate_variable_role,
+    )
     from faninsar.timeseries.results import (
         SpatialMetadata,
         TimeSeries,
@@ -70,9 +74,12 @@ def invert_leaf(
     )
     from faninsar.timeseries.solver import NSBASSolver
 
-    if array.attrs.get("faninsar:role") != VariableRole.UNWRAPPED_PHASE:
-        reject("inversion requires an unwrapped_phase role", ValueError, logger=logger)
-    validate_variable_role(array, VariableRole.UNWRAPPED_PHASE)
+    if (
+        normalize_variable_role(array.attrs.get("faninsar:role"))
+        != VariableRole.LINEAR_PHASE
+    ):
+        reject("inversion requires a linear_phase role", ValueError, logger=logger)
+    validate_variable_role(array, VariableRole.LINEAR_PHASE)
     source = getattr(array, "_faninsar_source", None)
     original = array
     support = getattr(array, "_faninsar_support", None)

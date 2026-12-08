@@ -14,6 +14,7 @@ if TYPE_CHECKING:
 import numpy as np
 import xarray as xr
 
+from faninsar.core.variable_role import VariableRole, normalize_variable_role
 from faninsar.io.storage.named_products import (
     NamedProductStore,
     ProductSnapshot,
@@ -198,8 +199,8 @@ def _with_supports(dataset: xr.Dataset) -> tuple[xr.Dataset, dict[str, str]]:
             and (
                 (
                     support.dims == array.dims
-                    and array.attrs.get("faninsar:role")
-                    in {"unwrapped_phase", "labels"}
+                    and normalize_variable_role(array.attrs.get("faninsar:role"))
+                    in {VariableRole.LINEAR_PHASE, VariableRole.LABELS}
                 )
                 or (
                     isinstance(dataset, TimeSeriesDataset)
@@ -266,10 +267,10 @@ def _unpack_supports(
     native_mask = visible.get("valid_mask")
     if native_mask is not None and native_mask.dtype.kind == "b":
         for name, value in visible.data_vars.items():
-            role = value.attrs.get("faninsar:role")
+            role = normalize_variable_role(value.attrs.get("faninsar:role"))
             if (
                 name != "valid_mask"
-                and role in {"unwrapped_phase", "labels"}
+                and role in {VariableRole.LINEAR_PHASE, VariableRole.LABELS}
                 and value.dims == native_mask.dims
                 and value.shape == native_mask.shape
             ):
@@ -496,9 +497,11 @@ def _manual_product(
                 support_keys[variable_name] = key
             continue
         shared_unwrap_domain = (
-            value.attrs.get("faninsar:role") in {"unwrapped_phase", "labels"}
+            normalize_variable_role(value.attrs.get("faninsar:role"))
+            in {VariableRole.LINEAR_PHASE, VariableRole.LABELS}
             and unwrap is not None
-            and unwrap.attrs.get("faninsar:role") == "unwrapped_phase"
+            and normalize_variable_role(unwrap.attrs.get("faninsar:role"))
+            == VariableRole.LINEAR_PHASE
             and value.dims == unwrap.dims
             and value.shape == unwrap.shape
         )
@@ -730,7 +733,7 @@ def add_variable(
     if role is not None and template is not None:
         from faninsar.core.variable_role import validate_variable_role
 
-        validate_variable_role(template, role)
+        role = validate_variable_role(template, role)
         template = template.copy(deep=False)
         template.attrs = {**template.attrs, **evidence, "faninsar:role": str(role)}
         if data is not None:

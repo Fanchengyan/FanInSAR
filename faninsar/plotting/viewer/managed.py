@@ -126,6 +126,15 @@ def array_as_dataset(
     if name != display_name:
         dataset.attrs["_faninsar_display_name"] = display_name
     owner = getattr(array, "_faninsar_owner", None) or _ProductDataset
+    support = getattr(array, "_faninsar_support", None)
+    if (
+        support is not None
+        and not issubclass(owner, _ProductDataset)
+        and array.name != "valid_mask"
+    ):
+        if "variable" not in raw.dims and "variable" in support.dims:
+            support = support.isel(variable=0, drop=True)
+        dataset = dataset.assign_coords(valid_mask=support)
     result = owner._construct_direct(
         dataset._variables,
         dataset._coord_names,
@@ -141,7 +150,6 @@ def array_as_dataset(
             else None
         )
     result._faninsar_session = getattr(array, "_faninsar_session", None)
-    support = getattr(array, "_faninsar_support", None)
     if (
         support is not None
         and "variable" not in raw.dims

@@ -17,7 +17,7 @@ import numpy as np
 from dask.base import tokenize
 
 from faninsar.logging import setup_logger
-from faninsar.processing.errors import InvalidProcessingStateError
+from faninsar.plotting.viewer.model import _optional_support
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -60,10 +60,7 @@ def _signature(dataset: xr.Dataset, variable: str) -> str:
         for name, coord in sorted(dataset.coords.items())
         if name != "valid_mask" and set(coord.dims).issubset(array.dims)
     )
-    try:
-        support = array.valid_mask
-    except (AttributeError, ValueError, InvalidProcessingStateError):
-        support = dataset.coords.get("valid_mask")
+    support = _optional_support(array, dataset)
     return tokenize(
         array.dims, array.data, coordinates, None if support is None else support.data
     )
@@ -147,10 +144,7 @@ class NearestOverview:
                     msg = "overview coordinates do not align with source"
                     logger.error("%s", msg)
                     raise ValueError(msg)
-        try:
-            source_support = source.valid_mask
-        except (AttributeError, ValueError, InvalidProcessingStateError):
-            source_support = full.coords.get("valid_mask")
+        source_support = _optional_support(source, full)
         if (source_support is None) != (support is None):
             msg = "overview support must match source support availability"
             logger.error("%s", msg)

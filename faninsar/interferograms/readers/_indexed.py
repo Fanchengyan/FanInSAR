@@ -36,7 +36,11 @@ import pandas as pd
 import xarray as xr
 
 from faninsar.core.sar_tools import coerce_looks
-from faninsar.core.variable_role import VariableRole, validate_variable_role
+from faninsar.core.variable_role import (
+    VariableRole,
+    normalize_variable_role,
+    validate_variable_role,
+)
 from faninsar.interferograms.products import AssetKind
 from faninsar.interferograms.readers._derived import (
     IFG_DERIVED,
@@ -1158,11 +1162,11 @@ def _assign_builtin_roles(specs: dict[str, _VariableSpec]) -> None:
         "slc": VariableRole.COMPLEX,
         "complex": VariableRole.COMPLEX,
         "complex_ion": VariableRole.COMPLEX,
-        "phase": VariableRole.PHASE,
-        "wrapped_phase": VariableRole.PHASE,
-        "wrapped_ion": VariableRole.PHASE,
-        "unwrapped_phase": VariableRole.UNWRAPPED_PHASE,
-        "unwrapped_ion": VariableRole.UNWRAPPED_PHASE,
+        "phase": VariableRole.CIRCULAR_PHASE,
+        "wrapped_phase": VariableRole.CIRCULAR_PHASE,
+        "wrapped_ion": VariableRole.CIRCULAR_PHASE,
+        "unwrapped_phase": VariableRole.LINEAR_PHASE,
+        "unwrapped_ion": VariableRole.LINEAR_PHASE,
         "amplitude": VariableRole.AMPLITUDE,
         "amplitude_ion": VariableRole.AMPLITUDE,
         "intensity": VariableRole.INTENSITY,
@@ -3762,10 +3766,36 @@ class InSARDataArray(ArrayViewerMixin, FanInSARDisplayMixin, xr.DataArray):
         *,
         source: IndexedCollection | None = None,
         support: xr.DataArray | None = None,
+        role: VariableRole | str | None = None,
     ) -> InSARDataArray:
-        """Wrap an array without computing its values."""
+        """Wrap an array without computing its values.
+
+        Parameters
+        ----------
+        array : xarray.DataArray
+            Array to wrap without loading its samples.
+        source : IndexedCollection, optional
+            Qualified physical source.
+        support : xarray.DataArray, optional
+            Boolean validity support.
+        role : VariableRole or str, optional
+            Explicit scientific role, validated against dtype and units.
+
+        Returns
+        -------
+        InSARDataArray
+            Managed view of the original data.
+
+        """
+        if support is not None:
+            _validate_array_support(array, support)
+        variable = array.variable
+        if role is not None:
+            normalized = validate_variable_role(array, role)
+            variable = variable.copy(deep=False)
+            variable.attrs = {**variable.attrs, "faninsar:role": normalized.value}
         result = InSARDataArray(
-            array.variable,
+            variable,
             array._coords,
             name=array.name,
             indexes=array._indexes,
@@ -3800,12 +3830,21 @@ class InSARDataArray(ArrayViewerMixin, FanInSARDisplayMixin, xr.DataArray):
     ) -> InSARDataArray:
         """Apply an xarray operation without retaining unverified evidence."""
         result = getattr(super(), operation)(*args, **kwargs)
+        if operation in {"fillna", "astype", "interp", "interp_like"}:
+            result.attrs = dict(result.attrs)
+            result.attrs.pop("faninsar:role", None)
         return InSARDataArray.from_array(result)
 
     # These native operations can invalidate the bound physical selection.
     def transpose(self, *args: Any, **kwargs: Any) -> InSARDataArray:
-        """Apply xarray transpose without scientific capabilities."""
-        return self._unqualified_result("transpose", *args, **kwargs)
+        """Transpose values and aligned support without physical capabilities."""
+        result = self._unqualified_result("transpose", *args, **kwargs)
+        support = getattr(self, "_faninsar_support", None)
+        if support is not None:
+            result._faninsar_support = support.transpose(
+                *(dim for dim in result.dims if dim in support.dims)
+            )
+        return result
 
     def assign_coords(self, *args: Any, **kwargs: Any) -> InSARDataArray:
         """Apply xarray assign_coords without scientific capabilities."""
@@ -3824,8 +3863,19 @@ class InSARDataArray(ArrayViewerMixin, FanInSARDisplayMixin, xr.DataArray):
         return self._unqualified_result("swap_dims", *args, **kwargs)
 
     def rename(self, *args: Any, **kwargs: Any) -> InSARDataArray:
-        """Apply xarray rename without scientific capabilities."""
-        return self._unqualified_result("rename", *args, **kwargs)
+        """Rename values and aligned support without physical capabilities."""
+        result = self._unqualified_result("rename", *args, **kwargs)
+        support = getattr(self, "_faninsar_support", None)
+        if support is not None:
+            mapping = args[0] if args and isinstance(args[0], Mapping) else {}
+            mapping = {**mapping, **kwargs}
+            relevant = {
+                k: v
+                for k, v in mapping.items()
+                if k in support.dims or k in support.coords
+            }
+            result._faninsar_support = support.rename(relevant) if relevant else support
+        return result
 
     def roll(self, *args: Any, **kwargs: Any) -> InSARDataArray:
         """Apply xarray roll without scientific capabilities."""
@@ -3849,7 +3899,63 @@ class InSARDataArray(ArrayViewerMixin, FanInSARDisplayMixin, xr.DataArray):
 
     def copy(self, *args: Any, **kwargs: Any) -> InSARDataArray:
         """Apply xarray copy without scientific capabilities."""
-        return self._unqualified_result("copy", *args, **kwargs)
+        result = self._unqualified_result("copy", *args, **kwargs)
+        data = kwargs.get("data", args[1] if len(args) > 1 else None)
+        if data is not None:
+            result.attrs = dict(result.attrs)
+            result.attrs.pop("faninsar:role", None)
+        else:
+            support = getattr(self, "_faninsar_support", None)
+            if support is not None:
+                deep = kwargs.get("deep", args[0] if args else True)
+                result._faninsar_support = support.copy(deep=deep)
+        return result
+
+    def reduce(self, *args: Any, **kwargs: Any) -> InSARDataArray:
+        """Apply a generic reduction without retaining scientific role."""
+        result = super().reduce(*args, **kwargs)
+        result.attrs = dict(result.attrs)
+        result.attrs.pop("faninsar:role", None)
+        return InSARDataArray.from_array(result)
+
+    def _unary_op(self, f: Any, *args: Any, **kwargs: Any) -> InSARDataArray:
+        """Discard the role when applying an arbitrary unary operation."""
+        result = super()._unary_op(f, *args, **kwargs)
+        result.attrs = dict(result.attrs)
+        result.attrs.pop("faninsar:role", None)
+        return InSARDataArray.from_array(result)
+
+    @property
+    def real(self) -> InSARDataArray:
+        """Return the real component without the original scientific role."""
+        result = super().real
+        result.attrs = dict(result.attrs)
+        result.attrs.pop("faninsar:role", None)
+        return InSARDataArray.from_array(result)
+
+    @property
+    def imag(self) -> InSARDataArray:
+        """Return the imaginary component without the original scientific role."""
+        result = super().imag
+        result.attrs = dict(result.attrs)
+        result.attrs.pop("faninsar:role", None)
+        return InSARDataArray.from_array(result)
+
+    def __array_ufunc__(
+        self, ufunc: Any, method: str, *inputs: Any, **kwargs: Any
+    ) -> Any:
+        """Discard role metadata on arbitrary NumPy ufunc results."""
+        result = super().__array_ufunc__(ufunc, method, *inputs, **kwargs)
+
+        def clear_role(value: Any) -> Any:
+            if isinstance(value, xr.DataArray):
+                value.attrs = dict(value.attrs)
+                value.attrs.pop("faninsar:role", None)
+            return value
+
+        if isinstance(result, tuple):
+            return tuple(clear_role(value) for value in result)
+        return clear_role(result)
 
     def reindex(self, *args: Any, **kwargs: Any) -> InSARDataArray:
         """Apply xarray reindex without scientific capabilities."""
@@ -3893,14 +3999,47 @@ class InSARDataArray(ArrayViewerMixin, FanInSARDisplayMixin, xr.DataArray):
         return result
 
     @property
-    def valid_mask(self) -> xr.DataArray:
-        """Return the current effective boolean support."""
+    def valid_mask(self) -> xr.DataArray | None:
+        """Return the current boolean support, or None when unavailable."""
         support = getattr(self, "_faninsar_support", None)
-        if support is None or support.dtype.kind != "b":
+        if support is None:
+            return None
+        if support.dtype.kind != "b":
             reject_invalid_state(
                 "boolean validity support is unavailable for this view"
             )
         return _managed_boolean_array(support)
+
+    def compute(self, **kwargs: Any) -> InSARDataArray:
+        """Compute values and their independently stored support together."""
+        import dask
+
+        raw = xr.DataArray(
+            self.variable,
+            self._coords,
+            name=self.name,
+            indexes=self._indexes,
+            fastpath=True,
+        )
+        support = getattr(self, "_faninsar_support", None)
+        computed, computed_support = dask.compute(raw, support, **kwargs)
+        computed.load()
+        if computed_support is not None:
+            computed_support.load()
+        result = InSARDataArray.from_array(
+            computed,
+            source=getattr(self, "_faninsar_source", None),
+            support=computed_support,
+        )
+        return propagate_selection(self, result)
+
+    def load(self, **kwargs: Any) -> InSARDataArray:
+        """Load values and support in place."""
+        computed = self.compute(**kwargs)
+        self._variable = computed._variable
+        self._coords = computed._coords
+        self._faninsar_support = getattr(computed, "_faninsar_support", None)
+        return self
 
     def _select(
         self, operation: str, indexers: Mapping[Any, Any] | None, **kwargs: Any
@@ -4071,23 +4210,9 @@ class InSARDataArray(ArrayViewerMixin, FanInSARDisplayMixin, xr.DataArray):
 
     @property
     def role(self) -> VariableRole | None:
-        """Return the validated role, or None for an unqualified variable."""
+        """Return the validated scientific role, independent of support."""
         role = self.attrs.get("faninsar:role")
-        support = getattr(self, "_faninsar_support", None)
-        if role == VariableRole.MASK and support is None:
-            return validate_variable_role(self, role)
-        if role is None or support is None or support.dtype.kind != "b":
-            return None
-        if support.dims != self.dims or support.shape != self.shape:
-            return None
-        if any(
-            dim in self.coords
-            and (
-                dim not in support.coords
-                or not self.coords[dim].variable.equals(support.coords[dim].variable)
-            )
-            for dim in self.dims
-        ):
+        if role is None:
             return None
         return validate_variable_role(self, role)
 
@@ -4099,7 +4224,7 @@ class InSARDataArray(ArrayViewerMixin, FanInSARDisplayMixin, xr.DataArray):
         Resultants at or below ``min_resultant`` are masked. This operation is
         distinct from xarray's ordinary numeric mean.
         """
-        if self.role != VariableRole.PHASE:
+        if self.role != VariableRole.CIRCULAR_PHASE:
             reject_invalid_state("circular_mean requires a phase role")
         if not 0 <= min_resultant <= 1:
             reject_invalid_state("min_resultant must be between zero and one")
@@ -4126,7 +4251,8 @@ class InSARDataArray(ArrayViewerMixin, FanInSARDisplayMixin, xr.DataArray):
             isinstance(other, xr.DataArray)
             and f is operator.sub
             and not reflexive
-            and self.attrs.get("faninsar:role") == VariableRole.PHASE
+            and normalize_variable_role(self.attrs.get("faninsar:role"))
+            == VariableRole.CIRCULAR_PHASE
             and other.dims == ("dates",)
             and "dates" in self.dims
         )
@@ -4186,7 +4312,8 @@ class InSARDataArray(ArrayViewerMixin, FanInSARDisplayMixin, xr.DataArray):
             date_screen = (
                 f is operator.sub
                 and not reflexive
-                and self.attrs.get("faninsar:role") == VariableRole.PHASE
+                and normalize_variable_role(self.attrs.get("faninsar:role"))
+                == VariableRole.CIRCULAR_PHASE
                 and self.attrs.get("units") in {"rad", "radian", "radians"}
                 and other.dims == ("dates",)
                 and other.dtype.kind == "f"
@@ -4231,6 +4358,9 @@ class InSARDataArray(ArrayViewerMixin, FanInSARDisplayMixin, xr.DataArray):
                 fastpath=True,
             )
         raw = super().where(condition, other=replacement, drop=drop)
+        if other is not xr.core.dtypes.NA:
+            raw.attrs = dict(raw.attrs)
+            raw.attrs.pop("faninsar:role", None)
         result = self.from_array(raw, source=getattr(self, "_faninsar_source", None))
         support = getattr(self, "_faninsar_support", None)
         if support is not None:
@@ -4475,6 +4605,23 @@ def _managed_boolean_array(array: xr.DataArray) -> InSARDataArray:
     return InSARDataArray.from_array(raw)
 
 
+def _validate_array_support(array: xr.DataArray, support: xr.DataArray) -> None:
+    """Validate boolean support against the dimensions and labels of an array."""
+    if support.dtype.kind != "b":
+        reject_invalid_state("validity support must be boolean")
+    if not set(support.dims).issubset(array.dims) or any(
+        support.sizes[dim] != array.sizes[dim] for dim in support.dims
+    ):
+        reject_invalid_state("validity support dimensions must match the array")
+    for dim in support.dims:
+        if (
+            dim in support.coords
+            and dim in array.coords
+            and not support.coords[dim].variable.equals(array.coords[dim].variable)
+        ):
+            reject_invalid_state("validity support coordinates must match the array")
+
+
 def _managed_metadata_dataset(dataset: xr.Dataset) -> xr.Dataset:
     """Wrap detached metadata without assigning product capabilities."""
     from faninsar.plotting.viewer.managed import MetadataDataset
@@ -4528,6 +4675,27 @@ def _select_supports(
         name: _select_support(dataset, support, operation, combined, options)
         for name, support in getattr(dataset, "_faninsar_supports", {}).items()
     }
+
+
+def _shared_dataset_support(
+    dataset: xr.Dataset, array: xr.DataArray
+) -> xr.DataArray | None:
+    """Return a compatible shared mask without expanding or loading its values."""
+    if getattr(dataset, "_faninsar_look_leaves", None) is not None:
+        # Inventory variables are object references, not a common raster grid.
+        return None
+    if array.name == "valid_mask" or "valid_mask" not in dataset.variables:
+        return None
+    mask = dataset.variables["valid_mask"]
+    if not set(mask.dims).issubset(array.dims):
+        return None
+    if any(mask.sizes[dim] != array.sizes[dim] for dim in mask.dims):
+        return None
+    if mask.dtype.kind != "b":
+        reject_invalid_state("shared validity support must be boolean")
+    return xr.DataArray(
+        mask, {dim: array.coords[dim] for dim in mask.dims if dim in array.coords}
+    )
 
 
 class _ProductDataset(DatasetViewerMixin, FanInSARDisplayMixin, xr.Dataset):
@@ -4688,6 +4856,12 @@ class _ProductDataset(DatasetViewerMixin, FanInSARDisplayMixin, xr.Dataset):
         )
         result._faninsar_source = source
         result._faninsar_supports = dict(supports or {})
+        for name, support in result._faninsar_supports.items():
+            if name not in result.data_vars:
+                reject_invalid_state(f"validity support variable {name!r} is absent")
+            _validate_array_support(
+                super(_ProductDataset, result).__getitem__(name), support
+            )
         return cast("Self", _classify_dataset(result))
 
     @overload
@@ -4732,6 +4906,8 @@ class _ProductDataset(DatasetViewerMixin, FanInSARDisplayMixin, xr.Dataset):
             support = getattr(self, "_faninsar_supports", {}).get(key)
             if support is None and source is not None:
                 support = _array_support(source, key, result)
+            if support is None and source is None:
+                support = _shared_dataset_support(self, result)
             if (
                 support is not None
                 and support.dims == result.dims
@@ -4769,12 +4945,23 @@ class _ProductDataset(DatasetViewerMixin, FanInSARDisplayMixin, xr.Dataset):
                 key,
             )
         if isinstance(result, _ProductDataset):
+            source = _source_view(self)
             result._faninsar_supports = {
                 name: support
                 for name, support in getattr(self, "_faninsar_supports", {}).items()
                 if name in result.data_vars
             }
-            source = _source_view(self)
+            if (
+                source is None
+                and getattr(self, "_faninsar_source", None) is None
+                and "valid_mask" in self.data_vars
+                and "valid_mask" not in result.variables
+            ):
+                for name in result.data_vars:
+                    if name not in result._faninsar_supports:
+                        support = _shared_dataset_support(self, result[name])
+                        if support is not None:
+                            result._faninsar_supports[str(name)] = support
             if source is not None:
                 result._faninsar_source = source._view(_plain_dataset(result))
         return result
@@ -4891,6 +5078,65 @@ class _ProductDataset(DatasetViewerMixin, FanInSARDisplayMixin, xr.Dataset):
     def to_xarray(self) -> xr.Dataset:
         """Return a native base Dataset over the same lazy values."""
         return _plain_dataset(self, deep=False)
+
+    def compute(self, **kwargs: Any) -> Self:
+        """Compute dataset values and external per-variable support together."""
+        import dask
+
+        supports = dict(getattr(self, "_faninsar_supports", {}))
+        if getattr(self, "_faninsar_source", None) is not None:
+            for name in self.data_vars:
+                if name not in supports:
+                    support = getattr(self[name], "_faninsar_support", None)
+                    if support is not None:
+                        supports[str(name)] = support
+        names = list(supports)
+        computed = dask.compute(
+            _plain_dataset(self, deep=False),
+            *(supports[name] for name in names),
+            **kwargs,
+        )
+        computed[0].load()
+        for support in computed[1:]:
+            support.load()
+        native = computed[0]
+        result = type(self)._construct_direct(
+            native._variables,
+            native._coord_names,
+            native._dims,
+            native._attrs,
+            native._indexes,
+            native._encoding,
+        )
+        result._faninsar_source = getattr(self, "_faninsar_source", None)
+        result._faninsar_supports = dict(zip(names, computed[1:], strict=True))
+        result = cast("Self", _classify_dataset(result))
+        if isinstance(self, InterferogramDataset) and isinstance(
+            result, InterferogramDataset
+        ):
+            leaves = getattr(self, "_faninsar_look_leaves", None)
+            if leaves is not None:
+                result._faninsar_look_leaves = leaves.copy()
+                result._faninsar_look_variable_names = (
+                    self._faninsar_look_variable_names
+                )
+                result._faninsar_inventory_pairs = self._faninsar_inventory_pairs
+                result._faninsar_baseline_provider = self._faninsar_baseline_provider
+            provider = getattr(self, "_faninsar_looks_provider", None)
+            if provider is not None:
+                result._faninsar_looks_provider = provider
+                result._faninsar_looks_variables = self._faninsar_looks_variables.copy()
+        result._faninsar_session = getattr(self, "_faninsar_session", None)
+        remember_view(result, trusted_full_view(self))
+        return result
+
+    def load(self, **kwargs: Any) -> Self:
+        """Load dataset values and their external supports in place."""
+        computed = self.compute(**kwargs)
+        self._variables = computed._variables
+        self._indexes = computed._indexes
+        self._faninsar_supports = computed._faninsar_supports
+        return self
 
     def _binary_op(
         self, other: Any, f: Any, reflexive: bool = False, join: Any = None
@@ -5013,7 +5259,7 @@ class SceneDataset(_ProductDataset):
         from faninsar.processing.interferometry._leaf import form_leaf
 
         array = self[phase]
-        if array.attrs.get("faninsar:role") == VariableRole.PHASE and amplitude is None:
+        if array.role == VariableRole.CIRCULAR_PHASE and amplitude is None:
             amplitude = self["amplitude"]
         return form_leaf(array, amplitude=amplitude, **kwargs)
 

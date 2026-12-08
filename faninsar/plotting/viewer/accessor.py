@@ -13,6 +13,7 @@ if TYPE_CHECKING:
     from .matplotlib import DatasetPlot, ProfilePlot
 
 logger = setup_logger(__name__)
+_DEFAULT_WHERE = object()
 
 
 class DatasetPlotAccessor:
@@ -117,6 +118,71 @@ class DatasetViewerMixin:
     """Expose viewer entry points on typed Dataset leaves."""
 
     __slots__ = ()
+
+    @staticmethod
+    def _drop_derived_roles(result: Any, names: set[str] | None = None) -> Any:
+        """Remove role declarations from variables changed by a computation."""
+        import xarray as xr
+
+        if not isinstance(result, xr.Dataset):
+            return result
+        for name in result.data_vars:
+            if names is not None and name not in names:
+                continue
+            variable = result._variables[name]
+            if "faninsar:role" in variable.attrs:
+                replacement = variable.copy(deep=False)
+                replacement.attrs = {
+                    key: value
+                    for key, value in variable.attrs.items()
+                    if key != "faninsar:role"
+                }
+                result._variables[name] = replacement
+        return result
+
+    def reduce(self, *args: Any, **kwargs: Any) -> Any:
+        """Drop roles on variables affected by a Dataset reduction."""
+        dim = args[1] if len(args) > 1 else kwargs.get("dim")
+        if dim is None or dim is Ellipsis:
+            dimensions = set(self.dims)
+        elif isinstance(dim, str):
+            dimensions = {dim}
+        else:
+            dimensions = set(dim)
+        changed = {
+            name
+            for name in self.data_vars
+            if dimensions.intersection(self._variables[name].dims)
+        }
+        return self._drop_derived_roles(super().reduce(*args, **kwargs), changed)
+
+    def _binary_op(self, *args: Any, **kwargs: Any) -> Any:
+        """Drop role declarations after Dataset arithmetic."""
+        return self._drop_derived_roles(super()._binary_op(*args, **kwargs))
+
+    def _unary_op(self, *args: Any, **kwargs: Any) -> Any:
+        """Drop role declarations after unary Dataset operations."""
+        return self._drop_derived_roles(super()._unary_op(*args, **kwargs))
+
+    def __array_ufunc__(
+        self, ufunc: Any, method: str, *inputs: Any, **kwargs: Any
+    ) -> Any:
+        """Drop role declarations after arbitrary NumPy ufuncs."""
+        result = super().__array_ufunc__(ufunc, method, *inputs, **kwargs)
+        if isinstance(result, tuple):
+            return tuple(self._drop_derived_roles(item) for item in result)
+        return self._drop_derived_roles(result)
+
+    def where(self, cond: Any, other: Any = _DEFAULT_WHERE, drop: bool = False) -> Any:
+        """Drop role declarations when replacement values change the data."""
+        import xarray as xr
+
+        # A distinct sentinel is needed to preserve xarray's default fill value.
+        replacement = xr.core.dtypes.NA if other is _DEFAULT_WHERE else other
+        result = super().where(cond, other=replacement, drop=drop)
+        if replacement is not xr.core.dtypes.NA:
+            return self._drop_derived_roles(result)
+        return result
 
     def transpose(self, *args: Any, **kwargs: Any) -> Any:
         """Transpose while retaining qualified Stack and full-view evidence."""

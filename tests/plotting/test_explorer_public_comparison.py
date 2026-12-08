@@ -13,6 +13,21 @@ from faninsar.plotting.viewer.model import FrameModel
 from faninsar.timeseries.dataset import TimeSeriesDataset
 
 
+def test_native_phase_role_shared_with_explorer_and_custom_palette() -> None:
+    """The explorer uses the shared phase limits and honors a caller palette."""
+    dataset = xr.Dataset(
+        {"wrapped_phase": (("y", "x"), [[0.1, 0.2]], {"units": "rad"})}
+    )
+    viewer = explore_dataset(dataset, ref_points=None, cmap="viridis")
+    try:
+        assert viewer.model.current.role == "circular_phase"
+        assert viewer._views[0].mapper.low == -np.pi
+        assert viewer._views[0].mapper.high == np.pi
+        assert "viridis" in viewer._views[0].colormap.value.lower()
+    finally:
+        viewer.close()
+
+
 def test_variable_menu_lists_actual_variables() -> None:
     """Complex sources and independent scalar variables retain their names."""
     dataset = TimeSeriesDataset(

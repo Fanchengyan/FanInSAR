@@ -19,7 +19,8 @@ class NetCDFInterferogramReader:
 
     The file must contain a boolean ``valid_mask`` on the same ``pairs``,
     ``y``, ``x`` grid as ``unwrapped_phase``. The phase variable must declare
-    ``units='rad'`` and ``faninsar:role='unwrapped_phase'``. Optional
+    ``units='rad'`` and ``faninsar:role='linear_phase'`` (legacy
+    ``'unwrapped_phase'`` is also accepted). Optional
     ``faninsar:phase_convention`` controls signed LOS conversion, and optional
     ``faninsar:source_version``, ``faninsar:source_uri`` and
     ``faninsar:spatial_reference`` attributes document external provenance.
@@ -28,7 +29,11 @@ class NetCDFInterferogramReader:
 
     def read(self, path: str | Path) -> object:
         """Open one explicit labeled NetCDF interferogram dataset."""
-        from faninsar.core.variable_role import VariableRole, validate_variable_role
+        from faninsar.core.variable_role import (
+            VariableRole,
+            normalize_variable_role,
+            validate_variable_role,
+        )
         from faninsar.interferograms.readers._indexed import InterferogramDataset
 
         dataset = xr.open_dataset(path, engine="h5netcdf", chunks={})
@@ -41,14 +46,17 @@ class NetCDFInterferogramReader:
             )
         phase = dataset["unwrapped_phase"]
         mask = dataset["valid_mask"]
-        if phase.attrs.get("faninsar:role") != VariableRole.UNWRAPPED_PHASE:
+        if (
+            normalize_variable_role(phase.attrs.get("faninsar:role"))
+            != VariableRole.LINEAR_PHASE
+        ):
             dataset.close()
             reject(
-                "NetCDF unwrapped_phase requires an unwrapped_phase role",
+                "NetCDF unwrapped_phase requires a linear_phase role",
                 ValueError,
                 logger=logger,
             )
-        validate_variable_role(phase, VariableRole.UNWRAPPED_PHASE)
+        validate_variable_role(phase, VariableRole.LINEAR_PHASE)
         if (
             phase.dims != ("pairs", "y", "x")
             or mask.dims != phase.dims
