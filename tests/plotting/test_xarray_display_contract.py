@@ -6,7 +6,9 @@ from typing import TYPE_CHECKING
 
 import pytest
 import xarray as xr
+from dask.callbacks import Callback
 
+from faninsar.core.xarray_support import SUPPORT_REFERENCE
 from faninsar.interferograms import (
     BurstGeoDataArray,
     BurstRadarDataArray,
@@ -127,4 +129,31 @@ def test_product_datasets_preserve_native_lazy_layout(tmp_path: Path) -> None:
         _stack_with_bursts(scene_root).scenes.default,
         _stack_with_ifg(ifg_root).interferograms.default,
     ):
-        _assert_native_layout(view, view.to_xarray())
+        native = xr.Dataset(
+            data_vars={name: view.variables[name] for name in view.data_vars},
+            coords=xr.Coordinates(
+                {name: view.variables[name] for name in view.coords},
+                indexes=dict(view.xindexes),
+            ),
+            attrs=view.attrs,
+        )
+        converted = view.to_xarray()
+        extra_coords = set(converted.coords) - set(view.coords)
+        references = {
+            variable.attrs.get(SUPPORT_REFERENCE)
+            for variable in converted.data_vars.values()
+        }
+        assert extra_coords
+        assert extra_coords <= references
+        assert set(native.data_vars) == set(view.data_vars) == set(converted.data_vars)
+        assert set(native.coords) == set(view.coords)
+        assert set(native.xindexes) == set(view.xindexes)
+        assert native.attrs == view.attrs == converted.attrs
+        tasks = []
+        with Callback(pretask=lambda key, *_, tasks=tasks: tasks.append(key)):
+            _assert_native_layout(view, native)
+            text, html = repr(view), view._repr_html_()
+        assert not tasks
+        for name in extra_coords:
+            assert name not in text
+            assert name not in html
