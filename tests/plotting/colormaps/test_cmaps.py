@@ -118,8 +118,8 @@ def test_palette_catalog_filters_and_reverse_metadata() -> None:
 @pytest.mark.parametrize(
     ("role", "component", "expected"),
     [
-        ("intensity", None, ("gray", "viridis")),
-        ("coherence", None, ("gray", "viridis")),
+        ("intensity", None, ("viridis", "gray")),
+        ("coherence", None, ("viridis", "gray")),
         ("amplitude", None, ("viridis", "gray")),
         ("unknown", None, ("viridis", "gray")),
         ("intensity", "real", ("RdBu_r", "coolwarm")),

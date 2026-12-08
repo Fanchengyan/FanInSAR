@@ -353,8 +353,6 @@ def favorites(
         names = ("RdBu_r", "coolwarm")
     elif role in {"labels", "mask", "footprint"}:
         names = ("tab20", "gray")
-    elif role in {"intensity", "coherence"}:
-        names = ("gray", "viridis")
     else:
         names = ("viridis", "gray")
     return tuple(
