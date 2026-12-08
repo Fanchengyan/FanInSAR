@@ -115,6 +115,28 @@ def test_palette_catalog_filters_and_reverse_metadata() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("role", "component", "expected"),
+    [
+        ("intensity", None, ("gray", "viridis")),
+        ("coherence", None, ("gray", "viridis")),
+        ("amplitude", None, ("viridis", "gray")),
+        ("unknown", None, ("viridis", "gray")),
+        ("intensity", "real", ("RdBu_r", "coolwarm")),
+        ("coherence", "imag", ("RdBu_r", "coolwarm")),
+    ],
+)
+def test_palette_favorites_follow_role_and_component(
+    role: str, component: str | None, expected: tuple[str, str]
+) -> None:
+    """Role defaults preserve the signed component override."""
+    from faninsar.plotting.colormaps.picker import favorites
+
+    assert (
+        tuple(entry.name for entry in favorites(role, component=component)) == expected
+    )
+
+
 def test_palette_preserves_custom_reverse_names() -> None:
     """Custom registrations ending in _r retain their exact identity."""
     import matplotlib as mpl
