@@ -382,7 +382,12 @@ class MetadataArray(ArrayViewerMixin, xr.DataArray):
 class MetadataDataset(DatasetViewerMixin, FanInSARDisplayMixin, xr.Dataset):
     """A detached metadata dataset with managed visualization."""
 
-    __slots__ = ("_faninsar_full_view", "_faninsar_session", "_faninsar_view_evidence")
+    __slots__ = (
+        "_faninsar_full_view",
+        "_faninsar_reduced_masks",
+        "_faninsar_session",
+        "_faninsar_view_evidence",
+    )
 
     def __getitem__(self, key: Any) -> Any:
         """Return managed metadata variables and coordinates."""

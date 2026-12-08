@@ -16,6 +16,24 @@ logger = setup_logger(__name__)
 _DEFAULT_WHERE = object()
 
 
+def _is_reduced_mask(dataset: Any, name: str) -> bool:
+    """Identify the exact variable produced by a managed mask reduction."""
+    return (
+        getattr(dataset, "_faninsar_reduced_masks", {}).get(name)
+        is dataset._variables.get(name)
+        and name in dataset._variables
+    )
+
+
+def _carry_reduced_masks(source: Any, result: Any) -> None:
+    """Carry reduced-mask evidence through a representation-only operation."""
+    result._faninsar_reduced_masks = {
+        name: result._variables[name]
+        for name in ("valid_mask", "residual_valid_mask")
+        if name in result._variables and _is_reduced_mask(source, name)
+    }
+
+
 class DatasetPlotAccessor:
     """Dispatch dataset quick-look calls to the owned viewer."""
 
@@ -119,6 +137,61 @@ class DatasetViewerMixin:
 
     __slots__ = ()
 
+    def copy(self, *args: Any, **kwargs: Any) -> Any:
+        """Copy a Dataset and carry evidence only for unchanged mask data."""
+        result = super().copy(*args, **kwargs)
+        data = kwargs.get("data", args[1] if len(args) > 1 else None)
+        if data is None:
+            _carry_reduced_masks(self, result)
+        return result
+
+    def mean(
+        self,
+        dim: Any = None,
+        *,
+        skipna: bool | None = None,
+        keep_attrs: bool | None = None,
+        **kwargs: Any,
+    ) -> Any:
+        """Compute arithmetic means, retaining compatible declared roles.
+
+        Linear-phase and coherence roles are retained by default. Explicit
+        ``keep_attrs=True`` retains any compatible declared role; ``False``
+        drops it from reduced variables. Unchanged variables follow xarray.
+        """
+        from faninsar.core.variable_role import mean_role_attrs
+
+        if dim is None or dim is Ellipsis:
+            dimensions = set(self.dims)
+        elif isinstance(dim, str):
+            dimensions = {dim}
+        else:
+            dim = tuple(dim)
+            dimensions = set(dim)
+        result = super().mean(dim=dim, skipna=skipna, keep_attrs=keep_attrs, **kwargs)
+        _carry_reduced_masks(self, result)
+        reduced_masks = result._faninsar_reduced_masks
+        for name in ("valid_mask", "residual_valid_mask"):
+            if (
+                name in result.data_vars
+                and name in self.data_vars
+                and self._variables[name].dtype.kind == "b"
+                and dimensions.intersection(self._variables[name].dims)
+            ):
+                reduced_masks[name] = result._variables[name]
+        for name in result.data_vars:
+            if name not in self.data_vars or not dimensions.intersection(
+                self._variables[name].dims
+            ):
+                continue
+            variable = result._variables[name]
+            role_attrs = mean_role_attrs(self._variables[name], variable, keep_attrs)
+            if role_attrs:
+                replacement = variable.copy(deep=False)
+                replacement.attrs = {**replacement.attrs, **role_attrs}
+                result._variables[name] = replacement
+        return result
+
     @staticmethod
     def _drop_derived_roles(result: Any, names: set[str] | None = None) -> Any:
         """Remove role declarations from variables changed by a computation."""
@@ -187,6 +260,7 @@ class DatasetViewerMixin:
     def transpose(self, *args: Any, **kwargs: Any) -> Any:
         """Transpose while retaining qualified Stack and full-view evidence."""
         result = super().transpose(*args, **kwargs)
+        _carry_reduced_masks(self, result)
         result._faninsar_session = getattr(self, "_faninsar_session", None)
         source = getattr(self, "_faninsar_source", None)
         if source is not None:

@@ -278,16 +278,16 @@ def test_modified_crop_does_not_reference_stale_parent() -> None:
 
 
 def test_timeseries_roles_are_not_reinferred_after_computation() -> None:
-    """Known inputs are qualified once and computed data remain generic."""
+    """Explicit retention preserves declarations while arithmetic clears them."""
     ds = _timeseries()
     assert ds.cumulative_phase.role == "cumulative_phase"
     assert ds.isel(dates=0).cumulative_phase.role == "cumulative_phase"
-    assert ds.cumulative_phase.mean("dates", keep_attrs=True).role is None
-    assert ds.mean("dates", keep_attrs=True).cumulative_phase.role is None
+    assert ds.cumulative_phase.mean("dates", keep_attrs=True).role == "cumulative_phase"
+    assert ds.mean("dates", keep_attrs=True).cumulative_phase.role == "cumulative_phase"
     assert (ds + 1).cumulative_phase.role is None
     assert (
         FrameModel(ds.mean("dates", keep_attrs=True), ref_points=None).current.role
-        is None
+        == "cumulative_phase"
     )
 
 

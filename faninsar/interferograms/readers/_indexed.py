@@ -3918,6 +3918,27 @@ class InSARDataArray(ArrayViewerMixin, FanInSARDisplayMixin, xr.DataArray):
         result.attrs.pop("faninsar:role", None)
         return InSARDataArray.from_array(result)
 
+    def mean(
+        self,
+        dim: Any = None,
+        *,
+        skipna: bool | None = None,
+        keep_attrs: bool | None = None,
+        **kwargs: Any,
+    ) -> InSARDataArray:
+        """Compute the arithmetic mean and retain compatible declared roles.
+
+        Linear phase and coherence retain their roles by default. Pass
+        ``keep_attrs=True`` to retain any compatible declared role, or
+        ``False`` to discard it. Circular phase is averaged arithmetically;
+        use :meth:`circular_mean` for a circular average.
+        """
+        from faninsar.core.variable_role import mean_role_attrs
+
+        result = super().mean(dim=dim, skipna=skipna, keep_attrs=keep_attrs, **kwargs)
+        result.attrs = {**result.attrs, **mean_role_attrs(self, result, keep_attrs)}
+        return result
+
     def _unary_op(self, f: Any, *args: Any, **kwargs: Any) -> InSARDataArray:
         """Discard the role when applying an arbitrary unary operation."""
         result = super()._unary_op(f, *args, **kwargs)
@@ -4687,6 +4708,10 @@ def _shared_dataset_support(
     if array.name == "valid_mask" or "valid_mask" not in dataset.variables:
         return None
     mask = dataset.variables["valid_mask"]
+    from faninsar.plotting.viewer.accessor import _is_reduced_mask
+
+    if mask.dtype.kind != "b" and _is_reduced_mask(dataset, "valid_mask"):
+        return None
     if not set(mask.dims).issubset(array.dims):
         return None
     if any(mask.sizes[dim] != array.sizes[dim] for dim in mask.dims):
@@ -4704,6 +4729,7 @@ class _ProductDataset(DatasetViewerMixin, FanInSARDisplayMixin, xr.Dataset):
     __slots__ = (
         "_faninsar_binding",
         "_faninsar_full_view",
+        "_faninsar_reduced_masks",
         "_faninsar_session",
         "_faninsar_source",
         "_faninsar_supports",
@@ -4945,6 +4971,9 @@ class _ProductDataset(DatasetViewerMixin, FanInSARDisplayMixin, xr.Dataset):
                 key,
             )
         if isinstance(result, _ProductDataset):
+            from faninsar.plotting.viewer.accessor import _carry_reduced_masks
+
+            _carry_reduced_masks(self, result)
             source = _source_view(self)
             result._faninsar_supports = {
                 name: support
@@ -5011,6 +5040,9 @@ class _ProductDataset(DatasetViewerMixin, FanInSARDisplayMixin, xr.Dataset):
                 _plain_dataset(selected), _plain_dataset(probe)
             )
         selected._faninsar_session = getattr(self, "_faninsar_session", None)
+        from faninsar.plotting.viewer.accessor import _carry_reduced_masks
+
+        _carry_reduced_masks(self, selected)
         remember_view(selected, trusted_full_view(self))
         selected._faninsar_supports = _select_supports(
             self,
@@ -5056,6 +5088,9 @@ class _ProductDataset(DatasetViewerMixin, FanInSARDisplayMixin, xr.Dataset):
                 _plain_dataset(selected), _plain_dataset(probe)
             )
         selected._faninsar_session = getattr(self, "_faninsar_session", None)
+        from faninsar.plotting.viewer.accessor import _carry_reduced_masks
+
+        _carry_reduced_masks(self, selected)
         remember_view(selected, trusted_full_view(self))
         selected._faninsar_supports = _select_supports(
             self,
@@ -5109,6 +5144,9 @@ class _ProductDataset(DatasetViewerMixin, FanInSARDisplayMixin, xr.Dataset):
             native._encoding,
         )
         result._faninsar_source = getattr(self, "_faninsar_source", None)
+        from faninsar.plotting.viewer.accessor import _carry_reduced_masks
+
+        _carry_reduced_masks(self, result)
         result._faninsar_supports = dict(zip(names, computed[1:], strict=True))
         result = cast("Self", _classify_dataset(result))
         if isinstance(self, InterferogramDataset) and isinstance(
@@ -6192,4 +6230,7 @@ def _classify_dataset(dataset: _ProductDataset) -> _ProductDataset:
     )
     result._faninsar_source = source
     result._faninsar_supports = getattr(dataset, "_faninsar_supports", {})
+    from faninsar.plotting.viewer.accessor import _carry_reduced_masks
+
+    _carry_reduced_masks(dataset, result)
     return result

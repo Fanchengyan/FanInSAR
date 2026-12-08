@@ -53,7 +53,11 @@ def _optional_support(array: Any, dataset: Any) -> Any:
         return support
     if support is None and "valid_mask" in dataset:
         candidate = dataset["valid_mask"]
-        if set(candidate.dims).issubset(array.dims):
+        from faninsar.plotting.viewer.accessor import _is_reduced_mask
+
+        if set(candidate.dims).issubset(array.dims) and not (
+            candidate.dtype.kind != "b" and _is_reduced_mask(dataset, "valid_mask")
+        ):
             support = candidate
     if support is not None and support.dtype.kind != "b":
         message = "valid_mask must have boolean dtype"

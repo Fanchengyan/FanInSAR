@@ -323,6 +323,20 @@ object: ``leaf["wrapped_phase"].isel(pairs=0).to_xarray().plot(ax=ax)``.
 The conversion returns a new native xarray object and leaves the managed
 object unchanged; backing data may be shared and remains lazy. A numeric
 one-dimensional profile is shown as a labeled line with its units.
+
+An ordinary managed ``mean`` retains linear-phase and coherence roles by
+default. Circular phase loses its role by default because its arithmetic mean
+can differ from ``circular_mean``. Pass ``keep_attrs=True`` to retain a
+compatible declared role, or ``keep_attrs=False`` to drop it. These options do
+not change the numerical operation or confer scientific provenance.
+
+If a Dataset mean also reduces a boolean ``valid_mask``, its numeric result is
+a fraction rather than a validity mask. To use the native Dataset in a
+FanInSAR viewer, select the science variable without that fractional variable::
+
+    reduced = leaf.mean("pairs")
+    fi.DatasetPlot(reduced.to_xarray()[["wrapped_phase"]])
+
 Other nonspatial data has no raster viewer; convert explicitly to use an
 xarray plotting method.
 

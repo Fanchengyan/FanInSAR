@@ -46,7 +46,6 @@ def test_role_preservation_and_downgrade() -> None:
     for result in (
         phase + 1,
         phase.copy(data=np.array([3.0, 4.0])),
-        phase.mean(keep_attrs=True),
         -phase,
         abs(phase),
         phase.astype("int32"),
@@ -109,3 +108,66 @@ def test_phase_product_variable_names_remain_unchanged() -> None:
     assert scene.phase.role is VariableRole.CIRCULAR_PHASE
     assert products.wrapped_phase.role is VariableRole.CIRCULAR_PHASE
     assert products.unwrapped_phase.role is VariableRole.LINEAR_PHASE
+
+
+@pytest.mark.parametrize(
+    ("role", "default_role"),
+    [
+        (VariableRole.LINEAR_PHASE, VariableRole.LINEAR_PHASE),
+        (VariableRole.COHERENCE, VariableRole.COHERENCE),
+        (VariableRole.CIRCULAR_PHASE, None),
+    ],
+)
+def test_mean_role_policy(
+    role: VariableRole, default_role: VariableRole | None
+) -> None:
+    """Managed arithmetic means respect default and explicit role policies."""
+    raw = xr.DataArray([1.0, 3.0], dims="dates", name="custom", attrs={"units": "rad"})
+    array = InSARDataArray.from_array(raw, role=role)
+    for kwargs, expected in (
+        ({}, default_role),
+        ({"keep_attrs": True}, role),
+        ({"keep_attrs": False}, None),
+    ):
+        reduced = array.mean("dates", **kwargs)
+        assert float(reduced) == pytest.approx(2.0)
+        assert reduced.role == expected
+        assert reduced.name == "custom"
+        assert getattr(reduced, "_faninsar_source", None) is None
+    assert array.role == role
+    assert "faninsar:role" not in raw.attrs
+
+
+def test_arithmetic_and_circular_phase_means() -> None:
+    """Attribute retention never changes arithmetic to circular averaging."""
+    raw = xr.DataArray(
+        np.deg2rad([179.0, -179.0]),
+        dims="dates",
+        name="wrapped_phase",
+        attrs={"units": "rad"},
+    )
+    phase = InSARDataArray.from_array(raw, role=VariableRole.CIRCULAR_PHASE)
+    assert float(phase.mean("dates")) == pytest.approx(0.0)
+    retained = phase.mean("dates", keep_attrs=True)
+    assert float(retained) == pytest.approx(0.0)
+    assert retained.role == VariableRole.CIRCULAR_PHASE
+    circular = phase.circular_mean("dates")
+    assert abs(float(circular)) == pytest.approx(np.pi)
+    assert circular.role == VariableRole.CIRCULAR_PHASE
+    native = phase.to_xarray()
+    assert (
+        native.mean("dates", keep_attrs=True).attrs["faninsar:role"] == "circular_phase"
+    )
+    assert "faninsar:role" not in native.mean("dates", keep_attrs=False).attrs
+    assert float(native.mean("dates", keep_attrs=True)) == pytest.approx(0.0)
+
+
+def test_mean_drops_incompatible_boolean_role() -> None:
+    """A fractional mean cannot retain a boolean mask declaration."""
+    raw = xr.DataArray([True, False], dims="dates", name="mask")
+    mask = InSARDataArray.from_array(raw, role=VariableRole.MASK)
+    result = mask.mean("dates", keep_attrs=True)
+    assert float(result) == pytest.approx(0.5)
+    assert result.role is None
+    assert "faninsar:role" not in result.attrs
+    assert mask.role == VariableRole.MASK

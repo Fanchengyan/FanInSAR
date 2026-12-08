@@ -42,12 +42,64 @@ class VariableRole(StrEnum):
         return None
 
 
+_ROLE_KINDS = {
+    VariableRole.COMPLEX: "c",
+    VariableRole.CIRCULAR_PHASE: "f",
+    VariableRole.LINEAR_PHASE: "f",
+    VariableRole.AMPLITUDE: "f",
+    VariableRole.INTENSITY: "f",
+    VariableRole.COHERENCE: "f",
+    VariableRole.LABELS: "iu",
+    VariableRole.MASK: "b",
+    VariableRole.FOOTPRINT: "O",
+    VariableRole.CUMULATIVE_PHASE: "f",
+    VariableRole.DISPLACEMENT: "f",
+    VariableRole.RESIDUAL_PHASE: "f",
+}
+_PHASE_ROLES = {
+    VariableRole.CIRCULAR_PHASE,
+    VariableRole.LINEAR_PHASE,
+    VariableRole.CUMULATIVE_PHASE,
+    VariableRole.RESIDUAL_PHASE,
+}
+
+
 def normalize_variable_role(role: object) -> VariableRole | None:
     """Normalize a role declaration, returning None for absent or unknown values."""
     try:
         return VariableRole(role)
     except (TypeError, ValueError):
         return None
+
+
+def mean_role_attrs(
+    source: xr.DataArray | xr.Variable,
+    result: xr.DataArray | xr.Variable,
+    keep_attrs: bool | None,
+) -> dict[str, object]:
+    """Return a compatible role declaration and required units for a mean."""
+    role = normalize_variable_role(source.attrs.get("faninsar:role"))
+    if role is None or keep_attrs is False:
+        return {}
+    if keep_attrs is None and role not in {
+        VariableRole.LINEAR_PHASE,
+        VariableRole.COHERENCE,
+    }:
+        return {}
+    if (
+        source.dtype.kind not in _ROLE_KINDS[role]
+        or result.dtype.kind not in _ROLE_KINDS[role]
+    ):
+        return {}
+    units = source.attrs.get("units")
+    if role in _PHASE_ROLES and units not in {"rad", "radian", "radians"}:
+        return {}
+    if role == VariableRole.DISPLACEMENT and units not in {"m", "mm"}:
+        return {}
+    attrs: dict[str, object] = {"faninsar:role": source.attrs["faninsar:role"]}
+    if units is not None:
+        attrs["units"] = units
+    return attrs
 
 
 def validate_variable_role(
@@ -79,32 +131,12 @@ def validate_variable_role(
         logger.exception("Unknown scientific variable role: %r", role)
         raise
     kind = array.dtype.kind
-    kinds = {
-        VariableRole.COMPLEX: "c",
-        VariableRole.CIRCULAR_PHASE: "f",
-        VariableRole.LINEAR_PHASE: "f",
-        VariableRole.AMPLITUDE: "f",
-        VariableRole.INTENSITY: "f",
-        VariableRole.COHERENCE: "f",
-        VariableRole.LABELS: "iu",
-        VariableRole.MASK: "b",
-        VariableRole.FOOTPRINT: "O",
-        VariableRole.CUMULATIVE_PHASE: "f",
-        VariableRole.DISPLACEMENT: "f",
-        VariableRole.RESIDUAL_PHASE: "f",
-    }
-    if kind not in kinds[role]:
+    if kind not in _ROLE_KINDS[role]:
         logger.error("Role %s is incompatible with dtype %s", role, array.dtype)
         message = f"role {role!s} is incompatible with dtype {array.dtype}"
         raise ValueError(message)
     units = array.attrs.get("units")
-    phase_roles = {
-        VariableRole.CIRCULAR_PHASE,
-        VariableRole.LINEAR_PHASE,
-        VariableRole.CUMULATIVE_PHASE,
-        VariableRole.RESIDUAL_PHASE,
-    }
-    if role in phase_roles and units not in {"rad", "radian", "radians"}:
+    if role in _PHASE_ROLES and units not in {"rad", "radian", "radians"}:
         logger.error("Role %s requires radians, got %r", role, units)
         message = f"role {role!s} requires units of radians"
         raise ValueError(message)

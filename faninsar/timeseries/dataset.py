@@ -11,6 +11,8 @@ from faninsar.logging import reject, setup_logger
 from faninsar.plotting.render._xarray_display import FanInSARDisplayMixin
 from faninsar.plotting.viewer.accessor import (
     DatasetViewerMixin,
+    _carry_reduced_masks,
+    _is_reduced_mask,
     remember_view,
     trusted_full_view,
 )
@@ -29,6 +31,7 @@ class TimeSeriesDataset(DatasetViewerMixin, FanInSARDisplayMixin, xr.Dataset):
     __slots__ = (
         "_faninsar_binding",
         "_faninsar_full_view",
+        "_faninsar_reduced_masks",
         "_faninsar_session",
         "_faninsar_view_evidence",
     )
@@ -84,7 +87,11 @@ class TimeSeriesDataset(DatasetViewerMixin, FanInSARDisplayMixin, xr.Dataset):
 
             support = result.coords.get("valid_mask")
             if key == "residual_phase" and "residual_valid_mask" in self:
-                support = super().__getitem__("residual_valid_mask")
+                candidate = super().__getitem__("residual_valid_mask")
+                if candidate.dtype.kind == "b" or not _is_reduced_mask(
+                    self, "residual_valid_mask"
+                ):
+                    support = candidate
             elif key in {"valid_mask", "residual_valid_mask"}:
                 support = None
             elif support is None:
@@ -95,6 +102,7 @@ class TimeSeriesDataset(DatasetViewerMixin, FanInSARDisplayMixin, xr.Dataset):
                 key,
             )
         if isinstance(result, TimeSeriesDataset):
+            _carry_reduced_masks(self, result)
             from faninsar.interferograms.readers._indexed import _shared_dataset_support
 
             if "valid_mask" in self.data_vars and "valid_mask" not in result.variables:
@@ -134,6 +142,7 @@ class TimeSeriesDataset(DatasetViewerMixin, FanInSARDisplayMixin, xr.Dataset):
     def sel(self, *args: Any, **kwargs: Any) -> TimeSeriesDataset:
         """Select labels while retaining the owning Stack context."""
         result = super().sel(*args, **kwargs)
+        _carry_reduced_masks(self, result)
         result._faninsar_session = getattr(self, "_faninsar_session", None)
         remember_view(result, trusted_full_view(self))
         return result
@@ -141,8 +150,15 @@ class TimeSeriesDataset(DatasetViewerMixin, FanInSARDisplayMixin, xr.Dataset):
     def isel(self, *args: Any, **kwargs: Any) -> TimeSeriesDataset:
         """Select positions while retaining the owning Stack context."""
         result = super().isel(*args, **kwargs)
+        _carry_reduced_masks(self, result)
         result._faninsar_session = getattr(self, "_faninsar_session", None)
         remember_view(result, trusted_full_view(self))
+        return result
+
+    def compute(self, **kwargs: Any) -> TimeSeriesDataset:
+        """Compute values while preserving the status of reduced masks."""
+        result = super().compute(**kwargs)
+        _carry_reduced_masks(self, result)
         return result
 
     @property
