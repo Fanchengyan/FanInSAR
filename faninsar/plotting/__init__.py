@@ -12,7 +12,7 @@ from . import colormaps, render
 from .bokeh_colorbar import BokehHistColorbar
 from .colorbar import HistColorbar, _hist_colorbar
 from .colormaps import Cmaps, ColormapLoader, EnhancedLinearSegmentedColormap, cmaps
-from .formatters import PiFormatter, PiLocator, setup_phase_axis
+from .formatters import AutoPiLocator, PiFormatter, PiLocator, setup_phase_axis
 from .ucm import DEFAULT_UCM_MOSAIC, UCM, create_ucm_mosaic
 from .utils import HandlerGradientLine, create_discrete_colormap
 
@@ -22,6 +22,7 @@ SubFigure.hist_colorbar = _hist_colorbar
 __all__ = [
     "DEFAULT_UCM_MOSAIC",
     "UCM",
+    "AutoPiLocator",
     "BokehHistColorbar",
     "Cmaps",
     "ColormapLoader",

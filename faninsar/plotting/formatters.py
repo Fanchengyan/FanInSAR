@@ -6,7 +6,7 @@ from fractions import Fraction
 from typing import TYPE_CHECKING
 
 import numpy as np
-from matplotlib.ticker import Formatter, Locator, MultipleLocator
+from matplotlib.ticker import Formatter, Locator, MaxNLocator, MultipleLocator
 
 if TYPE_CHECKING:
     from matplotlib.axis import Axis
@@ -22,7 +22,7 @@ class PiFormatter(Formatter):
 
     def __init__(
         self,
-        denominator: int = 4,
+        denominator: int = 8,
         symbol: str | None = None,
         use_unicode: bool = True,
         latex: bool = False,
@@ -32,7 +32,7 @@ class PiFormatter(Formatter):
         Parameters
         ----------
         denominator : int, optional
-            The maximum denominator for fraction simplification. Default is 4.
+            The maximum denominator for fraction simplification. Default is 8.
         symbol : str, optional
             The symbol to use for pi. Default is 'π'. Can also use 'pi'. When
             ``latex`` is True, the default symbol becomes ``"\\pi"``.
@@ -85,25 +85,16 @@ class PiFormatter(Formatter):
         # Convert to multiples of pi
         x_pi = x / np.pi
 
-        # Handle very small values
-        if abs(x_pi) < 1e-10:
-            return "$0$" if self.latex else "0"
-
-        # Try to express as a fraction
+        # Only use a fraction when it represents the actual floating value.
         try:
             frac = Fraction(x_pi).limit_denominator(self.denominator)
-            numerator = frac.numerator
-            denominator = frac.denominator
-
-            if abs(float(frac) - x_pi) > 1e-6:
-                return self._format_decimal(x_pi)
-
-            if self.latex:
-                return self._format_latex(numerator, denominator)
-            return self._format_plain(numerator, denominator)
-        except (ValueError, ZeroDivisionError):
-            # Fallback to decimal representation
-            return self._format_decimal(x_pi)
+            if frac.numerator and abs(float(frac) - x_pi) <= 2 * abs(np.spacing(x_pi)):
+                if self.latex:
+                    return self._format_latex(frac.numerator, frac.denominator)
+                return self._format_plain(frac.numerator, frac.denominator)
+        except (ValueError, ZeroDivisionError, OverflowError):
+            pass
+        return self._format_decimal(x_pi)
 
     def _format_plain(self, numerator: int, denominator: int) -> str:
         """Format numerator/denominator as a plain-text multiple of π."""
@@ -111,17 +102,19 @@ class PiFormatter(Formatter):
             if numerator == 1:
                 return f"{self.symbol}"
             if numerator == -1:
-                return f"-{self.symbol}"
-            return f"{numerator}{self.symbol}"
+                return f"\u2212{self.symbol}"
+            return f"{str(numerator).replace(chr(45), chr(8722))}{self.symbol}"
         if numerator == 1:
             return f"{self.symbol}/{denominator}"
         if numerator == -1:
-            return f"-{self.symbol}/{denominator}"
-        return f"{numerator}{self.symbol}/{denominator}"
+            return f"\u2212{self.symbol}/{denominator}"
+        return (
+            f"{str(numerator).replace(chr(45), chr(8722))}{self.symbol}/{denominator}"
+        )
 
     def _format_latex(self, numerator: int, denominator: int) -> str:
         """Format numerator/denominator as a LaTeX multiple of π."""
-        sign = "-" if numerator < 0 else ""
+        sign = "\u2212" if numerator < 0 else ""
         abs_numerator = abs(numerator)
 
         if denominator == 1:
@@ -136,11 +129,11 @@ class PiFormatter(Formatter):
 
     def _format_decimal(self, value: float) -> str:
         """Format a decimal multiple of π."""
-        if self.latex:
-            sign = "-" if value < 0 else ""
-            magnitude = abs(value)
-            return rf"${sign}{magnitude:.2g}{self.symbol}$"
-        return f"{value:.2g}{self.symbol}"
+        text = repr(abs(value))
+        text = text.removesuffix(".0")
+        sign = "\u2212" if value < 0 else ""
+        label = f"{sign}{text}{self.symbol}"
+        return f"${label}$" if self.latex else label
 
 
 class PiLocator(Locator):
@@ -216,10 +209,44 @@ class PiLocator(Locator):
         return self._locator.view_limits(dmin, dmax)
 
 
+class AutoPiLocator(Locator):
+    """Locate adaptive ticks in radians at pleasant multiples of π.
+
+    Parameters
+    ----------
+    nbins : int or {"auto"}, optional
+        Maximum number of intervals, following Matplotlib's MaxNLocator.
+
+    """
+
+    def __init__(self, nbins: int | str = "auto") -> None:
+        """Initialize the adaptive locator."""
+        super().__init__()
+        self._locator = MaxNLocator(nbins=nbins, steps=[1, 1.25, 2, 2.5, 5, 10])
+
+    def set_axis(self, axis: Axis) -> None:
+        """Attach the locator to an axis for automatic density selection."""
+        super().set_axis(axis)
+        self._locator.set_axis(axis)
+
+    def __call__(self) -> NDArray[np.floating]:
+        """Return tick positions for the current view in radians."""
+        return self.tick_values(*self.axis.get_view_interval())
+
+    def tick_values(self, vmin: float, vmax: float) -> NDArray[np.floating]:
+        """Return tick positions covering the given limits in radians."""
+        return self._locator.tick_values(vmin / np.pi, vmax / np.pi) * np.pi
+
+    def view_limits(self, dmin: float, dmax: float) -> tuple[float, float]:
+        """Return view limits in radians."""
+        low, high = self._locator.view_limits(dmin / np.pi, dmax / np.pi)
+        return low * np.pi, high * np.pi
+
+
 def setup_phase_axis(
     axis: Axis,
     base: float = 0.5,
-    denominator: int = 4,
+    denominator: int = 8,
     use_unicode: bool = True,
     latex: bool = False,
 ) -> None:
@@ -235,7 +262,7 @@ def setup_phase_axis(
     base : float, optional
         The base multiple of π for tick spacing. Default is 0.5 (π/2).
     denominator : int, optional
-        The maximum denominator for fraction simplification. Default is 4.
+        The maximum denominator for fraction simplification. Default is 8.
     use_unicode : bool, optional
         Whether to use Unicode π symbol. Default is True.
     latex : bool, optional

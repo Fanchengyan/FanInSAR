@@ -9,7 +9,12 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-from faninsar.plotting.formatters import PiFormatter, PiLocator, setup_phase_axis
+from faninsar.plotting.formatters import (
+    AutoPiLocator,
+    PiFormatter,
+    PiLocator,
+    setup_phase_axis,
+)
 
 
 class TestPiFormatter:
@@ -21,9 +26,9 @@ class TestPiFormatter:
         test_cases = {
             0.0: "0",
             np.pi / 2: "π/2",
-            -np.pi / 2: "-π/2",
+            -np.pi / 2: "−π/2",
             np.pi: "π",
-            -np.pi: "-π",
+            -np.pi: "−π",
             3 * np.pi / 4: "3π/4",
         }
         for value, expected in test_cases.items():
@@ -33,22 +38,22 @@ class TestPiFormatter:
         """PiFormatter should respect custom symbols and handle tiny values."""
         formatter = PiFormatter(symbol="pi")
         assert formatter(np.pi / 2) == "pi/2"
-        assert formatter(-np.pi / 4) == "-pi/4"
+        assert formatter(-np.pi / 4) == "−pi/4"
         tiny_value = 1e-12
-        assert formatter(tiny_value) == "0"
+        assert formatter(tiny_value) != "0"
 
     def test_fraction_formatting(self) -> None:
         """PiFormatter should format fractional values correctly."""
         formatter = PiFormatter()
         assert formatter(2 * np.pi / 3) == "2π/3"
-        assert formatter(-2 * np.pi / 3) == "-2π/3"
+        assert formatter(-2 * np.pi / 3) == "−2π/3"
 
     def test_latex_formatting(self) -> None:
         """PiFormatter should wrap output in mathtext when latex is enabled."""
         formatter = PiFormatter(latex=True)
         assert formatter(0.0) == "$0$"
         assert formatter(np.pi / 2) == "$\\frac{\\pi}{2}$"
-        assert formatter(-np.pi) == "$-\\pi$"
+        assert formatter(-np.pi) == "$−\\pi$"
         assert formatter(3 * np.pi / 4) == "$\\frac{3\\pi}{4}$"
         decimal_value = np.pi * 1.1
         assert formatter(decimal_value) == "$1.1\\pi$"
@@ -97,3 +102,42 @@ class TestSetupPhaseAxis:
         assert formatter.symbol == "\\pi"
         assert formatter.latex is True
         plt.close(fig)
+
+
+def test_auto_locator_and_precision() -> None:
+    """Adaptive intervals and labels preserve distinct values."""
+    locator = AutoPiLocator(nbins=4)
+    np.testing.assert_allclose(
+        locator.tick_values(-np.pi, np.pi), np.arange(-2, 3) * np.pi / 2
+    )
+    np.testing.assert_allclose(
+        locator.tick_values(0, 80 * np.pi), np.arange(5) * 20 * np.pi
+    )
+    formatter = PiFormatter()
+    assert formatter(np.pi / 8) == "π/8"
+    assert len({formatter(x) for x in [1e-12, -1e-12, 1e-12 + 1e-15]}) == 3
+    assert len({formatter(x) for x in [100 * np.pi, 100 * np.pi + 1e-9]}) == 2
+    fig, ax = plt.subplots(figsize=(2, 2))
+    ax.xaxis.set_major_locator(AutoPiLocator())
+    ax.xaxis.set_major_formatter(formatter)
+    ax.set_xlim(-np.pi, np.pi)
+    fig.canvas.draw()
+    small_count = len(ax.get_xticks())
+    fig.set_size_inches(10, 2)
+    fig.canvas.draw()
+    assert len(ax.get_xticks()) > small_count
+    plt.close(fig)
+
+
+def test_linear_locator_exact_count_and_offset_labels() -> None:
+    """Matplotlib's exact-count locator works with pi labels on redraw."""
+    from matplotlib.ticker import LinearLocator
+
+    fig, ax = plt.subplots()
+    ax.xaxis.set_major_locator(LinearLocator(numticks=5))
+    ax.xaxis.set_major_formatter(PiFormatter(latex=True))
+    ax.set_xlim(100 * np.pi, 100 * np.pi + 1e-8)
+    fig.canvas.draw()
+    assert len(ax.get_xticks()) == 5
+    assert len({label.get_text() for label in ax.get_xticklabels()}) == 5
+    plt.close(fig)
