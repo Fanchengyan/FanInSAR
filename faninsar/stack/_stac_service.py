@@ -23,7 +23,7 @@ from collections import OrderedDict
 from collections.abc import Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field, fields, is_dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from email.utils import formatdate, parsedate_to_datetime
 from importlib import import_module
 from pathlib import Path
@@ -1968,6 +1968,37 @@ def _derived_inputs(
     return generation, admitted, metadata, errors
 
 
+def _qualify_http_asset_titles(record: Any, item: dict[str, Any]) -> None:
+    """Identify the observation in asset titles used by desktop clients."""
+    if record.kind not in {"scene", "ifg"} and not (
+        record.kind == "geocoded" and record.family == "interferograms"
+    ):
+        return
+    label = item["properties"]["title"]
+    if record.kind == "scene":
+        raw_date = record.item.get("properties", {}).get("faninsar:date")
+        if isinstance(raw_date, str):
+            with suppress(ValueError):
+                label = f"Scene {date.fromisoformat(raw_date).isoformat()}"
+    for key, asset in item.get("assets", {}).items():
+        if not isinstance(asset, dict):
+            continue
+        title = asset.get("title")
+        if not isinstance(title, str) or not title.strip():
+            title = key
+        burst = asset.get("faninsar:burst_id")
+        if (
+            record.kind == "scene"
+            and "faninsar:dataset_variable" in asset
+            and isinstance(burst, str)
+            and burst
+            and burst not in title
+            and burst not in label
+        ):
+            title = f"{title} · burst {burst}"
+        asset["title"] = f"{label} · {title}"
+
+
 def _render_http_item(
     request: Any,
     record: Any,
@@ -2029,6 +2060,7 @@ def _render_http_item(
                 and asset.get("faninsar:coordinate_view") != "geographic"
             )
         }
+    _qualify_http_asset_titles(record, item)
     return item
 
 

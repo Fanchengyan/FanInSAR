@@ -263,7 +263,7 @@ def test_gdal_reads_float32_and_complex64_georeferenced_views(tmp_path: Path) ->
             assert detail["assets"]["coherence"] == item["assets"]["coherence"]
             assert asset["type"] == "application/vnd+zarr"
             assert asset["roles"] == ["data"]
-            assert asset["title"] == "coherence"
+            assert asset["title"] == "Scene 2024-01-02 · coherence"
             assert asset["proj:code"] == CRS
             assert asset["proj:shape"] == [3, 4]
             assert asset["proj:transform"] == [*TRANSFORM, 0.0, 0.0, 1.0]
@@ -320,7 +320,7 @@ def test_view_reuses_source_key_and_preserves_native_asset_provenance(
             f"{service.base_url}/zarr/{quoted_id}/coherence.zarr/"
         )
         assert asset["type"] == "application/vnd+zarr"
-        assert asset["title"] == "Coherence magnitude"
+        assert asset["title"] == "Scene 2024-01-02 · Coherence magnitude"
         assert asset["roles"] == ["data"]
         assert asset["faninsar:source_asset"] == "coherence"
         assert asset["faninsar:native_href"] == _native_asset_href(
@@ -375,7 +375,7 @@ def test_scene_offset_is_applied_once_and_period_asset_key_is_served(
         item, asset = _item_for_asset(service.base_url, "unit.slc")
         assert "unit.slc_georef" not in item["assets"]
         assert set(item["assets"]) == {"unit.slc"}
-        assert asset["title"] == "unit.slc"
+        assert asset["title"] == "Scene 2024-01-02 · unit.slc"
         assert asset["faninsar:native_href"] == _native_asset_href(
             service.base_url, item["id"], "unit.slc"
         )
