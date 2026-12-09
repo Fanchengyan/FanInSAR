@@ -8,6 +8,9 @@ from faninsar.core import Baselines, Pairs
 from faninsar.core.sar_missions import Sentinel1
 from faninsar.data.datasets.ifg import IFGDataset
 from faninsar.io.file_tools import load_meta
+from faninsar.logging import reject, setup_logger
+
+logger = setup_logger(__name__)
 
 
 class HyP3S1(IFGDataset, Sentinel1):
@@ -37,16 +40,38 @@ class HyP3S1(IFGDataset, Sentinel1):
 
         """
         if pairs is None:
-            pairs = self.pairs
+            pairs = Pairs(self.pairs.values[self.valid], sort=False)
 
-        mask = self.pairs.where(pairs, return_type="mask")
-
-        files = self.files[self.valid][mask].paths
+        names = pairs.to_names().tolist()
+        if not names:
+            return Baselines([], np.array([]), pairs, kind="perpendicular", units="m")
+        rows = self.files.loc[self.valid, ["pair_name", "paths"]]
+        rows = rows[rows.pair_name.isin(names)]
+        duplicated = rows.pair_name[rows.pair_name.duplicated()]
+        if not duplicated.empty:
+            reject(
+                f"Multiple HyP3 files match pair {duplicated.iloc[0]}",
+                ValueError,
+                logger=logger,
+            )
+        paths_by_pair = rows.set_index("pair_name").paths
+        for name in names:
+            if name not in paths_by_pair.index:
+                reject(f"No valid HyP3 file for pair {name}", ValueError, logger=logger)
+        files = paths_by_pair.loc[names]
         baselines = []
         for f in files:
             meta_file = str(f).replace("_unw_phase.tif", ".txt")
             value = load_meta(meta_file, "Baseline")
-            if value is None:
-                value = np.nan
-            baselines.append(value)
-        return Baselines.from_pair_wise(pairs, np.array(baselines))
+            try:
+                baselines.append(float(value) if value is not None else np.nan)
+            except ValueError as exc:
+                reject(
+                    f"Invalid baseline value in HyP3 metadata {meta_file}: {value!r}",
+                    ValueError,
+                    logger=logger,
+                    cause=exc,
+                )
+        return Baselines.from_pair_wise(
+            pairs, np.asarray(baselines, dtype=float), kind="perpendicular", units="m"
+        )

@@ -67,8 +67,9 @@ def test_burst_named_snapshot_merges_its_own_current_values(tmp_path):
     )
 
 
-def test_named_selected_baselines_are_pinned(tmp_path):
-    """Measured signed baseline values survive selection, forking and reopen."""
+@pytest.fixture
+def pinned_baseline_views(tmp_path):
+    """Create and reopen a named product with a pinned measured baseline."""
     stack = _stack_with_scene_baselines(tmp_path)
     a = stack._scene_provider()["20240101"].store
     b = stack._scene_provider()["20240113"].store
@@ -96,10 +97,25 @@ def test_named_selected_baselines_are_pinned(tmp_path):
     reopened = ProductGroup(stack.interferograms._root, "interferograms", lambda: None)[
         "fork"
     ]
+    return fork, reopened
+
+
+def test_named_selected_baselines_are_pinned(pinned_baseline_views):
+    """Measured signed baseline values survive selection, forking and reopen."""
+    fork, reopened = pinned_baseline_views
     np.testing.assert_equal(
         reopened.sel(pairs="20240101_20240113").baseline.values, [0, 87]
     )
     assert fork.baseline.to_pair_wise(fork.pairs).iloc[0] == pytest.approx(87)
+
+
+def test_named_pinned_baseline_provenance_reopens(pinned_baseline_views):
+    """Provenance survives named-product capture, reopen and pair selection."""
+    _, reopened = pinned_baseline_views
+    baseline = reopened.sel(pairs="20240101_20240113").baseline
+    np.testing.assert_equal(baseline.values, [0, 87])
+    assert (baseline.kind, baseline.units) == ("perpendicular", "m")
+    assert baseline.reference_date == np.datetime64("2024-01-01")
 
 
 def test_complete_stack_reopen_keeps_burst_and_baselines(tmp_path):

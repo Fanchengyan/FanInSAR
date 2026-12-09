@@ -781,9 +781,20 @@ class NISAR(NisarH5Mixin, HierarchicalIFGDataset):
 
         """
         pairs = pairs if pairs is not None else self.pairs
-        dates = pd.to_datetime(pairs.dates)
-        values = np.asarray((dates - dates[0]) / pd.Timedelta(days=1), dtype=np.float32)
-        return Baselines(dates, values)
+        dates = pd.DatetimeIndex(pairs.dates.to_numpy())
+        values = (
+            np.asarray((dates - dates[0]) / pd.Timedelta(days=1), dtype=np.float32)
+            if len(dates)
+            else np.array([], dtype=np.float32)
+        )
+        return Baselines(
+            dates,
+            values,
+            pairs,
+            kind="temporal",
+            units="days",
+            reference_date=dates[0] if len(dates) else None,
+        )
 
 
 class NISARIonosphere(NisarH5Mixin, PairDataset):

@@ -877,7 +877,14 @@ class StackInterferogramCollection(InterferogramCollection):
             scenes[date.strftime("%Y%m%d")].store.baseline["perpendicular_m"]
             for date in dates
         ]
-        return Baselines(dates, np.asarray(values, dtype=np.float32))
+        return Baselines(
+            dates,
+            np.asarray(values, dtype=np.float32),
+            pairs,
+            kind="perpendicular",
+            units="m",
+            reference_date=self._stack.reference,
+        )
 
     def _stores(self) -> list[InterferogramArtifactStore]:
         """Open the exact planned IFG product set of this view's multilook.

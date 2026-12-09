@@ -107,6 +107,8 @@ def test_baseline_returns_per_date_signed_perpendicular(tmp_path: Path) -> None:
         THIRD_ID,
     ]
     np.testing.assert_allclose(baseline.values, [0.0, 87.0, -42.5])
+    assert (baseline.kind, baseline.units) == ("perpendicular", "m")
+    assert baseline.reference_date == np.datetime64("2024-01-01")
 
 
 def test_baseline_to_pair_wise_recovers_pair_differences(tmp_path: Path) -> None:
@@ -129,6 +131,8 @@ def test_baseline_sel_pairs_subset(tmp_path: Path) -> None:
     baseline = view.baseline
     assert list(baseline.dates.strftime("%Y%m%d")) == [SECONDARY_ID, THIRD_ID]
     np.testing.assert_allclose(baseline.values, [87.0, -42.5])
+    assert baseline.reference_date == np.datetime64("2024-01-01")
+    assert baseline.pairs.names.tolist() == subset.names.tolist()
 
 
 def test_baseline_missing_scene_field_reads_nan(tmp_path: Path) -> None:

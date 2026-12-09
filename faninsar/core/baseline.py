@@ -31,12 +31,21 @@ if TYPE_CHECKING:
 
 
 class Baselines:
-    """A class manage the baselines of the interferograms."""
+    """Per-acquisition baseline values and their optional scientific metadata.
+
+    Values retain their original reference datum when bound to a selected pair
+    graph. The reference acquisition need not be present in the selected dates.
+    """
 
     def __init__(
         self,
         dates: pd.DatetimeIndex | Sequence[datetime],
         values: np.ndarray,
+        pairs: Pairs | None = None,
+        *,
+        kind: Literal["perpendicular", "temporal"] | None = None,
+        units: str | None = None,
+        reference_date: datetime | str | None = None,
     ) -> None:
         """Initialize the Baselines object.
 
@@ -45,28 +54,52 @@ class Baselines:
         dates : pd.DatetimeIndex | Sequence[datetime]
             The dates of the SAR acquisitions.
         values : np.ndarray
-            The cumulative values of the baselines relative to the first
-            acquisition.
+            Per-acquisition baseline values on their original reference datum.
+        pairs : faninsar.Pairs
+            Optional interferometric pair graph associated with the acquisition values.
+        kind : {"perpendicular", "temporal"}, optional
+            Physical baseline kind, when known.
+        units : str, optional
+            Units of the values, when known.
+        reference_date : datetime or str, optional
+            Acquisition defining the reference datum, even if not selected.
 
         """
         dates = pd.to_datetime(dates)
         values = np.asarray(values, dtype=np.float32).flatten()
 
         if len(dates) != len(values):
-            msg = "The length of dates and values should be the same."
-            raise ValueError(msg)
+            reject(
+                "The length of dates and values should be the same.",
+                ValueError,
+                logger=logger,
+            )
 
-        self._pairs = None
+        self._pairs = pairs
         self._dates = dates
         self._values = np.asarray(values, dtype=np.float32)
+        if kind not in (None, "perpendicular", "temporal"):
+            reject("invalid baseline kind", ValueError, logger=logger)
+        self._kind = kind
+        self._units = units
+        reference = None if reference_date is None else pd.Timestamp(reference_date)
+        self._reference_date = None if pd.isna(reference) else reference
 
     def __repr__(self) -> str:
         """Return the representation of the Baselines object."""
-        return f"Baselines(num={len(self)})"
+        from faninsar.plotting.render._baselines import baselines_text
+
+        return baselines_text(self)
 
     def __str__(self) -> str:
         """Return the string representation of the Baselines object."""
-        return f"Baselines(num={len(self)})"
+        return self.__repr__()
+
+    def _repr_html_(self) -> str:
+        """Return the notebook representation of the baseline."""
+        from faninsar.plotting.render._baselines import baselines_html
+
+        return baselines_html(self)
 
     def __len__(self) -> int:
         """Return the number of the baselines."""
@@ -87,6 +120,26 @@ class Baselines:
         """Return the dates of the SAR acquisitions."""
         return self._dates
 
+    @property
+    def pairs(self) -> Pairs | None:
+        """Return the pairs used in the baseline."""
+        return self._pairs
+
+    @property
+    def kind(self) -> Literal["perpendicular", "temporal"] | None:
+        """Return the physical kind, if known."""
+        return self._kind
+
+    @property
+    def units(self) -> str | None:
+        """Return the units of the values, if known."""
+        return self._units
+
+    @property
+    def reference_date(self) -> pd.Timestamp | None:
+        """Return the reference acquisition, if known."""
+        return self._reference_date
+
     def bind(self, pairs: Pairs) -> Baselines:
         """Bind measured date values to a selected pair graph.
 
@@ -97,20 +150,38 @@ class Baselines:
 
         if not isinstance(pairs, Pairs):
             reject("pairs must be a Pairs collection", TypeError, logger=logger)
-        selected = Baselines(pairs.dates, self.series.reindex(pairs.dates).to_numpy())
-        selected._pairs = Pairs(pairs.values, sort=False)
-        return selected
+        pairs = Pairs(pairs.values, sort=False)
+        dates = pairs.dates
+        return Baselines(
+            dates,
+            self.series.reindex(dates).to_numpy(),
+            pairs,
+            kind=self.kind,
+            units=self.units,
+            reference_date=self.reference_date,
+        )
 
     @classmethod
-    def from_pair_wise(cls, pairs: Pairs, values: np.ndarray) -> Baselines:
+    def from_pair_wise(
+        cls,
+        pairs: Pairs,
+        values: np.ndarray,
+        *,
+        kind: Literal["perpendicular", "temporal"] | None = None,
+        units: str | None = None,
+    ) -> Baselines:
         """Generate the Baselines object from the pair-wise baseline.
 
         Parameters
         ----------
         pairs : Pairs
-            The pairs instance of the interferograms.
+            The pairs of baseline.
         values : np.ndarray
-            The values of spatial baselines of the pairs.
+            The baseline differences for the given pairs.
+        kind : {"perpendicular", "temporal"}, optional
+            Physical baseline kind, when known.
+        units : str, optional
+            Units of the values, when known.
 
         Returns
         -------
@@ -131,7 +202,14 @@ class Baselines:
 
         cum = np.cumsum(incs, axis=0)
         cum = np.insert(cum, 0, 0, axis=0)
-        return cls(pairs.dates, cum.flatten())
+        return cls(
+            pairs.dates,
+            cum.flatten(),
+            pairs,
+            kind=kind,
+            units=units,
+            reference_date=pairs.dates[0] if len(pairs.dates) else None,
+        )
 
     def to_pair_wise(self, pairs: Pairs) -> pd.Series:
         """Generate the pair-wise baseline from the Baselines object.

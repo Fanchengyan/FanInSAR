@@ -199,6 +199,13 @@ def capture(
                     float(value) if np.isfinite(value) else None
                     for value in baseline.values
                 ],
+                "kind": baseline.kind,
+                "units": baseline.units,
+                "reference_date": (
+                    None
+                    if baseline.reference_date is None
+                    else baseline.reference_date.isoformat()
+                ),
             }
     if ifg_versions := _capture_ifg_versions(source):
         evidence["ifg_versions"] = ifg_versions
@@ -321,6 +328,9 @@ def restore(
                             for value in baseline["values"]
                         ]
                     ),
+                    kind=baseline.get("kind"),
+                    units=baseline.get("units"),
+                    reference_date=baseline.get("reference_date"),
                 )
             )
         layout = None

@@ -191,3 +191,31 @@ def test_licsar_discovers_and_samples_rasters(tmp_path: Path) -> None:
     sampled = source.points_query(Points([(2.0, 2.0)], crs=source.crs))
     np.testing.assert_allclose(sampled["data"], 1.5)
     assert source.pairs.to_names().tolist() == ["20210101_20210113"]
+
+
+def test_hyp3_reads_real_text_baseline(tmp_path: Path) -> None:
+    """HyP3 metadata text provides perpendicular pair baselines in metres."""
+    product = _write_hyp3_product(tmp_path, "20210101", "20210113")
+    (product / f"{product.name}.txt").write_text("Baseline: 45.5\n", encoding="utf-8")
+    dataset = HyP3S1(root_dir=tmp_path, verbose=False, nodata=0.0)
+    baseline = dataset.parse_baselines()
+    assert (baseline.kind, baseline.units) == ("perpendicular", "m")
+    assert baseline.pairs.names.tolist() == dataset.pairs.names.tolist()
+    np.testing.assert_allclose(baseline.values, [0, 45.5], atol=1e-4)
+
+
+def test_hyp3_reordered_pair_metadata_stays_aligned(tmp_path: Path) -> None:
+    """Requested pair order controls measured edges, not disk discovery order."""
+    for start, end, value in (
+        ("20210101", "20210113", 10),
+        ("20210113", "20210125", 30),
+    ):
+        product = _write_hyp3_product(tmp_path, start, end)
+        (product / f"{product.name}.txt").write_text(
+            f"Baseline: {value}\n", encoding="utf-8"
+        )
+    dataset = HyP3S1(root_dir=tmp_path, verbose=False, nodata=0.0)
+    pairs = dataset.pairs[[1, 0]]
+    baseline = dataset.parse_baselines(pairs)
+    assert baseline.pairs.names.tolist() == pairs.names.tolist()
+    np.testing.assert_allclose(baseline.values, [0, 10, 40], atol=1e-4)

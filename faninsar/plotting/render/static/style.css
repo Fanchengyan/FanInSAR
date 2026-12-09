@@ -323,3 +323,30 @@
   filter: drop-shadow(1px 1px 5px var(--xr-font-color2));
   stroke-width: 0.8px;
 }
+.faninsar-display .baseline-metadata {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  grid-column: 1 / -1;
+  gap: 2px 18px;
+  margin: 8px 0;
+}
+.faninsar-display .baseline-metadata dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.faninsar-display .baseline-table {
+  border-collapse: collapse;
+  grid-column: 1 / -1;
+  justify-self: start;
+  margin: 0 0 9px 20px;
+  font: inherit;
+}
+.faninsar-display .baseline-table th,
+.faninsar-display .baseline-table td {
+  padding: 2px 25px 2px 0;
+  text-align: left;
+  white-space: nowrap;
+}
+.faninsar-display .baseline-table .baseline-value {
+  text-align: right;
+}
