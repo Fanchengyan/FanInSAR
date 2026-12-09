@@ -21,6 +21,7 @@ if TYPE_CHECKING:
 logger = setup_logger(__name__)
 
 _CHUNK = 32
+_GEOGRAPHIC_SCENE_CHUNK = 128
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,15 +112,20 @@ def inventory(
         data_type = metadata[source.source_key].get("data_type")
         if data_type not in {"complex64", "complex128"}:
             continue
+        chunk = (_CHUNK, _CHUNK)
+        identity_fields = {
+            "source": asdict(source),
+            "receipt": fingerprint,
+            "generation": generation,
+            "version": 2,
+            "source_inventory": asset_identities[source.source_key],
+            "support_inventory": asset_identities[source.support_key],
+        }
+        if record.kind == "scene" and source.grid_domain == "geographic":
+            chunk = tuple(min(_GEOGRAPHIC_SCENE_CHUNK, size) for size in source.shape)
+            identity_fields["chunk_layout"] = {"version": 1, "shape": chunk}
         payload = json.dumps(
-            {
-                "source": asdict(source),
-                "receipt": fingerprint,
-                "generation": generation,
-                "version": 2,
-                "source_inventory": asset_identities[source.source_key],
-                "support_inventory": asset_identities[source.support_key],
-            },
+            identity_fields,
             sort_keys=True,
             separators=(",", ":"),
         )
@@ -130,7 +136,7 @@ def inventory(
                 identity,
                 fingerprint,
                 "float32" if data_type == "complex64" else "float64",
-                (_CHUNK, _CHUNK),
+                chunk,
                 generation,
             )
         )
@@ -258,7 +264,7 @@ def metadata(view: DerivedView) -> dict[str, dict[str, Any]]:
     )
     x = _array(
         [view.shape[1]],
-        [min(_CHUNK, view.shape[1])],
+        [min(view.chunk[1], view.shape[1])],
         "float64",
         0.0,
         ["x"],
@@ -266,7 +272,7 @@ def metadata(view: DerivedView) -> dict[str, dict[str, Any]]:
     )
     y = _array(
         [view.shape[0]],
-        [min(_CHUNK, view.shape[0])],
+        [min(view.chunk[0], view.shape[0])],
         "float64",
         0.0,
         ["y"],
@@ -337,7 +343,7 @@ def coordinate_chunk(view: DerivedView, axis: str, index: int) -> bytes | None:
     source = view.source
     dimension = 1 if axis == "x" else 0
     length = view.shape[dimension]
-    size = min(_CHUNK, length)
+    size = min(view.chunk[dimension], length)
     start = index * size
     if index < 0 or start >= length:
         return None

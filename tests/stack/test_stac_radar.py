@@ -25,6 +25,7 @@ import rasterio
 
 from faninsar.io.storage._zarr_stac import write_zarr_array
 from faninsar.io.storage.product import publish_product
+from faninsar.io.storage.scene_store import write_scene
 from faninsar.stack import _stac_radar as radar
 from faninsar.stack import _stac_service as stac_service
 
@@ -1729,6 +1730,135 @@ def test_stale_refresh_cleanup_preserves_current_failures(
             current["assets"]["coherence"]["faninsar:view_unavailable"]
             == "backend-shape-mismatch"
         )
+
+
+def test_geographic_scene_derived_http_chunks_match_grid(tmp_path: Path) -> None:
+    """Geographic Scene tiles and coordinates share the larger bounded grid."""
+    shape = (145, 170)
+    rows, cols = np.indices(shape)
+    source = (rows + 1j * cols).astype(np.complex64)
+    valid = np.ones(shape, dtype=bool)
+    valid[130, 135] = False
+    write_scene(
+        tmp_path / "products" / "geographic-scene",
+        date_id=DATE,
+        reference_id=DATE,
+        domain="geo",
+        grid_shape=shape,
+        grid_identity="a" * 64,
+        crs="EPSG:4326",
+        transform=(0.01, 0, 10, 0, -0.01, 20),
+        units=[
+            {
+                "tag": "IW1_b0",
+                "payload": source,
+                "row_origin": 0,
+                "col_origin": 0,
+                "valid_mask": valid,
+            }
+        ],
+    )
+    with _running_service(tmp_path) as service:
+        feature = _features(service.base_url)[0]
+        asset = next(
+            a
+            for a in feature["assets"].values()
+            if a.get("faninsar:dataset_variable") == "amplitude"
+        )
+        path = _view_path(asset)
+        document = _json(service.base_url, path + "zarr.json")
+        children = document["consolidated_metadata"]["metadata"]
+        for name in ("values", "validity"):
+            assert children[name]["chunk_grid"]["configuration"]["chunk_shape"] == [
+                128,
+                128,
+            ]
+        for name in ("x", "y"):
+            assert children[name]["chunk_grid"]["configuration"]["chunk_shape"] == [128]
+        status, _, data = _request(service.base_url, path + "values/c/1/1")
+        assert status == 200
+        edge = np.frombuffer(data, dtype="<f4").reshape(128, 128)
+        expected = np.abs(source[128:, 128:])
+        np.testing.assert_allclose(
+            edge[:17, :42][valid[128:, 128:]], expected[valid[128:, 128:]]
+        )
+        assert np.isnan(edge[2, 7])
+        assert np.isnan(edge[17:, :]).all()
+        assert np.isnan(edge[:, 42:]).all()
+        status, _, data = _request(service.base_url, path + "validity/c/1/1")
+        assert status == 200
+        mask = np.frombuffer(data, dtype="u1").reshape(128, 128)
+        np.testing.assert_array_equal(mask[:17, :42], valid[128:, 128:])
+        assert not mask[17:, :].any()
+        assert not mask[:, 42:].any()
+        for axis, first, step in (("x", 10.0, 0.01), ("y", 20.0, -0.01)):
+            status, _, data = _request(service.base_url, path + f"{axis}/c/1")
+            assert status == 200
+            coordinates = np.frombuffer(data, dtype="<f8")
+            assert coordinates[0] == pytest.approx(first + step * 128.5)
+        assert _request(service.base_url, path + "values/c/2/0")[0] == 404
+        with rasterio.open(asset["faninsar:gdal_uri"]) as dataset:
+            assert list(dataset.transform)[:6] == pytest.approx(
+                [0.01, 0, 10, 0, -0.01, 20]
+            )
+            observed = dataset.read(1)
+            np.testing.assert_allclose(observed[valid], np.abs(source)[valid])
+            assert np.isnan(observed[130, 135])
+
+
+@pytest.mark.parametrize(
+    ("kind", "domain", "changed"),
+    [
+        ("scene", "geographic", True),
+        ("scene", "radar", False),
+        ("ifg", "geographic", False),
+    ],
+)
+def test_derived_chunk_identity_compatibility(
+    kind: str, domain: str, changed: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only physical geographic Scenes invalidate their previous representation."""
+    import hashlib
+    from dataclasses import asdict
+
+    from faninsar.interferograms.readers import _stac_derived_sources
+    from faninsar.stack import _stac_derived
+
+    source = _stac_derived_sources.DerivedSource(
+        public_id="item",
+        write_id="write",
+        source_key="slc",
+        support_key="valid",
+        variable="amplitude",
+        shape=(145, 170),
+        grid_domain=domain,
+        crs="EPSG:4326",
+        transform=(0.01, 0, 10, 0, -0.01, 20),
+        origin=(0, 0),
+    )
+    monkeypatch.setattr(_stac_derived_sources, "discover_sources", lambda *_: (source,))
+    record = SimpleNamespace(kind=kind, asset_paths={"slc": None, "valid": None})
+    identities = {"slc": "source", "valid": "support"}
+    view = _stac_derived.inventory(
+        record,
+        "generation",
+        lambda *_: ({"data_type": "complex64"}, 0),
+        lambda _: "receipt",
+        asset_identities=identities,
+    )[0]
+    old_payload = {
+        "source": asdict(source),
+        "receipt": "receipt",
+        "generation": "generation",
+        "version": 2,
+        "source_inventory": "source",
+        "support_inventory": "support",
+    }
+    old_identity = hashlib.sha256(
+        json.dumps(old_payload, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    assert (view.identity != old_identity) is changed
+    assert view.chunk == ((128, 128) if changed else (32, 32))
 
 
 def test_derived_iq_served_over_http_to_gdal(tmp_path: Path) -> None:
