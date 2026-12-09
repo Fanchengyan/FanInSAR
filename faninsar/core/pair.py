@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+from datetime import date as calendar_date
 from datetime import datetime
-from typing import TYPE_CHECKING, Literal, overload
+from typing import TYPE_CHECKING, Any, Literal, TypeAlias, overload
 
 import numpy as np
 import pandas as pd
@@ -25,6 +26,10 @@ if TYPE_CHECKING:
     from faninsar.core.types import PairLike, PairsLike, PairsOrder
 
 logger = setup_logger(__name__)
+
+PositionSelector: TypeAlias = (
+    int | np.integer | slice | Iterable[int | bool] | np.ndarray
+)
 
 
 class Pair:
@@ -443,6 +448,214 @@ class Pairs:
         """Return the pairs as a numpy array."""
         return np.asarray(self._values, dtype=dtype)
 
+    def _pair_label_indexer(
+        self,
+        selector: Pair | Pairs | str | Iterable[Pair | str] | slice | xr.DataArray,
+    ) -> int | slice | np.ndarray:
+        """Resolve canonical pair labels to positions in the current values."""
+        if isinstance(selector, xr.DataArray):
+            if selector.ndim > 1:
+                message = "Pair label selectors must be scalar or one-dimensional"
+                logger.error(message)
+                raise ValueError(message)
+            selector = selector.values.tolist()
+        index = self._pair_name_index()
+
+        def label_name(label: Any) -> str:
+            normalized, _ = normalize_pair_selection(label)
+            if len(normalized) != 1:
+                message = "Pair slice endpoints must be scalar labels"
+                logger.error(message)
+                raise ValueError(message)
+            return str(normalized.names[0])
+
+        if isinstance(selector, slice):
+            start = None if selector.start is None else label_name(selector.start)
+            stop = None if selector.stop is None else label_name(selector.stop)
+            try:
+                return index.slice_indexer(start, stop, selector.step)
+            except (KeyError, TypeError, ValueError):
+                logger.error("Invalid pair label slice: %r", selector)  # noqa: TRY400
+                raise
+        normalized, scalar = normalize_pair_selection(selector)
+        labels = normalized.names
+        result, missing = index.get_indexer_non_unique(labels)
+        if len(missing):
+            message = f"Unknown pair labels: {labels[missing].tolist()}"
+            logger.error(message)
+            raise KeyError(message)
+        if scalar and len(result) == 1:
+            return int(result[0])
+        return result
+
+    def _pair_name_index(self) -> pd.Index:
+        """Return the label axis for the current pair values."""
+        return pd.Index(self.to_names())
+
+    @staticmethod
+    def _position_indexer(
+        selector: PositionSelector, size: int
+    ) -> int | slice | np.ndarray:
+        """Validate a positional selector without expanding scalar or slice inputs."""
+        if isinstance(selector, slice):
+            return selector
+        if isinstance(selector, Iterable) and not isinstance(
+            selector, (np.ndarray, xr.DataArray, pd.Index, str, bytes)
+        ):
+            selector = list(selector)
+        array = np.asarray(selector)
+        if array.ndim == 0 and array.dtype.kind == "b":
+            message = "Boolean positional selectors must be one-dimensional"
+            logger.error(message)
+            raise IndexError(message)
+        if array.ndim == 0:
+            array = array.reshape(1)
+        if array.ndim != 1:
+            message = "Position selectors must be one-dimensional"
+            logger.error(message)
+            raise IndexError(message)
+        if array.dtype.kind == "b":
+            if len(array) != size:
+                message = f"Boolean selector has length {len(array)}, expected {size}"
+                logger.error(message)
+                raise IndexError(message)
+            return array
+        if not array.size:
+            return np.array([], dtype=np.int64)
+        if array.dtype.kind not in "iu":
+            message = "Position selectors must contain integers or booleans"
+            logger.error(message)
+            raise TypeError(message)
+        return array
+
+    def _select(
+        self,
+        pair_positions: int | slice | np.ndarray,
+        selected_dates: np.ndarray | None,
+    ) -> Pairs:
+        """Intersect selected rows with the requested acquisition dates."""
+        try:
+            values = np.asarray(self._values[pair_positions]).reshape(-1, 2)
+        except IndexError:
+            logger.error("Pair position selector is out of bounds")  # noqa: TRY400
+            raise
+        if selected_dates is not None:
+            values = values[np.isin(values, selected_dates).all(axis=1)]
+        return Pairs(values, sort=False)
+
+    def sel(
+        self,
+        *,
+        pairs: Pair
+        | Pairs
+        | str
+        | Iterable[Pair | str]
+        | slice
+        | xr.DataArray
+        | None = None,
+        dates: str
+        | calendar_date
+        | np.datetime64
+        | Iterable[str | calendar_date | np.datetime64]
+        | slice
+        | None = None,
+    ) -> Pairs:
+        """Select pair labels and acquisitions, returning a new collection.
+
+        Parameters
+        ----------
+        pairs : Pair, Pairs, str, sequence, or slice, optional
+            Canonical pair labels. Repeated labels retain all matching rows.
+        dates : date-like, sequence, or slice, optional
+            Acquisition labels on the sorted unique date axis. Both endpoints
+            of each retained pair must be selected; slices include both bounds.
+
+        Returns
+        -------
+        Pairs
+            Selected pairs, preserving requested row order and multiplicity.
+
+        """
+        indexer = slice(None) if pairs is None else self._pair_label_indexer(pairs)
+        selected_dates = None
+        if dates is not None:
+            values = self._current_dates()
+            axis = xr.DataArray(values, dims=("dates",), coords={"dates": values})
+            if isinstance(dates, slice):
+                for bound in (dates.start, dates.stop):
+                    if bound is not None and not isinstance(
+                        bound, (str, calendar_date, np.datetime64)
+                    ):
+                        message = "Date slice bounds must be date-like"
+                        logger.error(message)
+                        raise TypeError(message)
+                try:
+                    selected_dates = np.atleast_1d(axis.sel(dates=dates).values)
+                except (KeyError, TypeError, ValueError):
+                    logger.error("Invalid acquisition date slice: %r", dates)  # noqa: TRY400
+                    raise
+            else:
+                if isinstance(dates, Iterable) and not isinstance(
+                    dates, (np.ndarray, xr.DataArray, pd.Index, str, bytes)
+                ):
+                    dates = list(dates)
+                labels = np.asarray(dates)
+                if labels.ndim == 0:
+                    labels = labels.reshape(1)
+                if labels.ndim != 1 or (
+                    labels.dtype.kind != "M"
+                    and any(
+                        not isinstance(item, (str, calendar_date, np.datetime64))
+                        for item in labels
+                    )
+                ):
+                    message = "Date labels must be a one-dimensional date-like sequence"
+                    logger.error(message)
+                    raise TypeError(message)
+                try:
+                    requested = pd.DatetimeIndex(pd.to_datetime(labels, format="mixed"))
+                    selected_dates = np.atleast_1d(axis.sel(dates=requested).values)
+                except (KeyError, TypeError, ValueError):
+                    logger.error("Invalid acquisition date labels: %r", dates)  # noqa: TRY400
+                    raise
+        return self._select(indexer, selected_dates)
+
+    def isel(
+        self,
+        *,
+        pairs: PositionSelector | None = None,
+        dates: PositionSelector | None = None,
+    ) -> Pairs:
+        """Select pair and acquisition positions, returning a new collection.
+
+        Parameters
+        ----------
+        pairs, dates : int, slice, or one-dimensional sequence, optional
+            Integer positions or boolean masks on the respective original axis.
+            Both endpoints must be in the selected acquisitions.
+
+        Returns
+        -------
+        Pairs
+            Selected pairs in requested row order.
+
+        """
+        rows = self._position_indexer(
+            slice(None) if pairs is None else pairs, len(self)
+        )
+        selected_dates = None
+        if dates is not None:
+            values = self._current_dates()
+            axis = xr.DataArray(values, dims=("dates",))
+            try:
+                selected_dates = np.atleast_1d(
+                    axis.isel(dates=self._position_indexer(dates, len(values))).values
+                )
+            except IndexError:
+                logger.error("Date position selector is out of bounds")  # noqa: TRY400
+                raise
+        return self._select(rows, selected_dates)
+
     def _to_frame(self) -> pd.DataFrame:
         """Return the pairs as a DataFrame."""
         pairs_str = "Pairs"
@@ -495,7 +708,11 @@ class Pairs:
     @property
     def dates(self) -> Acquisition:
         """The sorted dates array of all pairs in type of np.datetime64[D]."""
-        return Acquisition(pd.to_datetime(self._dates))
+        return Acquisition(pd.to_datetime(self._current_dates()))
+
+    def _current_dates(self) -> np.ndarray:
+        """Return the acquisition axis for the current pair values."""
+        return np.unique(self._values)
 
     @property
     def days(self) -> DaySpan:
@@ -826,9 +1043,20 @@ class Pairs:
         frame["days"] = self.days
         return frame
 
-    def to_xarray(self) -> xr.Variable:
-        """Return the pairs as a xarray DataArray."""
-        return xr.Variable(dims=["pairs", "primary-secondary"], data=self._values)
+    def to_xarray(self) -> xr.DataArray:
+        """Return a detached native xarray DataArray with pair coordinates."""
+        values = self._values.copy()
+        return xr.DataArray(
+            values,
+            dims=("pairs", "primary-secondary"),
+            coords={
+                "pairs": self.to_names(),
+                "primary-secondary": ["primary", "secondary"],
+                "primary": ("pairs", values[:, 0].copy()),
+                "secondary": ("pairs", values[:, 1].copy()),
+                "days": ("pairs", np.asarray(self.days).copy()),
+            },
+        )
 
     def build_triplet_loops(self) -> TripletLoops:
         """Return all possible triplet loops from the pairs."""
@@ -1356,19 +1584,23 @@ def normalize_pair_selection(
 
     """
     scalar = isinstance(value, Pair | str)
-    requested = (
-        value.names.tolist()
-        if isinstance(value, Pairs)
-        else [value]
-        if scalar
-        else list(value)
-    )
+    if isinstance(value, Pairs):
+        normalized = Pairs(value.values, sort=False)
+        if unique and len(set(normalized.names)) != len(normalized):
+            message = "pair graph requires unique pair edges"
+            logger.error(message)
+            raise ValueError(message)
+        return normalized, False
+    requested = [value] if scalar else list(value)
     names = []
+    values = []
     for item in requested:
         if isinstance(item, Pair):
-            name = item.name
+            parsed = Pair(item.values)
+            name = parsed.name
         elif isinstance(item, str):
-            name = Pair.from_name(item).name
+            parsed = Pair.from_name(item)
+            name = parsed.name
             if name != item:
                 message = f"pair label must be canonical: {item!r}"
                 logger.error(message)
@@ -1378,8 +1610,9 @@ def normalize_pair_selection(
             logger.error(message)
             raise TypeError(message)
         names.append(name)
+        values.append(parsed.values)
     if unique and len(set(names)) != len(names):
         message = "pair graph requires unique pair edges"
         logger.error(message)
         raise ValueError(message)
-    return Pairs.from_names(names), scalar
+    return Pairs(values, sort=False), scalar

@@ -92,6 +92,36 @@ primary/secondary order, including after selection or reopening. Look list
 selection preserves requested look order. Construct one look with
 ``Look(5, 1)`` and a collection with ``Looks([(5, 1)])``.
 
+Standalone Pairs selection
+--------------------------
+
+Standalone ``Pairs`` selects pair rows by label or position. Both methods
+always return a ``Pairs``, even for a scalar or an empty result::
+
+   pairs = Pairs.from_names([
+       "20200101_20200113", "20200113_20200125", "20200101_20200125"
+   ])
+   pairs.sel(pairs="20200101_20200113")
+   pairs.isel(pairs=[2, 0])  # preserves requested order
+   pairs.sel(dates=["20200101", "20200113"])  # only 20200101_20200113
+   pairs.sel(dates=slice(None, "20200113"))  # includes January 13
+   pairs.isel(dates=slice(1, 3))  # Python positional slice
+   pairs.isel(dates=pairs.dates.year == 2020)
+
+A row is retained when both acquisition dates are selected. The date axis
+consists of sorted unique acquisition dates, so a single selected date
+generally yields no pairs. The legacy ``pairs["20200113"]`` instead finds
+rows incident to that date. When both ``pairs=`` and ``dates=`` are provided,
+both selectors refer to the original axes. Their results are intersected, and
+pair selection determines the output order and multiplicity.
+
+Use ``pairs.to_xarray()`` for a detached native xarray DataArray with dimensions
+``pairs`` and ``primary-secondary``, plus ``primary``, ``secondary`` and
+``days`` coordinates. The ``pairs`` coordinate contains pair-name strings::
+
+   array = pairs.to_xarray()
+   print(array.coords["days"])
+
 Publish and update named products
 ---------------------------------
 

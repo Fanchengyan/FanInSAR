@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Iterable, Mapping
+from typing import TYPE_CHECKING, Any, overload
 
 import numpy as np
 import pandas as pd
@@ -10,11 +11,15 @@ import xarray as xr
 from xarray.core.indexes import PandasIndex
 from xarray.core.indexing import IndexSelResult
 
-from faninsar.core.pair import Pairs, normalize_pair_selection
+from faninsar.core.pair import Pair, Pairs, PositionSelector
 from faninsar.core.sar_tools import Look, Looks, normalize_look_selection
 from faninsar.logging import setup_logger
 
+if TYPE_CHECKING:
+    from datetime import date
+
 logger = setup_logger(__name__)
+_UNSET = object()
 
 
 class BoundPairs(Pairs, xr.Index):
@@ -71,8 +76,43 @@ class BoundPairs(Pairs, xr.Index):
         """Return the pandas projection."""
         return self._pd.to_pandas_index().copy()
 
-    def isel(self, indexers: Any) -> BoundPairs:
-        """Return the index for selected positions."""
+    def _pair_name_index(self) -> pd.Index:
+        """Reuse the immutable pandas index to resolve pair labels."""
+        return self._pd.index
+
+    def _current_dates(self) -> np.ndarray:
+        """Reuse the immutable acquisition axis of the bound index."""
+        return self._dates
+
+    @overload
+    def isel(self, indexers: Mapping[Any, Any]) -> BoundPairs: ...
+
+    @overload
+    def isel(
+        self,
+        *,
+        pairs: PositionSelector | None = None,
+        dates: PositionSelector | None = None,
+    ) -> Pairs: ...
+
+    def isel(
+        self, indexers: Any = _UNSET, *, pairs: Any = _UNSET, dates: Any = _UNSET
+    ) -> Pairs | BoundPairs:
+        """Select a detached collection or resolve xarray index positions."""
+        if indexers is _UNSET:
+            return Pairs.isel(
+                self,
+                pairs=None if pairs is _UNSET else pairs,
+                dates=None if dates is _UNSET else dates,
+            )
+        if pairs is not _UNSET or dates is not _UNSET:
+            message = "cannot combine xarray indexers with pair or date selectors"
+            logger.error(message)
+            raise TypeError(message)
+        if not isinstance(indexers, Mapping):
+            message = "xarray indexers must be a mapping"
+            logger.error(message)
+            raise TypeError(message)
         if "pairs" not in indexers:
             return self
         index = indexers["pairs"]
@@ -83,45 +123,64 @@ class BoundPairs(Pairs, xr.Index):
         result = np.asarray(self.names[index])
         return type(self)(np.atleast_1d(result), result.ndim == 0)
 
+    @overload
     def sel(
-        self, labels: Any, method: Any = None, tolerance: Any = None
-    ) -> IndexSelResult:
-        """Resolve literal or domain pair labels in requested order."""
+        self,
+        labels: Mapping[Any, Any],
+        method: Any = None,
+        tolerance: Any = None,
+    ) -> IndexSelResult: ...
+
+    @overload
+    def sel(
+        self,
+        *,
+        pairs: Pair | Pairs | str | Iterable[Pair | str] | slice | None = None,
+        dates: str
+        | date
+        | np.datetime64
+        | Iterable[str | date | np.datetime64]
+        | slice
+        | None = None,
+    ) -> Pairs: ...
+
+    def sel(
+        self,
+        labels: Any = _UNSET,
+        method: Any = None,
+        tolerance: Any = None,
+        *,
+        pairs: Any = _UNSET,
+        dates: Any = _UNSET,
+    ) -> Pairs | IndexSelResult:
+        """Select a detached collection or resolve xarray index labels."""
         if method is not None or tolerance is not None:
             message = "pair selection supports exact labels only"
             logger.error(message)
             raise ValueError(message)
+        if labels is _UNSET:
+            return Pairs.sel(
+                self,
+                pairs=None if pairs is _UNSET else pairs,
+                dates=None if dates is _UNSET else dates,
+            )
+        if pairs is not _UNSET or dates is not _UNSET:
+            message = "cannot combine xarray labels with pair or date selectors"
+            logger.error(message)
+            raise TypeError(message)
+        if not isinstance(labels, Mapping):
+            message = "xarray labels must be a mapping"
+            logger.error(message)
+            raise TypeError(message)
         selector = labels["pairs"]
-        if isinstance(selector, slice):
-            if self._scalar:
-                raise KeyError(selector)
-            start = (
-                normalize_pair_selection(selector.start)[0].names[0]
-                if selector.start is not None
-                else None
-            )
-            stop = (
-                normalize_pair_selection(selector.stop)[0].names[0]
-                if selector.stop is not None
-                else None
-            )
-            positions = self.to_pandas_index().slice_indexer(start, stop, selector.step)
-            return IndexSelResult({"pairs": positions})
-        requested, scalar = normalize_pair_selection(selector)
-        names = requested.names.tolist()
+        if self._scalar and isinstance(selector, slice):
+            raise KeyError(selector)
+        positions = self._pair_label_indexer(selector)
         if self._scalar:
-            if scalar and names == [self.names[0]]:
+            if isinstance(positions, (int, np.integer)):
                 return IndexSelResult({})
             raise KeyError(selector)
-        positions = []
-        for name in names:
-            matches = np.flatnonzero(self.names == name).tolist()
-            if not matches:
-                raise KeyError(name)
-            positions.extend(matches)
-        if scalar and len(positions) == 1:
-            return IndexSelResult({"pairs": positions[0]})
-        return IndexSelResult({"pairs": np.asarray(positions, dtype=np.intp)})
+        return IndexSelResult({"pairs": positions})
 
     def equals(self, other: Any, *, exclude: Any = None) -> bool:
         """Compare index values and dimensionality."""

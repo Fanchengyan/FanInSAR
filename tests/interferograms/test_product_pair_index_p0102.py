@@ -53,6 +53,33 @@ def test_pair_selection_orders_complete_rows_and_preserves_identity() -> None:
         ds.sel(pairs="20210101_20210113")
 
 
+def test_bound_pair_collection_selection_and_index_protocol() -> None:
+    """Collection calls return pairs while dataset calls retain xarray semantics."""
+    ds = product()
+    bound = ds.pairs
+    assert bound is ds.xindexes["pairs"]
+    selected = bound.sel(pairs=[C, A], dates=["2020-01-01", "2020-01-13"])
+    assert type(selected) is Pairs
+    assert selected.names.tolist() == [A]
+    assert bound.isel(pairs=[2, 0], dates=[0, 1]).names.tolist() == [A]
+    assert bound.sel(pairs=B).names.tolist() == [B]
+    assert bound.isel(pairs=1).names.tolist() == [B]
+    assert bound.sel(labels={"pairs": B}).dim_indexers == {"pairs": 1}
+    assert bound.isel(indexers={"pairs": [2, 0]}).names.tolist() == [C, A]
+    with pytest.raises(TypeError):
+        bound.sel({"pairs": A}, dates=["2020-01-01"])
+    with pytest.raises(TypeError):
+        bound.isel({"pairs": [0]}, pairs=[0])
+    with pytest.raises(TypeError):
+        bound.sel(A)
+    with pytest.raises(TypeError):
+        bound.isel([0])
+    view = ds.sel(pairs=[C, A])
+    assert view.pairs is view.xindexes["pairs"]
+    assert view.v.valid_mask.values.tolist() == [True, True]
+    assert ds.sel(pairs=B).sel(pairs=B).v.item() == 2
+
+
 def test_pair_sortedness_is_derived_and_selection_preserves_rows() -> None:
     """Sortedness reflects current values, including duplicates and mutations."""
     assert Pairs.from_names([]).is_sorted
