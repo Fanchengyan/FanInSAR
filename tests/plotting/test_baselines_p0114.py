@@ -13,6 +13,8 @@ from faninsar import Baselines, Pairs
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
+    import pytest
+
 
 def test_selected_union_nodes_and_custom_pair_order() -> None:
     """Only selected endpoints appear, and retained data follows input order."""
@@ -191,3 +193,106 @@ def test_reusable_iterable_pair_values() -> None:
     result = baseline.plot(pairs, Values(), cmap="viridis")
     np.testing.assert_array_equal(result.pairs_collection.get_array(), [0.2, 0.8])
     plt.close(result.fig)
+
+
+def test_plot_uses_current_pair_values_without_scalar_iteration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Plot current endpoints in order without constructing one Pair per edge."""
+    from matplotlib.dates import date2num
+
+    dates = pd.date_range("2020-01-01", periods=5)
+    baseline = Baselines(dates, np.array([0, 1, 2, 3, 4]))
+    pairs = Pairs.from_names(["20200101_20200102", "20200102_20200103"])
+    pairs.values[0] = np.array(["2020-01-03", "2020-01-05"], dtype="datetime64[D]")
+
+    def no_iteration(_self: Pairs) -> None:
+        message = "plot must process pair arrays in batches"
+        raise AssertionError(message)
+
+    monkeypatch.setattr(Pairs, "__iter__", no_iteration)
+    result = baseline.plot(pairs, "spatial", cmap="viridis")
+    np.testing.assert_array_equal(result.pairs_collection.get_array(), [2, 1])
+    segments = result.pairs_collection.get_segments()
+    np.testing.assert_allclose(
+        segments[0], [[date2num(dates[2]), 2], [date2num(dates[4]), 4]]
+    )
+    np.testing.assert_allclose(
+        segments[1], [[date2num(dates[1]), 1], [date2num(dates[2]), 2]]
+    )
+    plt.close(result.fig)
+
+
+def test_conflicting_duplicate_values_fail_before_missing_endpoint_filter() -> None:
+    """Missing measurements do not hide conflicting custom edge values."""
+    import pytest
+
+    dates = pd.date_range("2020-01-01", periods=2)
+    baseline = Baselines(dates, np.array([0, np.nan]))
+    pairs = Pairs(
+        np.array([["2020-01-01", "2020-01-02"]] * 2, dtype="datetime64[D]"),
+        sort=False,
+    )
+    with pytest.raises(ValueError, match="Conflicting values"):
+        baseline.plot(pairs, [0.1, 0.2])
+
+
+def test_mutated_reversed_endpoints_preserve_coordinate_semantics() -> None:
+    """Reversed mutable rows still plot earlier to later and cover intervals."""
+    from matplotlib.dates import date2num
+
+    dates = pd.date_range("2020-01-01", periods=4)
+    baseline = Baselines(dates, np.array([0, 1, 4, 9]))
+    pairs = Pairs.from_names(["20200101_20200103"])
+    pairs.values[0] = pairs.values[0, ::-1]
+    removed = Pairs.from_names(["20200102_20200104"])
+    result = baseline.plot(pairs, "spatial", pairs_removed=removed, cmap="viridis")
+    np.testing.assert_array_equal(result.pairs_collection.get_array(), [4])
+    np.testing.assert_allclose(
+        result.pairs_collection.get_segments()[0],
+        [[date2num(dates[0]), 0], [date2num(dates[2]), 4]],
+    )
+    assert [line[0, 0] for line in result.gaps_lines.get_segments()] == [
+        date2num(dates[3])
+    ]
+    plt.close(result.fig)
+    result = baseline.plot(pairs, cmap="viridis")
+    np.testing.assert_array_equal(result.pairs_collection.get_array(), [-2])
+    plt.close(result.fig)
+
+
+def test_removed_edges_batch_preserves_individual_datetime_lines(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Batch removed edges while preserving individual editable date lines."""
+    from matplotlib.dates import date2num
+
+    dates = pd.date_range("2020-01-01", periods=4)
+    baseline = Baselines(dates, np.arange(4))
+    removed = Pairs.from_names(["20200101_20200103", "20200102_20200104"])
+    fig, ax = plt.subplots()
+    original_plot = ax.plot
+    shapes = []
+
+    def capture_plot(x: np.ndarray, y: np.ndarray, **kwargs: object) -> list:
+        shapes.append((x.shape, y.shape))
+        return original_plot(x, y, **kwargs)
+
+    monkeypatch.setattr(ax, "plot", capture_plot)
+    result = baseline.plot(Pairs([]), removed, ax, plot_gaps=False, legend=False)
+    assert shapes == [((2, 2), (2, 2))]
+    for line, row in zip(result.pairs_removed_lines, removed.values, strict=True):
+        assert line.get_xdata().dtype == object
+        assert isinstance(line.get_xdata()[0], pd.Timestamp)
+        np.testing.assert_array_equal(
+            line.get_xdata(), pd.DatetimeIndex(row).to_numpy(dtype=object)
+        )
+        np.testing.assert_array_equal(line.get_ydata(), baseline.series.loc[row])
+        assert line.get_color() == "r"
+        assert line.get_linestyle() == "--"
+    result.pairs_removed_lines[0].set_color("green")
+    assert result.pairs_removed_lines[1].get_color() == "r"
+    lower, upper = date2num(dates[[0, -1]])
+    margin = (upper - lower) * ax.margins()[0]
+    np.testing.assert_allclose(ax.get_xlim(), [lower - margin, upper + margin])
+    plt.close(fig)

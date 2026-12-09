@@ -26,8 +26,54 @@ if TYPE_CHECKING:
     from matplotlib.figure import Figure, SubFigure
     from matplotlib.legend import Legend
 
-    from faninsar.core.pair import Pair, Pairs
+    from faninsar.core.pair import Pairs
     from faninsar.plotting.colorbar import HistColorbar
+
+
+def _select_plot_edges(
+    all_rows: np.ndarray,
+    endpoints: np.ndarray,
+    measured: np.ndarray,
+    values: np.ndarray,
+    *,
+    custom: bool,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Select first occurrences of measured retained and removed edges."""
+    pair_count = len(values)
+    _, first, inverse = np.unique(
+        all_rows, axis=0, return_index=True, return_inverse=True
+    )
+    inverse = inverse.ravel()
+    pair_ids = inverse[:pair_count]
+    removed_ids = inverse[pair_count:]
+    is_removed = np.isin(pair_ids, removed_ids)
+    first_pair = first[pair_ids]
+    if custom:
+        first_values = values[first_pair]
+        same = (values == first_values) | (np.isnan(values) & np.isnan(first_values))
+        conflict = np.flatnonzero(~is_removed & ~same)
+        if len(conflict):
+            row = all_rows[conflict[0]]
+            name = "_".join(str(date).replace("-", "") for date in row)
+            reject(
+                f"Conflicting values for pair {name}; "
+                "deduplicate pairs and corresponding data together",
+                ValueError,
+                logger=logger,
+            )
+    pair_endpoints = endpoints[:pair_count]
+    retained_mask = (
+        ~is_removed
+        & (np.arange(pair_count) == first_pair)
+        & measured[pair_endpoints].all(axis=1)
+    )
+    removed_endpoints = endpoints[pair_count:]
+    removed_mask = np.zeros(len(removed_ids), dtype=bool)
+    if len(removed_ids):
+        _, removed_first = np.unique(removed_ids, return_index=True)
+        removed_mask[removed_first] = True
+        removed_mask &= measured[removed_endpoints].all(axis=1)
+    return retained_mask, removed_mask
 
 
 class Baselines:
@@ -244,7 +290,7 @@ class Baselines:
 
     def _create_pairs_collection(
         self,
-        pairs: Pairs,
+        segments: np.ndarray,
         values: np.ndarray,
         label: str,
         cmap: str | None,
@@ -254,16 +300,7 @@ class Baselines:
     ) -> tuple[LineCollection, HistColorbar | None]:
         """Create the retained edge collection and optional histogram colorbar."""
         from matplotlib.collections import LineCollection
-        from matplotlib.dates import date2num
 
-        series = self.series
-        segments = [
-            [
-                [date2num(p.primary), series[p.primary]],
-                [date2num(p.secondary), series[p.secondary]],
-            ]
-            for p in pairs
-        ]
         finite = np.isfinite(values)
         if cmap is None or not finite.any():
             color = "tab:blue" if cmap is None else "0.5"
@@ -293,18 +330,21 @@ class Baselines:
         return collection, colorbar
 
     def _plot_gaps(
-        self, dates: pd.DatetimeIndex, retained: Pairs, ax: Axes
+        self,
+        dates: pd.DatetimeIndex,
+        retained: np.ndarray,
+        values: np.ndarray,
+        ax: Axes,
     ) -> LineCollection | None:
         """Plot uncovered intervals on the complete selected date axis."""
         if len(dates) < 2:
             return None
         coverage_delta = np.zeros(len(dates), dtype=int)
-        starts = dates.searchsorted(retained.primary)
-        ends = dates.searchsorted(retained.secondary)
+        starts = retained[:, 0]
+        ends = retained[:, 1]
         np.add.at(coverage_delta, starts, 1)
         np.add.at(coverage_delta, ends, -1)
         gaps = dates[1:][np.cumsum(coverage_delta[:-1]) == 0]
-        values = self.series.reindex(dates).to_numpy()
         values = values[np.isfinite(values)]
         if not len(gaps) or not len(values):
             return None
@@ -476,7 +516,15 @@ class Baselines:
         if pairs_removed is not None and not isinstance(pairs_removed, Pairs):
             reject("pairs_removed must be a Pairs collection", TypeError, logger=logger)
 
-        series = self.series
+        pair_rows = pairs.values
+        removed_rows = (
+            pairs_removed.values if pairs_removed is not None else pair_rows[:0]
+        )
+        all_rows = np.concatenate((pair_rows, removed_rows))
+        date_values = np.unique(all_rows)
+        dates = pd.DatetimeIndex(date_values)
+        endpoints = np.sort(np.searchsorted(date_values, all_rows), axis=1)
+        date_baselines = self.series.reindex(dates).to_numpy()
         custom = data is not None and not isinstance(data, str)
         if custom:
             attrs = getattr(data, "attrs", {})
@@ -521,11 +569,10 @@ class Baselines:
             values = np.asarray(pairs.days.data, dtype=float)
             label = "Temporal baseline (days)"
         elif data == "spatial":
-            values = np.array(
-                [
-                    series.get(p.secondary, np.nan) - series.get(p.primary, np.nan)
-                    for p in pairs
-                ],
+            pair_endpoints = endpoints[: len(pair_rows)]
+            values = np.asarray(
+                date_baselines[pair_endpoints[:, 1]]
+                - date_baselines[pair_endpoints[:, 0]],
                 dtype=float,
             )
             label = "Perpendicular baseline (m)"
@@ -536,69 +583,49 @@ class Baselines:
                 logger=logger,
             )
 
-        removed_by_name = (
-            {}
-            if pairs_removed is None
-            else dict(zip(pairs_removed.to_names(), pairs_removed, strict=True))
+        measured = np.isfinite(date_baselines)
+        retain_mask, removed_mask = _select_plot_edges(
+            all_rows, endpoints, measured, values, custom=custom
         )
-        retained_by_name = {}
-        for name, pair, value in zip(pairs.to_names(), pairs, values, strict=True):
-            if name in removed_by_name:
-                continue
-            if name in retained_by_name:
-                previous = retained_by_name[name][1]
-                if custom and not (
-                    value == previous or (np.isnan(value) and np.isnan(previous))
-                ):
-                    reject(
-                        f"Conflicting values for pair {name}; "
-                        "deduplicate pairs and corresponding data together",
-                        ValueError,
-                        logger=logger,
-                    )
-                continue
-            retained_by_name[name] = (pair, value)
-
-        all_pairs = list(pairs) + list(removed_by_name.values())
-        dates = pd.DatetimeIndex(
-            sorted({date for p in all_pairs for date in (p.primary, p.secondary)})
-        )
-        available = series[np.isfinite(self.values)]
-
-        def measured(pair: Pair) -> bool:
-            return pair.primary in available.index and pair.secondary in available.index
-
-        retained = [(p, value) for p, value in retained_by_name.values() if measured(p)]
-        pairs_valid = Pairs([p.values for p, _ in retained], sort=False)
-        retained_values = np.array([value for _, value in retained], dtype=float)
-        removed = [p for p in removed_by_name.values() if measured(p)]
+        pair_endpoints = endpoints[: len(pair_rows)]
+        retained = pair_endpoints[retain_mask]
+        retained_values = values[retain_mask]
+        removed_endpoints = endpoints[len(pair_rows) :]
+        removed = removed_endpoints[removed_mask]
         if ax is None:
             ax = new_figure(figsize=figsize).subplots()
 
         pairs_collection = None
         colorbar = None
-        if len(pairs_valid):
+        if len(retained):
+            from matplotlib.dates import date2num
+
+            date_numbers = date2num(date_values)
+            segments = np.stack(
+                (date_numbers[retained], date_baselines[retained]), axis=-1
+            )
             pairs_collection, colorbar = self._create_pairs_collection(
-                pairs_valid,
+                segments,
                 retained_values,
                 label,
                 cmap,
                 ax,
                 temporal=not custom and data != "spatial",
             )
-        pairs_removed_lines = [
+        pairs_removed_lines = (
             ax.plot(
-                [pair.primary, pair.secondary],
-                [available[pair.primary], available[pair.secondary]],
+                dates.to_numpy(dtype=object)[removed].T,
+                date_baselines[removed].T,
                 c="r",
                 ls="--",
-            )[0]
-            for pair in removed
-        ]
-        node_dates = dates[dates.isin(available.index)]
+            )
+            if len(removed)
+            else []
+        )
+        node_dates = dates[measured]
         acq_collection = ax.scatter(
             node_dates,
-            available.reindex(node_dates),
+            date_baselines[measured],
             c="tab:blue",
             marker="o",
             ls="",
@@ -607,7 +634,7 @@ class Baselines:
         )
         gaps_lines = None
         if plot_gaps:
-            gaps_lines = self._plot_gaps(dates, pairs_valid, ax)
+            gaps_lines = self._plot_gaps(dates, retained, date_baselines, ax)
 
         # Set default labels, can be changed by returned BaselinePlotResult
         ax.set_xlabel("Acquisition date")
