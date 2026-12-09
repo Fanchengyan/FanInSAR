@@ -149,6 +149,55 @@ def search(index: StacIndex, request: SearchRequest) -> SearchPage:
     )
 
 
+def browse_collection(
+    index: StacIndex, collection_id: str, limit: int | None, token: str | None = None
+) -> SearchPage:
+    """Browse a collection with the same ordering and generation-bound cursors.
+
+    Parameters
+    ----------
+    index : StacIndex
+        Immutable index generation to search.
+    collection_id : str
+        Identifier of the real Collection.
+    limit : int or None
+        Positive page size, or ``None`` for all matching Items.
+    token : str or None, optional
+        Cursor issued for this Collection, limit, and generation.
+
+    Returns
+    -------
+    SearchPage
+        Ordered records, match count, and optional next cursor.
+
+    Raises
+    ------
+    StacSearchError
+        If the Collection, limit, or cursor is invalid.
+
+    """
+    request = SearchRequest(collections=(collection_id,))
+    filters = _validate(index, request)
+    if limit is not None and (
+        isinstance(limit, bool) or not isinstance(limit, int) or limit < 1
+    ):
+        _reject("browse limit must be a positive integer")
+    matched = _match(index, filters)
+    size = limit if limit is not None else max(1, len(matched))
+    fingerprint = _fingerprint(filters, size)
+    offset = (
+        _decode_token(token, index.generation, fingerprint) if token is not None else 0
+    )
+    page = matched[offset : offset + size]
+    next_offset = offset + len(page)
+    next_token = (
+        _encode_token(index.generation, next_offset, fingerprint)
+        if next_offset < len(matched)
+        else None
+    )
+    return SearchPage(tuple(page), len(matched), next_token)
+
+
 def _validate(index: StacIndex, request: SearchRequest) -> _Filters:
     """Validate all request filters and return their normalized form."""
     if request.bbox is not None and request.intersects is not None:

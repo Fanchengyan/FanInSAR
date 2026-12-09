@@ -27,7 +27,7 @@ from datetime import UTC, date, datetime
 from email.utils import formatdate, parsedate_to_datetime
 from importlib import import_module
 from pathlib import Path
-from typing import Any, Self
+from typing import Any, Literal, Self
 from urllib.parse import quote, unquote, urlencode
 
 from faninsar.io.stac import browse
@@ -115,6 +115,7 @@ _RADAR_KEY: Any = None
 _STACK_KEY: Any = None
 _DERIVED_SEMAPHORE_KEY: Any = None
 _DERIVED_LOCKS_KEY: Any = None
+_BROWSE_PAGE_SIZE_KEY: Any = None
 _SERVICE_KEY: Any = None
 
 
@@ -123,6 +124,7 @@ def _initialize_app_keys(web: Any) -> None:
     global _APP_KEYS_READY, _WEB_KEY, _IO_KEY, _STATE_KEY, _WORK_DIR_KEY  # noqa: PLW0603
     global _BASE_URL_KEY, _GEOREF_KEY, _RADAR_KEY, _STACK_KEY  # noqa: PLW0603
     global _DERIVED_SEMAPHORE_KEY, _DERIVED_LOCKS_KEY, _SERVICE_KEY  # noqa: PLW0603
+    global _BROWSE_PAGE_SIZE_KEY  # noqa: PLW0603
     with _APP_KEYS_LOCK:
         if _APP_KEYS_READY:
             return
@@ -136,6 +138,7 @@ def _initialize_app_keys(web: Any) -> None:
         _STACK_KEY = web.AppKey("faninsar:stac:stack")
         _DERIVED_SEMAPHORE_KEY = web.AppKey("faninsar:stac:derived-semaphore")
         _DERIVED_LOCKS_KEY = web.AppKey("faninsar:stac:derived-locks")
+        _BROWSE_PAGE_SIZE_KEY = web.AppKey("faninsar:stac:browse-page-size")
         _SERVICE_KEY = web.AppKey("faninsar:stac:service")
         _APP_KEYS_READY = True
 
@@ -261,6 +264,7 @@ class _ServiceRegistration:
     key: tuple[str, int]
     work_dir: Path
     persist_catalog: bool
+    page_size: int | Literal["all"] = _BROWSE_PAGE_SIZE
     lifecycle: str = _LIFECYCLE_STARTING
     service: StackStacService | None = None
     error: BaseException | None = None
@@ -316,6 +320,7 @@ def _log_reuse(
     service: StackStacService,
     work_root: Path,
     persist_catalog: bool,
+    page_size: int | Literal["all"],
 ) -> None:
     """Report a reused handle and any persistence-mode mismatch."""
     logger.info(
@@ -329,6 +334,12 @@ def _log_reuse(
             "stop and restart it to change catalog persistence",
             registration.persist_catalog,
         )
+    if registration.page_size != page_size:
+        logger.info(
+            "the reused STAC service keeps its original page_size=%s; "
+            "stop and restart it to change collection browsing",
+            registration.page_size,
+        )
 
 
 def _reserve_start(
@@ -336,6 +347,7 @@ def _reserve_start(
     host: str,
     port: int,
     persist_catalog: bool,
+    page_size: int | Literal["all"],
 ) -> _StartDecision:
     """Reserve this endpoint, wait for a peer, or return a live handle.
 
@@ -356,6 +368,7 @@ def _reserve_start(
                     key=key,
                     work_dir=work_root,
                     persist_catalog=persist_catalog,
+                    page_size=page_size,
                 )
                 _SERVICE_REGISTRY[key] = registration
                 return _StartDecision(registration=registration)
@@ -363,7 +376,7 @@ def _reserve_start(
             if service is not None:
                 if registration.work_dir != work_root:
                     raise _busy_endpoint_error(work_root, host, port, registration)
-                _log_reuse(registration, service, work_root, persist_catalog)
+                _log_reuse(registration, service, work_root, persist_catalog, page_size)
                 return _StartDecision(service=service)
             if registration.lifecycle in {
                 _LIFECYCLE_STARTING,
@@ -380,6 +393,7 @@ def _reserve_start(
                 )
                 registration.work_dir = work_root
                 registration.persist_catalog = persist_catalog
+                registration.page_size = page_size
                 registration.lifecycle = _LIFECYCLE_STARTING
                 registration.service = None
                 registration.error = None
@@ -1834,11 +1848,16 @@ def _render_http_collection(
             link["href"] = base_url + _collection_browse_parent(
                 request, index, collection.family
             )
-    query = urlencode({"collections": collection_id, "limit": _BROWSE_PAGE_SIZE})
+    page_size = request.app[_BROWSE_PAGE_SIZE_KEY]
+    if page_size == "all" or page_size > _BROWSE_PAGE_SIZE:
+        href = f"{base_url}/browse/collections/{quote(collection_id, safe='')}/items"
+    else:
+        query = urlencode({"collections": collection_id, "limit": page_size})
+        href = f"{base_url}/search?{query}"
     document["links"].append(
         {
             "rel": "items",
-            "href": f"{base_url}/search?{query}",
+            "href": href,
             "type": _GEOJSON_MEDIA_TYPE,
         }
     )
@@ -2408,6 +2427,70 @@ async def _search(request: Any) -> Any:
         "links": links,
     }
     return _json_response(web, document, media_type=_GEOJSON_MEDIA_TYPE)
+
+
+async def _browse_collection_items(request: Any) -> Any:
+    """Serve a configured large Collection page without changing Item Search."""
+    from faninsar.io.stac.search import browse_collection
+
+    if any(key != "token" for key in request.query):
+        raise _ApiError(400, "InvalidParameter", "unsupported browse parameter")
+    token = _single_query(request, "token")
+    index = request.app[_STATE_KEY].snapshot()
+    collection_id = request.match_info["collection_id"]
+    configured = request.app[_BROWSE_PAGE_SIZE_KEY]
+    limit = None if configured == "all" else configured
+    base_url = request.app[_BASE_URL_KEY]
+    path = f"/browse/collections/{quote(collection_id, safe='')}/items"
+
+    def render_page() -> str:
+        page = browse_collection(index, collection_id, limit, token)
+        features = [
+            _render_http_item(
+                request,
+                record,
+                f"/items/{quote(str(record.public_id), safe='')}",
+                index=index,
+            )
+            for record in page.items
+        ]
+        query = f"?{urlencode({'token': token})}" if token else ""
+        links = [
+            {
+                "rel": "self",
+                "href": base_url + path + query,
+                "type": _GEOJSON_MEDIA_TYPE,
+            }
+        ]
+        if page.next_token:
+            links.append(
+                {
+                    "rel": "next",
+                    "href": base_url
+                    + path
+                    + "?"
+                    + urlencode({"token": page.next_token}),
+                    "type": _GEOJSON_MEDIA_TYPE,
+                }
+            )
+        document = {
+            "type": "FeatureCollection",
+            "stac_version": "1.0.0",
+            "features": features,
+            "numberReturned": len(features),
+            "links": links,
+        }
+        if page.next_token:
+            document["numberMatched"] = page.number_matched
+        return _strict_dumps(document)
+
+    try:
+        body = await asyncio.to_thread(render_page)
+    except request.app[_IO_KEY].search_error as error:
+        raise _ApiError(400, "InvalidParameter", str(error)) from error
+    if request.app[_STATE_KEY].snapshot() is not index:
+        raise _ApiError(409, "Conflict", "catalog changed while rendering the page")
+    return request.app[_WEB_KEY].Response(text=body, content_type=_GEOJSON_MEDIA_TYPE)
 
 
 def _cache_headers(etag: str, modified: float) -> dict[str, str]:
@@ -3326,6 +3409,7 @@ def _create_app(
     work_dir: Path,
     base_url: str,
     stack: Any = None,
+    page_size: int | Literal["all"] = _BROWSE_PAGE_SIZE,
 ) -> Any:
     """Build the aiohttp application for one index holder."""
     _initialize_app_keys(web)
@@ -3336,6 +3420,7 @@ def _create_app(
     app[_WORK_DIR_KEY] = work_dir
     app[_BASE_URL_KEY] = base_url
     app[_STACK_KEY] = stack
+    app[_BROWSE_PAGE_SIZE_KEY] = page_size
     app[_SERVICE_KEY] = [None]
     app[_DERIVED_SEMAPHORE_KEY] = asyncio.Semaphore(4)
     app[_DERIVED_LOCKS_KEY] = tuple(asyncio.Lock() for _ in range(64))
@@ -3364,6 +3449,9 @@ def _create_app(
     app.router.add_get("/browse/{view}/catalog.json", _browse_branch)
     app.router.add_get("/browse/{view}/families/{family}.json", _browse_family)
     app.router.add_get("/browse/{view}/items/{public_id}", _browse_item)
+    app.router.add_get(
+        "/browse/collections/{collection_id}/items", _browse_collection_items
+    )
     app.router.add_get("/catalogs/{family}.json", _family_catalog)
     app.router.add_get("/collections", _collections)
     app.router.add_get("/collections/{collection_id}", _collection)
@@ -4360,6 +4448,7 @@ def start_stac_service(
     host: str = "127.0.0.1",
     port: int = 8000,
     persist_catalog: bool = True,
+    page_size: int | Literal["all"] = _BROWSE_PAGE_SIZE,
     stack: Any = None,
 ) -> StackStacService:
     """Start the read-only Stack STAC service and return its handle.
@@ -4385,6 +4474,8 @@ def start_stac_service(
         Bind port; ``0`` selects an ephemeral port.
     persist_catalog : bool, optional
         Write derived portable catalogs at startup and refresh.
+    page_size : int or "all", optional
+        Collection browser page size; defaults to 20.
 
     stack : Stack or None, optional
         Prepared Stack providing a qualified read-only geographic context.
@@ -4408,6 +4499,12 @@ def start_stac_service(
     if not isinstance(persist_catalog, bool):
         msg = "persist_catalog must be a bool"
         raise TypeError(msg)
+    if page_size != "all" and (
+        isinstance(page_size, bool) or not isinstance(page_size, int) or page_size < 1
+    ):
+        msg = "page_size must be a positive integer or 'all'"
+        logger.error("Invalid STAC browser page size: %r", page_size)
+        raise ValueError(msg)
     _validate_port(port)
     if not isinstance(host, str) or not host.strip():
         msg = "host must be a non-empty string"
@@ -4416,7 +4513,7 @@ def start_stac_service(
     decision = (
         _StartDecision()
         if port == 0
-        else _reserve_start(work_root, host, port, persist_catalog)
+        else _reserve_start(work_root, host, port, persist_catalog, page_size)
     )
     if decision.service is not None:
         return decision.service
@@ -4459,9 +4556,10 @@ def start_stac_service(
                 key=_service_key(host, assigned),
                 work_dir=work_root,
                 persist_catalog=persist_catalog,
+                page_size=page_size,
             )
         state = _IndexState(index, work_root)
-        app = _create_app(web, io, state, work_root, base_url, stack)
+        app = _create_app(web, io, state, work_root, base_url, stack, page_size)
         runtime = _ServerRuntime(web, app, sock)
         runtime.start()
         persistence = _persist(

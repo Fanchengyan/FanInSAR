@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from typing import Literal
 
 
 def _port_number(value: str) -> int:
@@ -17,6 +18,21 @@ def _port_number(value: str) -> int:
         message = "port must be between 0 and 65535"
         raise argparse.ArgumentTypeError(message)
     return port
+
+
+def _browse_page_size(value: str) -> int | Literal["all"]:
+    """Parse a positive browse page size or the literal ``all``."""
+    if value == "all":
+        return "all"
+    try:
+        size = int(value)
+    except ValueError as error:
+        message = "page size must be a positive integer or 'all'"
+        raise argparse.ArgumentTypeError(message) from error
+    if size <= 0:
+        message = "page size must be a positive integer or 'all'"
+        raise argparse.ArgumentTypeError(message)
+    return size
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -102,6 +118,12 @@ def main(argv: list[str] | None = None) -> int:
         type=_port_number,
         default=8000,
         help="TCP port to bind; 0 selects an ephemeral port (default: 8000)",
+    )
+    stack_stac_serve.add_argument(
+        "--page-size",
+        type=_browse_page_size,
+        default=20,
+        help="Items per live browse page, or 'all' (default: 20)",
     )
     stack_stac_serve.add_argument(
         "--no-persist-catalog",
@@ -195,6 +217,7 @@ def _run_stac_serve(args: argparse.Namespace) -> int:  # noqa: PLR0911
             host=args.host,
             port=args.port,
             persist_catalog=args.persist_catalog,
+            page_size=args.page_size,
         )
     except KeyboardInterrupt:
         return 0

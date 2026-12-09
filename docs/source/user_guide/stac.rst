@@ -42,6 +42,16 @@ The command line runs the same service in the foreground::
 ``Ctrl-C`` stops it cleanly. Use ``--no-persist-catalog`` on a read-only work
 directory or when no derived files should be written.
 
+Live browse pages contain 20 Items by default. To choose a different page size
+or show all Items in a collection on one page, use::
+
+   service = stack.serve_stac(page_size=100)
+   # Alternatively: stack.serve_stac(page_size="all")
+
+The command-line equivalent is ``--page-size 100`` or ``--page-size all``.
+Large pages may take longer for a client to load. This setting affects live
+browsing, not the STAC search API or the portable catalog.
+
 Reuse a running service in Notebooks
 ------------------------------------
 
@@ -50,8 +60,9 @@ canonical Stack, bind host, and fixed port returns the identical live handle
 and logs an info-level reuse message. It does not refresh the index, rewrite
 the portable catalog, print the URLs again, or start another server. The
 original ``persist_catalog`` choice remains effective even when a later call
-requests a different value. Stop the service explicitly and start it again to
-change the host, port, persistence, or other configuration.
+requests a different value. The original ``page_size`` also remains in effect.
+Stop the service explicitly and start it again to change the host, port,
+persistence, page size, or other configuration.
 
 ``port=0`` always starts a new service on an assigned port; a later call using
 that host and assigned port returns the same handle. A different Stack, an

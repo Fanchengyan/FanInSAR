@@ -2672,6 +2672,8 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, ABC):
         host: str = "127.0.0.1",
         port: int = 8000,
         persist_catalog: bool = True,
+        *,
+        page_size: int | Literal["all"] = 20,
     ) -> StackStacService:
         """Serve committed products as a read-only STAC API.
 
@@ -2704,6 +2706,10 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, ABC):
         persist_catalog : bool, default=True
             Write the portable ``catalog.json`` and ``stac/`` views after the
             socket is bound. ``False`` performs no derived filesystem writes.
+        page_size : int or {"all"}, default=20
+            Positive number of Items per live browse page, or ``"all"`` to
+            show all Items in a collection on one page. This does not change
+            STAC search pagination.
 
         Returns
         -------
@@ -2728,6 +2734,7 @@ class Stack(FanInSARDisplayMixin, xr.DataTree, ABC):
             host=host,
             port=port,
             persist_catalog=persist_catalog,
+            page_size=page_size,
             stack=self,
         )
 

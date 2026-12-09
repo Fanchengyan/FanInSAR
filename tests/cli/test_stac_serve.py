@@ -67,7 +67,7 @@ def test_stack_serve_stac_delegates_to_agreed_factory(
 ) -> None:
     """The Stack seam forwards its work directory and options lazily."""
     service = _FakeService()
-    calls: list[tuple[Path, str, int, bool, object]] = []
+    calls: list[tuple[Path, str, int, bool, int | str, object]] = []
 
     def start_stac_service(
         work_dir: Path,
@@ -75,9 +75,10 @@ def test_stack_serve_stac_delegates_to_agreed_factory(
         host: str,
         port: int,
         persist_catalog: bool,
+        page_size: int | str,
         stack: object,
     ) -> _FakeService:
-        calls.append((Path(work_dir), host, port, persist_catalog, stack))
+        calls.append((Path(work_dir), host, port, persist_catalog, page_size, stack))
         return service
 
     module = types.ModuleType("faninsar.stack._stac_service")
@@ -92,12 +93,12 @@ def test_stack_serve_stac_delegates_to_agreed_factory(
 
     stack = _Stack()
     result = session_module.Stack.serve_stac(
-        stack, host="127.0.0.1", port=0, persist_catalog=False
+        stack, host="127.0.0.1", port=0, persist_catalog=False, page_size="all"
     )
 
     assert not hasattr(session_module.Stack, "stac_serve")
     assert result is service
-    assert calls == [(tmp_path, "127.0.0.1", 0, False, stack)]
+    assert calls == [(tmp_path, "127.0.0.1", 0, False, "all", stack)]
 
 
 def test_stac_serve_runs_foreground_and_stops(
@@ -114,7 +115,7 @@ def test_stac_serve_runs_foreground_and_stops(
     assert code == 0
     assert opened == [str(tmp_path)]
     assert stack.serve_calls == [
-        {"host": "127.0.0.1", "port": 0, "persist_catalog": True}
+        {"host": "127.0.0.1", "port": 0, "persist_catalog": True, "page_size": 20}
     ]
     assert stack.service.wait_calls == 1
     assert stack.service.stop_calls == 1
@@ -142,7 +143,7 @@ def test_stac_serve_no_persist_catalog_is_forwarded(
 
     assert code == 0
     assert stack.serve_calls == [
-        {"host": "127.0.0.1", "port": 8000, "persist_catalog": False}
+        {"host": "127.0.0.1", "port": 8000, "persist_catalog": False, "page_size": 20}
     ]
 
 
@@ -250,6 +251,27 @@ def test_stac_serve_rejects_invalid_port(port: str) -> None:
     assert excinfo.value.code == 2
 
 
+@pytest.mark.parametrize(
+    ("option", "expected"), [("1", 1), ("100", 100), ("all", "all")]
+)
+def test_stac_serve_forwards_page_size(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, option: str, expected: int | str
+) -> None:
+    """Valid browse page sizes reach the public Stack method unchanged."""
+    stack = _FakeStack()
+    _install_stack(monkeypatch, stack)
+    assert main(["stack", "stac-serve", str(tmp_path), "--page-size", option]) == 0
+    assert stack.serve_calls[0]["page_size"] == expected
+
+
+@pytest.mark.parametrize("option", ["0", "-1", "ALL", "1.5", "invalid"])
+def test_stac_serve_rejects_invalid_page_size(option: str) -> None:
+    """Only positive integers and the exact literal all are accepted."""
+    with pytest.raises(SystemExit) as excinfo:
+        main(["stack", "stac-serve", "work", "--page-size", option])
+    assert excinfo.value.code == 2
+
+
 def test_stac_serve_help_lists_public_options(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -260,4 +282,5 @@ def test_stac_serve_help_lists_public_options(
     text = capsys.readouterr().out
     assert "--host" in text
     assert "--port" in text
+    assert "--page-size" in text
     assert "--no-persist-catalog" in text
