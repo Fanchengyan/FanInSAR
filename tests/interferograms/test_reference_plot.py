@@ -12,10 +12,10 @@ import numpy as np
 import pytest
 
 from faninsar.data.query.points import Points
-from faninsar.io.storage.ifg_store import write_ifg_artifact, write_unwrapped_artifact
-from faninsar.io.storage.product import open_product
 from faninsar.interferograms.layers import ProductLayer
 from faninsar.interferograms.products import AssetKind
+from faninsar.io.storage.ifg_store import write_ifg_artifact, write_unwrapped_artifact
+from faninsar.io.storage.product import open_product
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -209,3 +209,77 @@ def test_plot_iq_overlays_markers_without_subtraction(tmp_path: Path) -> None:
     )
     assert len(axes[0].collections) == 1
     assert len(axes[1].collections) == 1
+
+
+@pytest.mark.parametrize("empty", [False, True])
+def test_complex_layer_rejects_external_axes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, empty: bool
+) -> None:
+    """Complex layers reject a single caller axes, including no-data views."""
+    import matplotlib.pyplot as plt
+
+    base = _geo_unwrap_layer(tmp_path, np.ones((4, 6)), kind=AssetKind.COHERENCE)
+    layer = ProductLayer(
+        base.source, "complex", AssetKind.COMPLEX_INTERFEROGRAM, (4, 6), crs="EPSG:4326"
+    )
+    if empty:
+        monkeypatch.setattr(ProductLayer, "_crop_window", lambda _self: None)
+    fig, ax = plt.subplots()
+    with pytest.raises(ValueError, match="two axes"):
+        layer.plot(ax=ax)
+    assert not ax.images
+    assert not ax.texts
+    plt.close(fig)
+
+
+@pytest.mark.parametrize("empty", [False, True])
+def test_complex_layer_publishes_one_completed_figure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, empty: bool
+) -> None:
+    """Both complex branches publish their paired panels once."""
+    from faninsar.plotting import _canvas
+
+    base = _geo_unwrap_layer(tmp_path, np.ones((4, 6)), kind=AssetKind.COHERENCE)
+    layer = ProductLayer(
+        base.source, "complex", AssetKind.COMPLEX_INTERFEROGRAM, (4, 6), crs="EPSG:4326"
+    )
+    if empty:
+        monkeypatch.setattr(ProductLayer, "_crop_window", lambda _self: None)
+    published = []
+    monkeypatch.setattr(_canvas, "in_notebook", lambda: True)
+    monkeypatch.setattr(
+        _canvas, "ipympl_manager", lambda _fig: (_ for _ in ()).throw(ImportError())
+    )
+    monkeypatch.setattr(
+        _canvas, "_publish", lambda fig: published.append((fig, len(fig.axes)))
+    )
+    fig, axes, images = layer.plot(colorbar=False, figsize=(8, 4))
+    assert published == [(fig, 2)]
+    assert len(axes) == len(images) == 2
+    assert (
+        all(image is None for image in images)
+        if empty
+        else all(image is not None for image in images)
+    )
+    assert tuple(fig.get_size_inches()) == (8, 4)
+
+
+def test_single_layer_preserves_external_axes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Single-component plots use caller axes without publishing them."""
+    import matplotlib.pyplot as plt
+
+    from faninsar.plotting import _canvas
+
+    layer = _geo_unwrap_layer(tmp_path, np.ones((4, 6)), kind=AssetKind.COHERENCE)
+    fig, ax = plt.subplots()
+    published = []
+    monkeypatch.setattr(_canvas, "in_notebook", lambda: True)
+    monkeypatch.setattr(_canvas, "_publish", published.append)
+    result_fig, result_ax, image = layer.plot(ax=ax, colorbar=False)
+    assert result_fig is fig
+    assert result_ax is ax
+    assert image.axes is ax
+    assert not published
+    plt.close(fig)

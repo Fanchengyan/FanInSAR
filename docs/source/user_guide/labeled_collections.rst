@@ -354,6 +354,24 @@ The conversion returns a new native xarray object and leaves the managed
 object unchanged; backing data may be shared and remains lazy. A numeric
 one-dimensional profile is shown as a labeled line with its units.
 
+Other FanInSAR Matplotlib plots also use a figure-local notebook canvas.
+They display owned figures even when the return value is assigned, and retain
+their usual return types. Supplied ``ax`` objects remain owned by the caller.
+Numeric profiles accept ``interactive=False`` for a static PNG. When ipympl
+is unavailable, owned plots use a PNG preview. To disable local widgets for
+the kernel or for one scope::
+
+    import faninsar
+
+    faninsar.set_options(notebook_ipympl=False)
+    with faninsar.set_options(notebook_ipympl=True):
+        result = pairs.plot()
+
+For a plot returning an Axes, release the owned figure and widget resources
+with ``faninsar.plotting.close_figure(ax)``. Dataset and profile controllers
+provide their own ``close()`` method. Figure-local widgets leave the backend,
+existing pyplot figures and other notebook cells unchanged.
+
 Raster plots show a histogram colorbar by default. For a managed DataArray,
 you can choose its initial placement and histogram count scale:
 

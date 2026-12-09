@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from faninsar.logging import setup_logger
+from faninsar.plotting._canvas import notebook_plot
 
 if TYPE_CHECKING:
     from faninsar.io.storage.scene_store import CoregisteredSceneStore
@@ -69,6 +70,7 @@ class SceneBurstObservation:
         hash=False,
     )
 
+    @notebook_plot
     def plot(self, ax: Any = None, **kwargs: Any) -> Any:
         """Plot this observation's source footprint with the P0084 labels.
 
@@ -143,6 +145,7 @@ class SceneBurstCollection(Sequence[SceneBurstObservation]):
         """Return the observation at *index*."""
         return self._observations[index]
 
+    @notebook_plot
     def plot(self, ax: Any = None, **kwargs: Any) -> Any:
         """Plot selected source footprints with the P0084 two-line labels.
 

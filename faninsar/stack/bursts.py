@@ -8,6 +8,7 @@ import numpy as np
 import xarray as xr
 
 from faninsar.logging import setup_logger
+from faninsar.plotting._canvas import notebook_plot
 from faninsar.plotting.viewer.managed import ArrayViewerMixin
 from faninsar.processing.errors import reject_invalid_state
 
@@ -22,6 +23,7 @@ class BurstDataArray(ArrayViewerMixin, xr.DataArray):
 
     __slots__ = ()
 
+    @notebook_plot
     def plot(self, ax: Any = None, **kwargs: Any) -> Any:
         """Plot selected footprints with their exact selectable physical IDs."""
         import geopandas as gpd

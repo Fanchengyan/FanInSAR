@@ -15,6 +15,7 @@ from xarray.core.indexes import Indexes
 from faninsar.core.acquisition import Acquisition
 from faninsar.core.dates import DateManager, DaySpan
 from faninsar.logging import setup_logger
+from faninsar.plotting._canvas import notebook_plot
 from faninsar.plotting.render import formatting_html
 
 if TYPE_CHECKING:
@@ -1243,6 +1244,7 @@ class Pairs:
 
         return self.dates[gap_indices + 1].to_numpy(dtype="datetime64[D]")
 
+    @notebook_plot
     def plot(
         self,
         *,

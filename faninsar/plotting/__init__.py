@@ -9,6 +9,7 @@ from __future__ import annotations
 from matplotlib.figure import Figure, SubFigure
 
 from . import colormaps, render
+from ._canvas import close_figure
 from .bokeh_colorbar import BokehHistColorbar
 from .colorbar import HistColorbar, _hist_colorbar
 from .colormaps import Cmaps, ColormapLoader, EnhancedLinearSegmentedColormap, cmaps
@@ -31,6 +32,7 @@ __all__ = [
     "HistColorbar",
     "PiFormatter",
     "PiLocator",
+    "close_figure",
     "cmaps",
     "colormaps",
     "create_discrete_colormap",

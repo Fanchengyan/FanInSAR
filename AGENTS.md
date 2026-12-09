@@ -60,6 +60,15 @@ Keep scientific selection and interpretation in its domain; keep shared
 transport in `remote`, persistence in `io`/`interferograms`, and orchestration in
 `stack`.
 
+## Notebook Matplotlib plots
+
+For artist-returning public plots, create owned figures with
+`faninsar.plotting._canvas.new_figure` and decorate the outer plotting method
+with `notebook_plot`. Preserve supplied axes and close owned figures with
+`faninsar.plotting.close_figure`; keep controller rich display separate.
+Verify nested calls publish once, failure cleanup, static fallback, and export
+DPI without changing the global backend or other figures.
+
 ## Python standards
 
 - Write code, comments, names, and user-facing developer text in English.

@@ -8,7 +8,6 @@ import sys
 from collections import Counter
 from datetime import UTC, datetime
 from html import escape
-from threading import RLock, get_ident
 from typing import TYPE_CHECKING, Any, Literal
 
 import matplotlib as mpl
@@ -17,8 +16,19 @@ from matplotlib.colors import Normalize
 from matplotlib.figure import Figure
 from matplotlib.transforms import Affine2D
 
+from faninsar._options import notebook_ipympl_enabled
 from faninsar.core.variable_role import VariableRole
 from faninsar.logging import reject, setup_logger
+from faninsar.plotting._canvas import (
+    close_figure,
+    close_ipympl_manager,
+    new_figure,
+    new_static_figure,
+    notebook_plot,
+)
+from faninsar.plotting._canvas import (
+    ipympl_manager as _ipympl_canvas,
+)
 from faninsar.plotting.colorbar import HistColorbar
 from faninsar.plotting.colormaps.picker import (
     CATEGORY_SLOTS,
@@ -37,7 +47,6 @@ if TYPE_CHECKING:
     from .model import FrameModel
 
 logger = setup_logger(__name__)
-_IPYMPL_IMPORT_LOCK = RLock()
 
 
 def _set_control_visible(control: Any, visible: bool) -> None:
@@ -76,38 +85,6 @@ def _notebook() -> bool:
     except ImportError:
         return False
     return getattr(get_ipython(), "kernel", None) is not None
-
-
-def _ipympl_canvas(figure: Figure) -> Any:
-    """Create an unregistered widget manager without changing pyplot's backend."""
-    # ipympl 0.10's package initializer calls matplotlib.use unconditionally
-    # when matplotlib is already imported. Suppress that call during import;
-    # switching back afterwards would destroy existing pyplot figures.
-    with _IPYMPL_IMPORT_LOCK:
-        if "ipympl" in sys.modules:
-            from ipympl.backend_nbagg import Canvas, FigureManager
-        else:
-            original_use = mpl.use
-            importing_thread = get_ident()
-
-            def use_without_ipympl_switch(
-                backend: Any, *args: Any, **kwargs: Any
-            ) -> Any:
-                if (
-                    get_ident() == importing_thread
-                    and backend == "module://ipympl.backend_nbagg"
-                    and sys._getframe(1).f_globals.get("__name__") == "ipympl"
-                ):
-                    return None
-                return original_use(backend, *args, **kwargs)
-
-            try:
-                mpl.use = use_without_ipympl_switch
-                from ipympl.backend_nbagg import Canvas, FigureManager
-            finally:
-                mpl.use = original_use
-    canvas = Canvas(figure)
-    return FigureManager(canvas, 0)
 
 
 class DatasetPlot:
@@ -339,7 +316,7 @@ class DatasetPlot:
             self._widget_backend = type(self.figure.canvas).__module__.startswith(
                 "ipympl."
             )
-        elif self._notebook and self._interactive:
+        elif self._notebook and self._interactive and notebook_ipympl_enabled():
             self.figure = Figure(figsize=figsize, dpi=screen_dpi)
             try:
                 self._local_widget_manager = _ipympl_canvas(self.figure)
@@ -3185,8 +3162,7 @@ class DatasetPlot:
         elif hasattr(self.model, "close"):
             self.model.close()
         if self._local_widget_manager is not None:
-            self._local_widget_manager.toolbar.close()
-            self._local_widget_manager.destroy()
+            close_ipympl_manager(self._local_widget_manager)
             self._local_widget_manager = None
         if not self._owns_figure:
             if self.image is not None:
@@ -3223,20 +3199,36 @@ class ProfilePlot:
 
     """
 
+    @notebook_plot
     def __init__(
-        self, array: Any, *, display_name: str | None = None, **kwargs: Any
+        self,
+        array: Any,
+        *,
+        display_name: str | None = None,
+        interactive: bool | None = None,
+        **kwargs: Any,
     ) -> None:
         """Draw one profile using its labeled coordinate and unit."""
-        import matplotlib.pyplot as plt
-
         ax = kwargs.pop("ax", None)
         figsize = kwargs.pop("figsize", None)
         dpi = kwargs.pop("dpi", None)
         self._owns_figure = ax is None
         if ax is None:
-            self.figure, self.ax = plt.subplots(
-                figsize=figsize, dpi=300 if dpi is None else dpi
-            )
+            if interactive is False and _notebook():
+                self.figure = new_static_figure(
+                    figsize=figsize, dpi=300 if dpi is None else dpi
+                )
+            elif interactive is False:
+                import matplotlib.pyplot as plt
+
+                self.figure = plt.figure(
+                    figsize=figsize, dpi=300 if dpi is None else dpi
+                )
+            else:
+                self.figure = new_figure(
+                    figsize=figsize, dpi=300 if dpi is None else dpi
+                )
+            self.ax = self.figure.subplots()
         else:
             self.ax = ax
             self.figure = ax.figure
@@ -3264,9 +3256,7 @@ class ProfilePlot:
             return
         self._closed = True
         if self._owns_figure:
-            import matplotlib.pyplot as plt
-
-            plt.close(self.figure)
+            close_figure(self.figure)
         else:
             self.line.remove()
             if self.ax.get_xlabel() == self._profile_labels[0]:
@@ -3372,7 +3362,9 @@ def plot_dataset(
                 and display_name in array.dims
             ):
                 display_name = None
-            return ProfilePlot(array, display_name=display_name, **kwargs)
+            return ProfilePlot(
+                array, display_name=display_name, interactive=interactive, **kwargs
+            )
     model = FrameModel(
         dataset,
         variable=None if unavailable_selection else variable,

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from faninsar._options import set_options
 from faninsar.core.acquisition import Acquisition, Acquisitions
 from faninsar.core.baseline import Baselines
 from faninsar.core.pair import Pair, Pairs
@@ -46,6 +47,7 @@ __all__ = [
     "data",
     "interferograms",
     "remote",
+    "set_options",
     "stack",
 ]
 

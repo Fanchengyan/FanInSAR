@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 import pandas as pd
 
 from faninsar.logging import setup_logger
+from faninsar.plotting._canvas import new_figure, notebook_plot
 
 if TYPE_CHECKING:
     from matplotlib.axes import Axes
@@ -253,6 +254,7 @@ def _place_callouts(
     )
 
 
+@notebook_plot
 def plot_burst_footprints(
     footprints: Any,
     ax: Axes | None = None,
@@ -289,7 +291,6 @@ def plot_burst_footprints(
         If every row is missing plottable geographic geometry.
 
     """
-    import matplotlib.pyplot as plt
     from matplotlib.ticker import MaxNLocator
 
     geometry = footprints.geometry
@@ -308,7 +309,7 @@ def plot_burst_footprints(
     bursts = _unique_display_bursts(plottable, physical_ids=physical_ids)
     owns_figure = ax is None
     if ax is None:
-        _, ax = plt.subplots(figsize=_owned_figsize(len(bursts)))
+        ax = new_figure(figsize=_owned_figsize(len(bursts))).subplots()
 
     plot_kwargs = dict(kwargs)
     plot_kwargs.setdefault("facecolor", "none")

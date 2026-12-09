@@ -11,6 +11,7 @@ from pyproj.crs.crs import CRS
 from rasterio.errors import CRSError
 
 from faninsar.logging import reject
+from faninsar.plotting._canvas import new_figure, notebook_plot
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -358,6 +359,7 @@ class Polygons:
         """Return a copy of the Polygons object."""
         return Polygons(self._gdf.copy(), types=self.types)
 
+    @notebook_plot
     def plot(self, **kwargs) -> Axes:
         """Plot the polygons on a map.
 
@@ -385,4 +387,6 @@ class Polygons:
             },
         )
 
+        if kwargs.get("ax") is None:
+            kwargs["ax"] = new_figure(figsize=kwargs.pop("figsize", None)).subplots()
         return self.geodataframe.plot(**kwargs)

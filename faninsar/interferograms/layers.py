@@ -13,6 +13,7 @@ from faninsar.core.sar_tools import Look, coerce_looks
 from faninsar.interferograms.products import ASSET_KIND_GEOCODE_KERNELS, AssetKind
 from faninsar.io.storage.product import Product, open_product
 from faninsar.logging import reject, setup_logger
+from faninsar.plotting._canvas import new_figure, notebook_plot
 from faninsar.processing.errors import reject_invalid_state
 
 if TYPE_CHECKING:
@@ -1626,13 +1627,10 @@ class ProductLayer:
         iq: bool,
     ) -> tuple[Any, Any, Any]:
         """Draw a no-data panel instead of fabricating a zero image."""
-        import matplotlib.pyplot as plt
-
         label = title if title is not None else self.name
         if iq:
-            fig, axes = plt.subplots(
-                1, 2, figsize=figsize, sharex=True, sharey=True, squeeze=False
-            )
+            fig = new_figure(figsize=figsize)
+            axes = fig.subplots(1, 2, sharex=True, sharey=True, squeeze=False)
             images: list[Any] = []
             for axis, suffix in ((axes[0, 0], "I"), (axes[0, 1], "Q")):
                 axis.set_title(f"{label} ({suffix})")
@@ -1647,13 +1645,15 @@ class ProductLayer:
                 images.append(None)
             return fig, (axes[0, 0], axes[0, 1]), (images[0], images[1])
         if ax is None:
-            fig, ax = plt.subplots(figsize=figsize)
+            fig = new_figure(figsize=figsize)
+            ax = fig.subplots()
         else:
             fig = ax.figure
         ax.set_title(label)
         ax.text(0.5, 0.5, "no data", ha="center", va="center", transform=ax.transAxes)
         return fig, ax, None
 
+    @notebook_plot
     def plot(
         self,
         ax: Any = None,
@@ -1698,8 +1698,7 @@ class ProductLayer:
         ----------
         ax : matplotlib.axes.Axes, optional
             Axes to draw into. A new figure and axes are created when *None*.
-            Ignored for a complex layer, which always builds a two-panel
-            figure.
+            A complex layer requires a new two-panel figure and rejects ``ax``.
         cmap : str, optional
             Colormap name overriding the kind default.
         vmin, vmax : float, optional
@@ -1759,7 +1758,11 @@ class ProductLayer:
             ``(I, Q)`` tuple; *fig* is the shared figure.
 
         """
-        import matplotlib.pyplot as plt
+        if ax is not None and self.asset_kind in (
+            AssetKind.COMPLEX_INTERFEROGRAM,
+            AssetKind.SLC,
+        ):
+            return reject("Complex layers require two axes; omit ax.", ValueError)
 
         plot_window = self._grid_box()
         read_window: Window | None = None
@@ -1829,7 +1832,8 @@ class ProductLayer:
             vmax = hi if vmax is None else vmax
 
         if ax is None:
-            _, ax = plt.subplots(figsize=figsize)
+            fig = new_figure(figsize=figsize)
+            ax = fig.subplots()
             if title is None:
                 title = self.name
         extent = self._imshow_extent(plot_window)
@@ -1879,8 +1883,6 @@ class ProductLayer:
         ``colorbar_location`` and ``colorbar_kwargs`` are resolved separately
         for each panel, so ``"auto"`` follows that panel's displayed data box.
         """
-        import matplotlib.pyplot as plt
-
         values = np.asarray(self.read(window=window), dtype=np.complex64)
         mask = self._support_mask(window=window) if masked else None
         _, markers = _apply_plot_reference(
@@ -1901,14 +1903,8 @@ class ProductLayer:
             vmax = limit if vmax is None else vmax
 
         base = title if title is not None else "complex"
-        fig, axes = plt.subplots(
-            1,
-            2,
-            figsize=figsize,
-            sharex=True,
-            sharey=True,
-            squeeze=False,
-        )
+        fig = new_figure(figsize=figsize)
+        axes = fig.subplots(1, 2, sharex=True, sharey=True, squeeze=False)
         extent = self._imshow_extent(
             plot_window
             if plot_window is not None

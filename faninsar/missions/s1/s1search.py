@@ -24,6 +24,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
 from faninsar.logging import reject, setup_logger
+from faninsar.plotting._canvas import new_figure, notebook_plot
 from faninsar.remote.errors import RemoteQueryError, _fail
 
 if TYPE_CHECKING:
@@ -263,6 +264,7 @@ class S1Search:
         return {key: sorted(values) for key, values in sorted(out.items())}
 
     # -- visualization ----------------------------------------------------
+    @notebook_plot
     def plot(
         self,
         roi: BoundingBox | Polygons | None = None,
@@ -279,11 +281,10 @@ class S1Search:
         per result, not treated as a cross-date identity. Returns the Axes.
         """
         import geopandas as gpd
-        import matplotlib.pyplot as plt
         from shapely.geometry import box, shape
 
         if ax is None:
-            _, ax = plt.subplots(figsize=(8, 6))
+            ax = new_figure(figsize=(8, 6)).subplots()
         geoms: list[Any] = []
         labels: list[str] = []
         burst_counts: dict[tuple[str, ...], int] = {}

@@ -20,6 +20,7 @@ from matplotlib.colors import Colormap
 from matplotlib.ticker import MaxNLocator, NullFormatter
 
 from faninsar.logging import reject
+from faninsar.plotting._canvas import new_figure, notebook_plot
 
 from .colorbar import HistColorbar
 from .colormaps import cmaps
@@ -155,21 +156,35 @@ def _resolve_ucm_axes(
     if ax is not None:
         return ds_ucm, ax
 
-    subplot_kwargs = {} if figure_kwargs is None else figure_kwargs.copy()
-    subplot_kwargs.setdefault("dpi", 300)
-    if projection == "rectilinear":
-        _, created_ax = plt.subplots(**subplot_kwargs)
-        return ds_ucm, created_ax
+    if projection not in ("rectilinear", "3d"):
+        msg = f"projection must be 'rectilinear' or '3d', got {projection!r}."
+        return reject(msg, ValueError)
+
+    figure_options = {} if figure_kwargs is None else figure_kwargs.copy()
+    figure_options.setdefault("dpi", 300)
+    subplot_keys = (
+        "nrows",
+        "ncols",
+        "sharex",
+        "sharey",
+        "squeeze",
+        "width_ratios",
+        "height_ratios",
+        "subplot_kw",
+        "gridspec_kw",
+    )
+    subplot_options = {
+        key: figure_options.pop(key) for key in subplot_keys if key in figure_options
+    }
     if projection == "3d":
         subplot_kw = dict(
-            cast("Mapping[str, Any]", subplot_kwargs.pop("subplot_kw", {}))
+            cast("Mapping[str, Any]", subplot_options.pop("subplot_kw", {}))
         )
         subplot_kw["projection"] = "3d"
-        _, created_ax = plt.subplots(subplot_kw=subplot_kw, **subplot_kwargs)
-        return ds_ucm, cast("Axes3D", created_ax)
-
-    msg = f"projection must be 'rectilinear' or '3d', got {projection!r}."
-    return reject(msg, ValueError)
+        subplot_options["subplot_kw"] = subplot_kw
+    figure = new_figure(**figure_options)
+    created_ax = figure.subplots(**subplot_options)
+    return ds_ucm, created_ax
 
 
 def _default_ucm_labels(
@@ -708,6 +723,7 @@ def _profile_palette(
     return [palette_cmap(index) for index in range(color_count)]
 
 
+@notebook_plot
 def create_ucm_mosaic(
     mosaic: _MosaicLayout | None = None,
     figsize: tuple[float, float] = (10.0, 10.0),
@@ -734,15 +750,12 @@ def create_ucm_mosaic(
     """
     resolved_mosaic = DEFAULT_UCM_MOSAIC if mosaic is None else mosaic
     _validate_mosaic(resolved_mosaic)
-    return cast(
-        "tuple[Figure, _UcmAxes]",
-        plt.subplot_mosaic(
-            resolved_mosaic,
-            figsize=figsize,
-            dpi=dpi,
-            per_subplot_kw={"surface_3d": {"projection": "3d"}},
-        ),
+    figure = new_figure(figsize=figsize, dpi=dpi)
+    axes = figure.subplot_mosaic(
+        resolved_mosaic,
+        per_subplot_kw={"surface_3d": {"projection": "3d"}},
     )
+    return figure, cast("_UcmAxes", axes)
 
 
 class UCM:
@@ -966,6 +979,7 @@ class UCM:
             vmax=vmax,
         )
 
+    @notebook_plot
     def plot_heatmap(
         self,
         ax: Axes | None = None,
@@ -1059,6 +1073,7 @@ class UCM:
             ax.set_ylabel(resolved_ylabel)
         return image
 
+    @notebook_plot
     def plot_sprofile(
         self,
         ax: Axes | None = None,
@@ -1178,6 +1193,7 @@ class UCM:
             ax.axvline(0, color="k", lw=2, ls="-.")
         return lines
 
+    @notebook_plot
     def plot_tprofile(
         self,
         ax: Axes | None = None,
@@ -1300,6 +1316,7 @@ class UCM:
             # ax.set_xlim(vmin, vmax)
         return lines
 
+    @notebook_plot
     def plot_3d_surface(
         self,
         ax: Axes3D | None = None,
@@ -1434,6 +1451,7 @@ class UCM:
             ax.set_zlabel(resolved_zlabel)
         return surface
 
+    @notebook_plot
     def plot(
         self,
         cmap: _ColorMapLike | None = None,

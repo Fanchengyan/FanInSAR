@@ -728,3 +728,38 @@ def test_ucm_plot_forwards_profile_x_axis_mapping() -> None:
     np.testing.assert_allclose(axes["temporal"].lines[0].get_xdata(), [1.0, 2.0, 3.0])
     np.testing.assert_array_equal(axes["temporal"].lines[0].get_ydata(), [12, 24, 36])
     plt.close(fig)
+
+
+def test_ucm_notebook_mosaic_publishes_once_after_drawing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Nested panel calls publish the completed mosaic only once."""
+    from faninsar.plotting import _canvas
+
+    published = []
+    monkeypatch.setattr(_canvas, "in_notebook", lambda: True)
+    monkeypatch.setattr(
+        _canvas, "ipympl_manager", lambda _fig: (_ for _ in ()).throw(ImportError())
+    )
+    monkeypatch.setattr(
+        _canvas, "_publish", lambda fig: published.append((fig, len(fig.axes)))
+    )
+    figure, axes = UCM(_sample_ucm()).plot(show_hist_colorbar=False, dpi=125)
+    assert published == [(figure, 4)]
+    assert figure.dpi == 125
+    assert axes["surface_3d"].name == "3d"
+
+
+def test_ucm_external_axes_are_not_published(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The caller retains the canvas and ownership of supplied axes."""
+    from faninsar.plotting import _canvas
+
+    figure, axis = plt.subplots()
+    published = []
+    monkeypatch.setattr(_canvas, "in_notebook", lambda: True)
+    monkeypatch.setattr(_canvas, "_publish", published.append)
+    image = UCM(_sample_ucm()).plot_heatmap(ax=axis, show_hist_colorbar=False)
+    assert image.axes is axis
+    assert axis.figure is figure
+    assert not published
+    plt.close(figure)

@@ -12,6 +12,7 @@ import pandas as pd
 from matplotlib.lines import Line2D
 
 from faninsar.logging import reject, setup_logger
+from faninsar.plotting._canvas import new_figure, notebook_plot
 from faninsar.plotting.utils import create_discrete_colormap
 
 logger = setup_logger(__name__)
@@ -122,7 +123,7 @@ class Baselines:
         solver = NSBASSolver(
             values[:, None],
             pairs,
-            LinearModel(pairs.dates),
+            LinearModel(pd.DatetimeIndex(pairs.dates.to_numpy())),
             device="cpu",
             verbose=False,
         )
@@ -303,6 +304,7 @@ class Baselines:
 
         return ax.legend(handles, labels, handler_map=handler_map), legend_order
 
+    @notebook_plot
     def plot(
         self,
         pairs: Pairs | None = None,
@@ -493,7 +495,7 @@ class Baselines:
         retained_values = np.array([value for _, value in retained], dtype=float)
         removed = [p for p in removed_by_name.values() if measured(p)]
         if ax is None:
-            _, ax = plt.subplots(figsize=figsize)
+            ax = new_figure(figsize=figsize).subplots()
 
         pairs_collection = None
         colorbar = None

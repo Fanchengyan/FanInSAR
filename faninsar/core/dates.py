@@ -17,6 +17,8 @@ from pandas.core.dtypes.common import is_iterator, is_list_like, is_scalar, pand
 from pandas.core.dtypes.generic import ABCMultiIndex, ABCSeries
 from pandas.core.indexes.base import maybe_extract_name
 
+from faninsar.plotting._canvas import new_figure, notebook_plot
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Hashable, Sequence
 
@@ -202,6 +204,7 @@ class DaySpan(pd.Index):
         """Return the internal data of the index."""
         return self._data
 
+    @notebook_plot
     def plot(
         self,
         ax: Axes | None = None,
@@ -232,10 +235,8 @@ class DaySpan(pd.Index):
         >>> ax = days.plot()
 
         """
-        import matplotlib.pyplot as plt
-
         if ax is None:
-            _, ax = plt.subplots(figsize=figsize)
+            ax = new_figure(figsize=figsize).subplots()
 
         # Count occurrences of each unique day span value
         unique_days, counts = np.unique(self, return_counts=True)
