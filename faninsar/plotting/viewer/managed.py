@@ -9,6 +9,7 @@ import xarray as xr
 from faninsar.logging import setup_logger
 from faninsar.plotting.render._xarray_display import FanInSARDisplayMixin
 from faninsar.plotting.viewer.accessor import DatasetPlotAccessor, DatasetViewerMixin
+from faninsar.plotting.viewer.options import HistColorbarOptions  # noqa: TC001
 
 logger = setup_logger(__name__)
 
@@ -209,6 +210,8 @@ class ArrayPlotAccessor:
         subplots_adjust: dict[str, float] | None = None,
         figsize: tuple[float, float] | None = None,
         dpi: float | None = None,
+        hist_colorbar: bool = True,
+        hist_colorbar_kwargs: HistColorbarOptions | None = None,
         **kwargs: Any,
     ) -> Any:
         """Open a raster viewer or numeric profile.
@@ -235,6 +238,12 @@ class ArrayPlotAccessor:
             Figure dimensions in inches.
         dpi : float or None
             Figure resolution in dots per inch.
+        hist_colorbar : bool, default True
+            Initially show the raster histogram colorbar.
+        hist_colorbar_kwargs : dict or None
+            Raster colorbar options: location, log, shrink, fraction, pad,
+            and hist_fraction. Defaults are bottom, False, 1, 0.2, 0.12,
+            and 0.85, respectively.
         **kwargs : Any
             Other viewer options, including legacy scalar component.
 
@@ -256,6 +265,8 @@ class ArrayPlotAccessor:
             subplots_adjust=subplots_adjust,
             figsize=figsize,
             dpi=dpi,
+            hist_colorbar=hist_colorbar,
+            hist_colorbar_kwargs=hist_colorbar_kwargs,
             **kwargs,
         )
 

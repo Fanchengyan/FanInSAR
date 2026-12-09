@@ -354,6 +354,22 @@ The conversion returns a new native xarray object and leaves the managed
 object unchanged; backing data may be shared and remains lazy. A numeric
 one-dimensional profile is shown as a labeled line with its units.
 
+Raster plots show a histogram colorbar by default. For a managed DataArray,
+you can choose its initial placement and histogram count scale:
+
+.. code-block:: python
+
+   phase = leaf["wrapped_phase"].isel(pairs=0)
+   view = phase.plot(hist_colorbar_kwargs={"location": "right", "log": True})
+   view
+
+The notebook Display controls change visibility, location, linear or log
+histogram counts, and geometry independently for each logical panel; an I/Q
+pair shares these settings. These controls do not change the image color scale.
+Defaults are bottom, linear counts, shrink 1, fraction 0.2, pad 0.12 and
+histogram fraction 0.85. Pass ``hist_colorbar=False`` to hide it initially.
+
+
 An ordinary managed ``mean`` retains linear-phase and coherence roles by
 default. Circular phase loses its role by default because its arithmetic mean
 can differ from ``circular_mean``. Pass ``keep_attrs=True`` to retain a

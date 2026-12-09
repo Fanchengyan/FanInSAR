@@ -141,8 +141,11 @@ def test_notebook_controls_are_independent_and_filter_palettes(monkeypatch):
         )
         (left,) = plot._panel_controls
         assert left["variable"].value == ("slc", None)
-        colormap, scale = left["box"].children[1:3]
+        colormap, histogram, scale = left["box"].children[1:4]
         assert colormap.children[0].value == "<strong>Colormap</strong>"
+        assert (
+            histogram.children[0].children[0].value == "<strong>HistColorbar</strong>"
+        )
         assert scale.children[0].value == "<strong>Scale</strong>"
         assert isinstance(left["palette"], widgets.Dropdown)
         assert len(left["palette"].options) > 100

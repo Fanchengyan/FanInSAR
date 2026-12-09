@@ -5,7 +5,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Literal
 
 from faninsar.core.dataset_reductions import DatasetReductionMixin, _carry_reduced_masks
-from faninsar.logging import setup_logger
+from faninsar.logging import reject, setup_logger
+from faninsar.plotting.viewer.options import HistColorbarOptions  # noqa: TC001
 
 if TYPE_CHECKING:
     import xarray as xr
@@ -36,6 +37,8 @@ class DatasetPlotAccessor:
         subplots_adjust: dict[str, float] | None = None,
         figsize: tuple[float, float] | None = None,
         dpi: float | None = None,
+        hist_colorbar: bool = True,
+        hist_colorbar_kwargs: HistColorbarOptions | None = None,
         **kwargs: Any,
     ) -> DatasetPlot | ProfilePlot:
         """Open the Matplotlib dataset viewer.
@@ -64,6 +67,12 @@ class DatasetPlotAccessor:
             Figure dimensions in inches.
         dpi : float or None
             Figure resolution in dots per inch.
+        hist_colorbar : bool, default True
+            Initially show the raster histogram colorbar.
+        hist_colorbar_kwargs : dict or None
+            Raster colorbar options: location, log, shrink, fraction, pad,
+            and hist_fraction. Defaults are bottom, False, 1, 0.2, 0.12,
+            and 0.85, respectively.
         **kwargs : Any
             Other plot options, including ``full_resolution``. Legacy scalar
             ``component`` and ``variable`` keywords remain supported. Paired
@@ -93,6 +102,12 @@ class DatasetPlotAccessor:
             }.items()
             if value is not None
         }
+        if not isinstance(hist_colorbar, bool):
+            reject("hist_colorbar must be a boolean", ValueError, logger=logger)
+        if not hist_colorbar:
+            figure_options["hist_colorbar"] = False
+        if hist_colorbar_kwargs is not None:
+            figure_options["hist_colorbar_kwargs"] = hist_colorbar_kwargs
         return plot_dataset(
             self.dataset,
             variables=variables,

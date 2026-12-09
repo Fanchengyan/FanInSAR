@@ -392,11 +392,14 @@ def test_inserting_pair_preserves_following_panel() -> None:
         plot._add_panel()
         plot._select_panel(1, "other", None)
         plot.set_palette("matplotlib", "plasma", panel=1)
+        plot._set_hist_colorbar_settings(1, location="right")
         ax = plot.axes[1]
         plot._select_panel(0, "slc", "iq")
         assert len(plot.axes) == 3
         assert plot.axes[2] is ax
         assert plot.images[2].get_cmap().name == "plasma"
+        assert plot._hist_colorbar_settings(2)["location"] == "right"
+        assert plot.hist_colorbars[2].location == "right"
         assert plot._panel_selections() == [
             ("slc", "real"),
             ("slc", "imag"),

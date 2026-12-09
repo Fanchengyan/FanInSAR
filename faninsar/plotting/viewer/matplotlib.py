@@ -29,6 +29,7 @@ from faninsar.plotting.colormaps.picker import (
     resolve_palette,
 )
 from faninsar.plotting.formatters import AutoPiLocator, PiFormatter
+from faninsar.plotting.viewer.options import HistColorbarOptions  # noqa: TC001
 
 if TYPE_CHECKING:
     import xarray as xr
@@ -138,6 +139,8 @@ class DatasetPlot:
         layout: Literal["tight", "constrained", "manual"] | None = None,
         ncols: int | None = None,
         subplots_adjust: dict[str, float] | None = None,
+        hist_colorbar: bool = True,
+        hist_colorbar_kwargs: HistColorbarOptions | None = None,
         **kwargs: Any,
     ) -> None:
         """Create a Matplotlib viewer for a scientific dataset.
@@ -166,6 +169,10 @@ class DatasetPlot:
             Positive number of panel columns.
         subplots_adjust : dict or None
             Matplotlib subplot adjustments, valid with manual layout.
+        hist_colorbar : bool, default True
+            Initially show each raster histogram colorbar.
+        hist_colorbar_kwargs : HistColorbarOptions or None
+            Location, log count scale and geometry of the histogram colorbar.
         **kwargs : Any
             Figure and image options, including figsize, dpi and ax.
 
@@ -264,7 +271,19 @@ class DatasetPlot:
         self._palette_choices = {}
         self._palette_base = None
         self._limits = (kwargs.pop("vmin", None), kwargs.pop("vmax", None))
-        self._hist_enabled = kwargs.pop("hist_colorbar", True)
+        options = hist_colorbar_kwargs
+        if options is not None and (not isinstance(options, dict) or "show" in options):
+            reject(
+                "hist_colorbar_kwargs must be a mapping of style options",
+                ValueError,
+                logger=logger,
+            )
+        self._hist_defaults = self._validate_hist_settings(
+            {"show": hist_colorbar, **(options or {})}
+        )
+        self._hist_panel_settings = [
+            self._hist_defaults.copy() for _ in self._panel_selections()
+        ]
         provided_ax = kwargs.pop("ax", None)
         figsize = kwargs.pop("figsize", None)
         self._notebook_explicit_size = figsize is not None
@@ -471,6 +490,156 @@ class DatasetPlot:
         component = getattr(frame, "component", None)
         return (frame.variable, component) if component is not None else frame.variable
 
+    @staticmethod
+    def _validate_hist_settings(changes: dict[str, Any]) -> dict[str, Any]:
+        """Validate and complete histogram colorbar settings."""
+        settings = {
+            "show": True,
+            "location": "bottom",
+            "log": False,
+            "shrink": 1.0,
+            "fraction": 0.2,
+            "pad": 0.12,
+            "hist_fraction": 0.85,
+        }
+        unknown = set(changes) - set(settings)
+        if unknown:
+            reject(
+                f"Unknown histogram colorbar options: {sorted(unknown)}",
+                ValueError,
+                logger=logger,
+            )
+        settings.update(changes)
+        if not isinstance(settings["location"], str) or settings["location"] not in {
+            "left",
+            "right",
+            "top",
+            "bottom",
+        }:
+            reject(
+                f"Invalid histogram colorbar location: {settings['location']!r}",
+                ValueError,
+                logger=logger,
+            )
+        for name in ("show", "log"):
+            if not isinstance(settings[name], bool):
+                reject(
+                    f"{name} must be a boolean, got {settings[name]!r}",
+                    ValueError,
+                    logger=logger,
+                )
+        for name in ("shrink", "fraction", "pad", "hist_fraction"):
+            value = settings[name]
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not np.isfinite(value)
+            ):
+                reject(
+                    f"{name} must be a finite number, got {value!r}",
+                    ValueError,
+                    logger=logger,
+                )
+            if (
+                (name == "pad" and not 0 <= value < 1)
+                or (name != "pad" and not 0 < value <= 1)
+                or (name == "hist_fraction" and value == 1)
+            ):
+                reject(
+                    f"Invalid histogram colorbar {name}: {value!r}",
+                    ValueError,
+                    logger=logger,
+                )
+        if settings["fraction"] + settings["pad"] >= 1:
+            reject(
+                f"Histogram colorbar fraction {settings['fraction']!r} plus pad "
+                f"{settings['pad']!r} must be less than one",
+                ValueError,
+                logger=logger,
+            )
+        return settings
+
+    def _hist_colorbar_settings(self, panel: int) -> dict[str, Any]:
+        """Return independent settings for a logical panel."""
+        return self._hist_panel_settings[panel].copy()
+
+    def _set_hist_colorbar_settings(self, panel: int, **changes: Any) -> None:
+        """Restyle cached panel artists without reading raster data."""
+        settings = self._validate_hist_settings(
+            {**self._hist_panel_settings[panel], **changes}
+        )
+        if settings == self._hist_panel_settings[panel]:
+            return
+        self._hist_panel_settings[panel] = settings
+        start, end = self._panel_axis_start(panel), self._panel_axis_start(panel + 1)
+        frames = self._frames()
+        for index in range(start, min(end, len(self._panel_states))):
+            state = self._panel_states[index]
+            if state["hist_colorbar"] is not None:
+                self._remove_hist_colorbar(state["hist_colorbar"])
+                state["hist_colorbar"] = None
+            frame = frames[index] if index < len(frames) else None
+            if settings["show"] and state["image"] is not None and frame is not None:
+                self._load_panel(state)
+                self._render_panel_index = panel
+                values = np.ma.asarray(self.image.get_array()).compressed()
+                label = (
+                    "Color slot (ID modulo 256)"
+                    if frame.role in {"labels", "mask", "footprint"}
+                    else frame.units or ""
+                )
+                self.hist_colorbar = self._create_hist_colorbar(values, label)
+                self._refresh_colorbar_ticks(frame)
+                state["hist_colorbar"] = self.hist_colorbar
+        self._load_panel(self._panel_states[0])
+        self.hist_colorbars = tuple(
+            state["hist_colorbar"] for state in self._panel_states
+        )
+        self.figure.canvas.draw_idle()
+        self._refresh_image_widget()
+
+    @staticmethod
+    def _remove_hist_colorbar(colorbar: HistColorbar) -> None:
+        """Remove owned axes and restore the parent's original layout slot."""
+        parent, spec, position, in_layout, anchor, owns_figure = (
+            colorbar._viewer_parent_layout
+        )
+        colorbar.remove()
+        if spec is not None:
+            parent.set_subplotspec(spec)
+        if spec is None or not owns_figure:
+            parent.set_position(position, which="both")
+        parent.set_anchor(anchor)
+        parent.set_in_layout(in_layout)
+
+    def _create_hist_colorbar(self, values: Any, label: str) -> HistColorbar:
+        """Create a colorbar while recording the unmodified parent layout."""
+        spec = (
+            self.ax.get_subplotspec() if hasattr(self.ax, "get_subplotspec") else None
+        )
+        position = self.ax.get_position(original=True).frozen()
+        in_layout = self.ax.get_in_layout()
+        anchor = self.ax.get_anchor()
+        options = self._hist_panel_settings[self._render_panel_index].copy()
+        options.pop("show")
+        colorbar = HistColorbar(
+            values,
+            self.image,
+            ax=self.ax,
+            label=label,
+            use_gridspec=self._owns_figure,
+            **options,
+        )
+        colorbar._viewer_parent_layout = (
+            self.ax,
+            spec,
+            position,
+            in_layout,
+            anchor,
+            self._owns_figure,
+        )
+        return colorbar
+
     def _save_panel(self) -> dict[str, Any]:
         """Capture the artists currently bound to the renderer."""
         return {
@@ -524,7 +693,7 @@ class DatasetPlot:
         # cached-frame redraw recreate them under the new engine.
         for state in self._panel_states:
             if state["hist_colorbar"] is not None:
-                state["hist_colorbar"].remove()
+                self._remove_hist_colorbar(state["hist_colorbar"])
                 state["hist_colorbar"] = None
         try:
             if layout in {"tight", "constrained"}:
@@ -601,6 +770,7 @@ class DatasetPlot:
             )
         self._ensure_comparison()
         self._comparison.add_panel()
+        self._hist_panel_settings.append(self._hist_defaults.copy())
         self._draw_frames()
         self._sync_notebook_controls()
         self._sync_desktop_controls()
@@ -612,13 +782,14 @@ class DatasetPlot:
         start = self._panel_axis_start(index)
         end = self._panel_axis_start(index + 1)
         self._comparison.remove_panel(index)
+        self._hist_panel_settings.pop(index)
         # Retain each surviving panel's palette when axes are rebuilt.
         for _ in range(end - start):
             if start >= len(self._panel_states):
                 break
             state = self._panel_states.pop(start)
             if state["hist_colorbar"] is not None:
-                state["hist_colorbar"].remove()
+                self._remove_hist_colorbar(state["hist_colorbar"])
             state["_overflow"].remove()
             state["ax"].remove()
             self._layout_changed = True
@@ -697,7 +868,7 @@ class DatasetPlot:
             # Keep image axes alive so external references remain valid.
             for state in self._panel_states:
                 if state["hist_colorbar"] is not None:
-                    state["hist_colorbar"].remove()
+                    self._remove_hist_colorbar(state["hist_colorbar"])
                     state["hist_colorbar"] = None
             toolbar = getattr(self.figure.canvas, "toolbar", None)
             if toolbar is not None and hasattr(toolbar, "_nav_stack"):
@@ -747,6 +918,7 @@ class DatasetPlot:
         try:
             for index, state in enumerate(self._panel_states):
                 self._load_panel(state)
+                self._render_panel_index = self._axis_panel_index(index)
                 frame = frames[index] if index < len(frames) else None
                 self._draw_frame(frame)
                 if frame is None and self._comparison is not None:
@@ -779,7 +951,7 @@ class DatasetPlot:
                     self.image.remove()
                     self.image = None
                 if self.hist_colorbar is not None:
-                    self.hist_colorbar.remove()
+                    self._remove_hist_colorbar(self.hist_colorbar)
                     self.hist_colorbar = None
             if self.image is not None:
                 self.image.set_data(np.full((1, 1), np.nan))
@@ -867,16 +1039,6 @@ class DatasetPlot:
             self.image = self.ax.imshow(
                 values, extent=extent, cmap=cmap, norm=norm, **self._imshow_kwargs
             )
-            if self._hist_enabled:
-                self.hist_colorbar = HistColorbar(
-                    values.compressed(),
-                    self.image,
-                    ax=self.ax,
-                    label=label,
-                    use_gridspec=self._owns_figure,
-                    location="bottom",
-                    pad=0.12,
-                )
         else:
             self.image.set_data(values)
             if extent is not None:
@@ -886,16 +1048,11 @@ class DatasetPlot:
             if self.hist_colorbar is not None:
                 self.hist_colorbar.update_data(values.compressed())
                 self.hist_colorbar.set_cbar_label(label)
-        if self._hist_enabled and self.hist_colorbar is None:
-            self.hist_colorbar = HistColorbar(
-                values.compressed(),
-                self.image,
-                ax=self.ax,
-                label=label,
-                use_gridspec=self._owns_figure,
-                location="bottom",
-                pad=0.12,
-            )
+        if (
+            self._hist_panel_settings[self._render_panel_index]["show"]
+            and self.hist_colorbar is None
+        ):
+            self.hist_colorbar = self._create_hist_colorbar(values.compressed(), label)
         if transform is not None:
             a, b, c, d, e, f = transform
             self.image.set_transform(
@@ -1016,6 +1173,9 @@ class DatasetPlot:
                 if method == "set_pair":
                     # Insert a fresh artist slot at the same position as the model.
                     index = args[0] + 1
+                    self._hist_panel_settings.insert(
+                        index, self._hist_panel_settings[args[0]].copy()
+                    )
                     ax = self.figure.add_axes([0, 0, 0.1, 0.1])
                     ax.callbacks.connect("xlim_changed", self._link_view)
                     ax.callbacks.connect("ylim_changed", self._link_view)
@@ -1173,7 +1333,7 @@ class DatasetPlot:
             max=max(0, len(self.model.observation_labels) - 1),
             continuous_update=False,
             description="Frame",
-            layout=widgets.Layout(flex="1 1 200px", min_width="200px"),
+            layout=widgets.Layout(flex="1 1 120px", min_width="0", width="auto"),
         )
         self._label_widget = widgets.Dropdown(
             description="Observation", layout=widgets.Layout(width="100%")
@@ -1195,7 +1355,9 @@ class DatasetPlot:
             ),
             description="Height (in)",
         )
-        self._dpi_widget = widgets.FloatText(value=self._export_dpi, description="DPI")
+        self._dpi_widget = widgets.FloatText(
+            value=self._export_dpi, description="Export DPI"
+        )
         self._image_widget = None
         if self._widget_backend:
             canvas = self.figure.canvas
@@ -1216,19 +1378,34 @@ class DatasetPlot:
             canvas = self._image_widget
             self._refresh_image_widget()
         self._preview_canvas = canvas
+        canvas.layout.flex = "0 0 auto"
+        canvas.layout.margin = "0 auto"
         self._preview_viewport = widgets.Box(
             [canvas],
             layout=widgets.Layout(
                 width="100%",
                 height="auto",
                 align_items="center",
-                justify_content="center",
+                justify_content="flex-start",
+                overflow="auto hidden",
             ),
         )
 
         def watch(widget: Any, callback: Any) -> None:
             widget.observe(callback, names="value")
             self._widget_observers.append((widget, callback))
+
+        def control_pair(*items: Any) -> Any:
+            for item in items:
+                item.layout.flex = "1 1 165px"
+                item.layout.min_width = "0"
+                item.layout.width = "auto"
+                if hasattr(item.style, "description_width"):
+                    item.style.description_width = "initial"
+            return widgets.HBox(
+                list(items),
+                layout=widgets.Layout(width="100%", flex_flow="row wrap"),
+            )
 
         watch(
             self._observation_widget,
@@ -1328,16 +1505,14 @@ class DatasetPlot:
             selectors = ([looks] if looks is not None else []) + list(
                 coordinates.values()
             )
-            for control in selectors:
-                control.layout.width = "180px"
-                control.layout.min_width = "180px"
-            variable.layout.width = "200px"
-            variable.layout.min_width = "200px"
-            minimum_width = 290 + 180 * len(selectors)
+            for control in [*selectors, variable]:
+                control.layout.flex = "1 1 160px"
+                control.layout.min_width = "0"
+                control.layout.width = "auto"
             selector = widgets.HBox(
                 [*selectors, variable, remove],
                 layout=widgets.Layout(
-                    min_width=f"{minimum_width}px", flex=f"1 0 {minimum_width}px"
+                    flex="1 1 280px", min_width="0", flex_flow="row wrap"
                 ),
             )
             watch(
@@ -1369,18 +1544,68 @@ class DatasetPlot:
             apply = widgets.Button(description="Apply limits")
             reset = widgets.Button(description="Reset limits")
             title = widgets.HTML()
+
+            hist = {
+                "show": widgets.Checkbox(description="Show"),
+                "location": widgets.Dropdown(
+                    options=["bottom", "top", "left", "right"],
+                    description="Location",
+                ),
+                "log": widgets.Dropdown(
+                    options=[("Linear", False), ("Log", True)],
+                    description="Count scale",
+                ),
+                "shrink": widgets.FloatText(description="Length"),
+                "fraction": widgets.FloatText(description="Thickness"),
+                "pad": widgets.FloatText(description="Gap"),
+                "hist_fraction": widgets.FloatText(description="Histogram share"),
+            }
+            advanced = widgets.Accordion(
+                children=[
+                    widgets.VBox(
+                        [
+                            control_pair(hist["shrink"], hist["fraction"]),
+                            control_pair(hist["pad"], hist["hist_fraction"]),
+                        ],
+                        layout=widgets.Layout(width="100%"),
+                    )
+                ],
+                selected_index=None,
+                layout=widgets.Layout(width="100%"),
+            )
+            advanced.set_title(0, "Advanced")
+            hist_details = widgets.VBox(
+                [control_pair(hist["location"], hist["log"]), advanced],
+                layout=widgets.Layout(width="100%"),
+            )
             box = widgets.VBox(
                 [
                     title,
                     widgets.VBox(
                         [
                             widgets.HTML("<strong>Colormap</strong>"),
-                            family,
-                            category,
-                            search,
-                            palette,
-                            reverse,
-                            imag_palette,
+                            control_pair(family, category),
+                            control_pair(search, palette),
+                            control_pair(reverse, imag_palette),
+                        ],
+                        layout=widgets.Layout(
+                            border="1px solid #b8bec7", padding="6px", width="100%"
+                        ),
+                    ),
+                    widgets.VBox(
+                        [
+                            widgets.HBox(
+                                [
+                                    widgets.HTML("<strong>HistColorbar</strong>"),
+                                    hist["show"],
+                                ],
+                                layout=widgets.Layout(
+                                    width="100%",
+                                    align_items="center",
+                                    justify_content="space-between",
+                                ),
+                            ),
+                            hist_details,
                         ],
                         layout=widgets.Layout(
                             border="1px solid #b8bec7", padding="6px", width="100%"
@@ -1390,21 +1615,36 @@ class DatasetPlot:
                         [
                             widgets.HTML("<strong>Scale</strong>"),
                             scale,
-                            widgets.HBox([low, high]),
-                            widgets.HBox([apply, reset]),
+                            control_pair(low, high),
+                            control_pair(apply, reset),
                         ],
                         layout=widgets.Layout(
                             border="1px solid #b8bec7", padding="6px", width="100%"
                         ),
                     ),
                 ],
-                layout=widgets.Layout(flex="0 0 auto", min_width="0"),
+                layout=widgets.Layout(flex="1 1 340px", min_width="0"),
             )
-            for widget in (family, category, search, palette, scale):
-                widget.layout.width = "100%"
-            for widget in (low, high):
-                widget.layout.width = "50%"
-                widget.layout.min_width = "0"
+            scale.layout.width = "100%"
+
+            def change_hist(change: Any, key: str) -> None:
+                if self._syncing:
+                    return
+                try:
+                    self._set_hist_colorbar_settings(index, **{key: change["new"]})
+                    self._message.value = ""
+                    hist_details.layout.display = "" if hist["show"].value else "none"
+                    self._layout_notebook_panels()
+                except ValueError as error:
+                    self._message.value = str(error)
+                    self._syncing = True
+                    try:
+                        hist[key].value = self._hist_colorbar_settings(index)[key]
+                    finally:
+                        self._syncing = False
+
+            for key, widget in hist.items():
+                watch(widget, lambda change, key=key: change_hist(change, key))
             controls = {
                 "box": box,
                 "selector": selector,
@@ -1428,6 +1668,8 @@ class DatasetPlot:
                 "low": low,
                 "high": high,
                 "component": None,
+                "hist": hist,
+                "hist_details": hist_details,
             }
             self._panel_controls.append(controls)
 
@@ -1493,7 +1735,7 @@ class DatasetPlot:
             )
             reset.on_click(
                 lambda _, controls=controls: self._apply(
-                    "reset_limits", component=controls["component"]
+                    "reset_limits", component=controls["component"], panel=index
                 )
             )
             self._controls.extend(
@@ -1506,6 +1748,9 @@ class DatasetPlot:
                     search,
                     palette,
                     reverse,
+                    imag_palette,
+                    *hist.values(),
+                    advanced,
                     scale,
                     low,
                     high,
@@ -1517,10 +1762,10 @@ class DatasetPlot:
 
         self._make_panel_control = make_panel_controls
         self._panel_selector_row = widgets.HBox(
-            layout=widgets.Layout(width="100%", overflow="auto hidden")
+            layout=widgets.Layout(width="100%", flex_flow="row wrap")
         )
         self._display_controls = widgets.HBox(
-            layout=widgets.Layout(width="100%", overflow="auto hidden")
+            layout=widgets.Layout(width="100%", flex_flow="row wrap")
         )
         self._add_variable = widgets.Button(
             description="Add variable", disabled=not self._owns_figure
@@ -1538,7 +1783,10 @@ class DatasetPlot:
             description="Layout",
         )
         self._columns_widget = widgets.BoundedIntText(
-            value=self._ncols or 0, min=0, description="Columns"
+            value=self._ncols or 0,
+            min=0,
+            description="Plot columns",
+            tooltip="0 selects automatic columns",
         )
 
         def resize(_button: Any) -> None:
@@ -1562,6 +1810,8 @@ class DatasetPlot:
             self._set_figure_layout(
                 self._layout_widget.value, self._columns_widget.value or None
             )
+            if self._layout_widget.value == "manual":
+                update_spacing(None)
             self.figure.canvas.draw_idle()
             self._layout_notebook_panels()
             self._refresh_image_widget()
@@ -1621,21 +1871,28 @@ class DatasetPlot:
 
         watch(self._layout_widget, spacing_visibility)
         spacing_visibility()
-        for control in self._spacing_widgets.values():
-            watch(control, lambda _change: update_spacing(None))
+
         figure_controls = widgets.VBox(
             [
-                widgets.HTML("<strong>Output size</strong>"),
-                self._width_widget,
-                self._height_widget,
-                self._dpi_widget,
-                self._layout_widget,
-                self._columns_widget,
-                apply_size,
-                *self._spacing_widgets.values(),
+                widgets.HTML("<strong>Figure</strong>"),
+                control_pair(self._width_widget, self._height_widget),
+                control_pair(self._dpi_widget, self._columns_widget),
+                widgets.HTML("<small>Plot columns: 0 = auto</small>"),
+                control_pair(self._layout_widget, apply_size),
+                control_pair(
+                    self._spacing_widgets["left"], self._spacing_widgets["right"]
+                ),
+                control_pair(
+                    self._spacing_widgets["bottom"], self._spacing_widgets["top"]
+                ),
+                control_pair(
+                    self._spacing_widgets["wspace"], self._spacing_widgets["hspace"]
+                ),
                 apply_spacing,
             ],
-            layout=widgets.Layout(border="1px solid #b8bec7", padding="6px"),
+            layout=widgets.Layout(
+                border="1px solid #b8bec7", padding="6px", width="100%"
+            ),
         )
         contents = (observation, display_controls, figure_controls)
         self._section_contents = contents
@@ -1816,6 +2073,11 @@ class DatasetPlot:
             )
             frames = self._frames()
             for index, controls in enumerate(visible_controls):
+                for key, value in self._hist_colorbar_settings(index).items():
+                    controls["hist"][key].value = value
+                controls["hist_details"].layout.display = (
+                    "" if controls["hist"]["show"].value else "none"
+                )
                 axis_index = self._panel_axis_start(index)
                 frame = frames[axis_index] if axis_index < len(frames) else None
                 controls["box"].layout.display = "" if frame is not None else "none"
@@ -1916,14 +2178,21 @@ class DatasetPlot:
         )
         self._notebook_control_width = control_width
         self._notebook_control_left = control_left
-        self._plot_content.layout.width = f"{content_width:g}px"
+        self._plot_content.layout.width = "100%"
+        self._plot_content.layout.max_width = f"{content_width:g}px"
+        center_offset = control_left - content_width / 2
+        operator = "+" if center_offset >= 0 else "-"
+        margin = (
+            f"clamp(0px, calc(50% {operator} {abs(center_offset):g}px), "
+            f"max(0px, calc(100% - {control_width:g}px)))"
+        )
         for group in (self._top_controls, self._bottom_controls):
-            group.layout.width = f"{control_width:g}px"
-            group.layout.margin = f"0 0 0 {control_left:g}px"
+            group.layout.width = "100%"
+            group.layout.max_width = f"{control_width:g}px"
+            group.layout.margin = f"0 0 0 {margin}"
         for controls in self._panel_controls:
-            controls["box"].layout.width = "320px"
-            controls["box"].layout.min_width = "280px"
-            controls["box"].layout.flex = "1 0 280px"
+            controls["box"].layout.flex = "1 1 340px"
+            controls["box"].layout.min_width = "0"
 
     def _png(self) -> bytes:
         buf = io.BytesIO()
@@ -2876,7 +3145,7 @@ class DatasetPlot:
             widget.disconnect(cid)
         for state in self._panel_states:
             if state["hist_colorbar"] is not None:
-                state["hist_colorbar"].remove()
+                self._remove_hist_colorbar(state["hist_colorbar"])
         for control in self._controls:
             if hasattr(control, "disconnect_events"):
                 control.disconnect_events()
@@ -2901,6 +3170,9 @@ class DatasetPlot:
 
             for section in self._section_contents:
                 close_widget(section)
+            for controls in self._panel_controls:
+                close_widget(controls["selector"])
+                close_widget(controls["box"])
             close_widget(self.widget)
         if getattr(self, "_palette_browser", None) is not None:
             import matplotlib.pyplot as plt

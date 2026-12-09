@@ -45,8 +45,13 @@ def test_notebook_position_navigation_and_panel_layout(
             True,
         ]
         assert plot.widget.layout.overflow == "auto hidden"
-        assert plot._plot_content.layout.width.endswith("px")
+        assert plot._plot_content.layout.width == "100%"
+        assert plot._plot_content.layout.max_width.endswith("px")
         assert plot._preview_viewport.layout.height == "auto"
+        assert plot._preview_viewport.layout.overflow == "auto hidden"
+        assert plot._preview_viewport.layout.justify_content == "flex-start"
+        assert plot._preview_canvas.layout.flex == "0 0 auto"
+        assert plot._preview_canvas.layout.margin == "0 auto"
         np.testing.assert_allclose(plot.images[0].get_array(), 3)
         np.testing.assert_allclose(plot.images[1].get_array(), 4)
         plot._navigation_buttons[0].click()
@@ -59,14 +64,15 @@ def test_notebook_position_navigation_and_panel_layout(
         ]
         plot._navigation_buttons[3].click()
         assert plot._label_widget.value == plot._observation_widget.value == 1
-        assert all(c["box"].layout.min_width == "280px" for c in plot._panel_controls)
+        assert all(c["box"].layout.flex == "1 1 340px" for c in plot._panel_controls)
         plot._width_widget.value = 8
         next(
             control
             for control in plot._controls
             if getattr(control, "description", "") == "Apply figure settings"
         ).click()
-        assert plot._plot_content.layout.width.endswith("px")
+        assert plot._plot_content.layout.width == "100%"
+        assert plot._plot_content.layout.max_width.endswith("px")
         assert plot._panel_selections()[0] == ("slc", None)
     finally:
         plot.close()
@@ -245,7 +251,7 @@ def test_notebook_controls_follow_square_raster_bounds(
         left = min(box.x0 for box in boxes) * scale
         right = max(box.x1 for box in boxes) * scale
         canvas_width = plot.figure.get_figwidth() * 100
-        content_width = float(plot._plot_content.layout.width.removesuffix("px"))
+        content_width = float(plot._plot_content.layout.max_width.removesuffix("px"))
         offset = (content_width - canvas_width) / 2
         controls_left = plot._notebook_control_left
         controls_width = plot._notebook_control_width
@@ -256,7 +262,7 @@ def test_notebook_controls_follow_square_raster_bounds(
         assert plot._top_controls.layout.width == plot._bottom_controls.layout.width
         assert plot._top_controls.layout.margin == plot._bottom_controls.layout.margin
         assert float(
-            plot._bottom_controls.layout.width.removesuffix("px")
+            plot._bottom_controls.layout.max_width.removesuffix("px")
         ) == pytest.approx(controls_width, abs=0.01)
 
     try:
@@ -299,11 +305,11 @@ def test_notebook_coordinate_selectors_have_room(
     )
     try:
         controls = plot._panel_controls[0]
-        assert controls["selector"].layout.min_width == "650px"
+        assert controls["selector"].layout.flex_flow == "row wrap"
         assert all(
-            c.layout.min_width == "180px" for c in controls["coordinates"].values()
+            c.layout.flex == "1 1 160px" for c in controls["coordinates"].values()
         )
-        assert controls["variable"].layout.min_width == "200px"
+        assert controls["variable"].layout.flex == "1 1 160px"
         assert controls["remove"].layout.min_width == "90px"
         assert controls["remove"].disabled
         controls["coordinates"]["band"].value = 2
