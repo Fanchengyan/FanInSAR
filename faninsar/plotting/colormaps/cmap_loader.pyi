@@ -280,6 +280,14 @@ class MintpyColormaps(ColormapLoader):
     romanian_r: EnhancedLinearSegmentedColormap
 
 class Cmaps:
+    coronaO: EnhancedLinearSegmentedColormap
+    coronaO_r: EnhancedLinearSegmentedColormap
+    coronaDeepO: EnhancedLinearSegmentedColormap
+    coronaDeepO_r: EnhancedLinearSegmentedColormap
+    nacreO: EnhancedLinearSegmentedColormap
+    nacreO_r: EnhancedLinearSegmentedColormap
+    nacreDeepO: EnhancedLinearSegmentedColormap
+    nacreDeepO_r: EnhancedLinearSegmentedColormap
     GMT: GMTColormaps
     SCM: SCMColormaps
     cmocean: CmoceanColormaps

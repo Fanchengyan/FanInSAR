@@ -88,6 +88,7 @@ def category_tick_labels(
 # ColorCET aliases and categories: https://colorcet.holoviz.org/user_guide/Continuous.html
 # GMT: https://docs.generic-mapping-tools.org/dev/reference/cpts.html
 _CATEGORIES = {
+    "builtin": {"cyclic": "coronaO coronaDeepO nacreO nacreDeepO"},
     "matplotlib": {
         "sequential": (
             "viridis plasma inferno magma cividis Greys Purples Blues Greens "

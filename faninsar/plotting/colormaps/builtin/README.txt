@@ -1,0 +1,19 @@
+FanInSAR phase color lookup tables
+
+Each file contains 256 RGB samples in [0, 1]. For index i, the phase is
+-180 + i * 360 / 256 degrees. The normal-vision CIELAB L* maxima occur at
+index 127 (-1.40625 degrees), aligned with the SCM romaO lightness maximum.
+
+coronaO and coronaDeepO derive from MintPy cmy; nacreO and nacreDeepO derive
+from MintPy dismph. The Deep variants use a custom lightness profile shaped
+with reference to romaO and have darker minima and wider L* ranges. These are
+independently named derived designs, not official Scientific Colour Maps.
+The O suffix denotes a cyclic palette and does not imply SCM affiliation.
+
+MintPy: https://github.com/insarlab/MintPy
+License: https://github.com/insarlab/MintPy/blob/main/LICENSE
+GPL-3.0-or-later; Copyright 2016 Zhang Yunjun and Heresh Fattahi;
+Copyright 2013 Heresh Fattahi.
+
+Scientific Colour Maps 8.0.1 by Fabio Crameri (MIT License):
+https://doi.org/10.5281/zenodo.8409685

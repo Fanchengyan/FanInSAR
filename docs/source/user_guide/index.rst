@@ -12,6 +12,7 @@ examples that describe many common tasks that you can accomplish with FanInSAR.
 
    quick_start
    colormap
+   insar_phase_colormaps
    indexing/index
    plots/index
    query

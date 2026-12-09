@@ -297,6 +297,7 @@ class Cmaps:
         self._colormap_map: dict[str, ColormapLoader] = {}
         for loader in self._loaders.values():
             self._register_loader(loader)
+        self._register_loader(ColormapLoader(Path(__file__).parent / "builtin"))
 
     def _register_loader(self, loader: ColormapLoader) -> None:
         """Register a loader's names in the unified lookup table."""
