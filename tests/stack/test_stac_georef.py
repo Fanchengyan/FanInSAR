@@ -184,6 +184,65 @@ def _view_uri(base_url: str, href: str, suffix: str = ":/values") -> str:
     return f'ZARR:"/vsicurl/{base_url}{path}"{suffix}'
 
 
+def test_http_collection_items_link_paginates_without_changing_portable_catalog(
+    tmp_path: Path,
+) -> None:
+    """The saved HTTP catalog exposes collection search and its next page."""
+    values = np.ones((2, 2), dtype=np.float32)
+    for number in range(21):
+        _publish_geo_zarr(tmp_path, name=f"scene-{number:02}", values=values)
+    _publish_geo_zarr(tmp_path, name="ifg", values=values, kind="ifg")
+    service = stac_service.start_stac_service(tmp_path, port=0, persist_catalog=True)
+    try:
+        root = _json(service.base_url, "/catalog.json")
+        assert root["conformsTo"] == ["https://api.stacspec.org/v1.0.0/collections"]
+        assert root["conformsTo"][0] in _json(service.base_url, "/")["conformsTo"]
+        assert not any(link["rel"] == "data" for link in root["links"])
+        portable_root = json.loads((tmp_path / "catalog.json").read_text())
+        assert "conformsTo" not in portable_root
+
+        collections = _json(service.base_url, "/collections")["collections"]
+        collection = next(
+            entry for entry in collections if entry["id"].startswith("scenes-")
+        )
+        detail = _json(
+            service.base_url,
+            "/collections/" + urllib.parse.quote(collection["id"], safe=""),
+        )
+        assert detail == collection
+        assert any(link["rel"] == "item" for link in detail["links"])
+        assert any(link["rel"] == "parent" for link in detail["links"])
+        item_link = next(link for link in detail["links"] if link["rel"] == "items")
+        assert item_link["type"] == "application/geo+json"
+        parsed = urllib.parse.urlsplit(item_link["href"])
+        assert urllib.parse.parse_qs(parsed.query) == {
+            "collections": [collection["id"]],
+            "limit": ["20"],
+        }
+        first = _json(service.base_url, parsed.path + "?" + parsed.query)
+        assert first["numberMatched"] == 21
+        assert len(first["features"]) == 20
+        next_link = next(link for link in first["links"] if link["rel"] == "next")
+        parsed_next = urllib.parse.urlsplit(next_link["href"])
+        second = _json(service.base_url, parsed_next.path + "?" + parsed_next.query)
+        assert len(second["features"]) == 1
+        assert {
+            item["collection"] for item in first["features"] + second["features"]
+        } == {collection["id"]}
+        assert (
+            len({item["id"] for item in first["features"] + second["features"]}) == 21
+        )
+        assert not any(link["rel"] == "next" for link in second["links"])
+
+        portable_collections = list((tmp_path / "stac" / "collections").rglob("*.json"))
+        assert portable_collections
+        for path in portable_collections:
+            portable = json.loads(path.read_text())
+            assert not any(link["rel"] == "items" for link in portable["links"])
+    finally:
+        service.stop()
+
+
 def test_gdal_reads_float32_and_complex64_georeferenced_views(tmp_path: Path) -> None:
     cases = {
         "float": np.arange(12, dtype="float32").reshape(3, 4),

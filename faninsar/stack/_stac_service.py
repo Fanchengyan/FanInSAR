@@ -44,10 +44,13 @@ __all__ = [
 
 logger = setup_logger(__name__)
 
+_COLLECTIONS_CONFORMANCE = "https://api.stacspec.org/v1.0.0/collections"
+_BROWSE_PAGE_SIZE = 20
+
 CONFORMANCE: tuple[str, ...] = (
     "https://api.stacspec.org/v1.0.0/core",
     "https://api.stacspec.org/v1.0.0/item-search",
-    "https://api.stacspec.org/v1.0.0/collections",
+    _COLLECTIONS_CONFORMANCE,
 )
 
 _CORS_EXPOSE_NAMES = (
@@ -1771,6 +1774,8 @@ async def _root_catalog(request: Any) -> Any:
     document = io.render_root_catalog(
         index, _http_targets(io, base_url, "/catalog.json")
     )
+    # Keep the coordinate tree traversable; full API discovery is at its root link.
+    document["conformsTo"] = [_COLLECTIONS_CONFORMANCE]
     return _json_response(web, _browse_root(request, index, document))
 
 
@@ -1808,26 +1813,42 @@ async def _family_catalog(request: Any) -> Any:
     return _json_response(request.app[_WEB_KEY], document)
 
 
+def _render_http_collection(
+    request: Any, index: Any, collection: Any
+) -> dict[str, Any]:
+    """Render a Collection with its browse parent and paginated Item link."""
+    io = request.app[_IO_KEY]
+    base_url = request.app[_BASE_URL_KEY]
+    collection_id = str(collection.collection_id)
+    view = f"/collections/{quote(collection_id, safe='')}"
+    document = io.render_collection(
+        collection, index, _http_targets(io, base_url, view)
+    )
+    for link in document["links"]:
+        if link.get("rel") == "parent":
+            link["href"] = base_url + _collection_browse_parent(
+                request, index, collection.family
+            )
+    query = urlencode({"collections": collection_id, "limit": _BROWSE_PAGE_SIZE})
+    document["links"].append(
+        {
+            "rel": "items",
+            "href": f"{base_url}/search?{query}",
+            "type": _GEOJSON_MEDIA_TYPE,
+        }
+    )
+    return document
+
+
 async def _collections(request: Any) -> Any:
     """Serve the real extent-backed Collections."""
     web = request.app[_WEB_KEY]
-    io = request.app[_IO_KEY]
     index = request.app[_STATE_KEY].snapshot()
     base_url = request.app[_BASE_URL_KEY]
-    rendered = []
-    for collection in index.collections:
-        collection_id = quote(str(collection.collection_id), safe="")
-        document = io.render_collection(
-            collection,
-            index,
-            _http_targets(io, base_url, f"/collections/{collection_id}"),
-        )
-        for link in document["links"]:
-            if link.get("rel") == "parent":
-                link["href"] = base_url + _collection_browse_parent(
-                    request, index, collection.family
-                )
-        rendered.append(document)
+    rendered = [
+        _render_http_collection(request, index, collection)
+        for collection in index.collections
+    ]
     document = {
         "collections": rendered,
         "links": [
@@ -1845,22 +1866,12 @@ async def _collections(request: Any) -> Any:
 async def _collection(request: Any) -> Any:
     """Serve one real Collection."""
     web = request.app[_WEB_KEY]
-    io = request.app[_IO_KEY]
     index = request.app[_STATE_KEY].snapshot()
-    base_url = request.app[_BASE_URL_KEY]
     collection_id = request.match_info["collection_id"]
     collection = index.collection(collection_id)
     if collection is None:
         raise _ApiError(404, "NotFound", f"unknown collection: {collection_id}")
-    view = f"/collections/{quote(collection_id, safe='')}"
-    document = io.render_collection(
-        collection, index, _http_targets(io, base_url, view)
-    )
-    for link in document["links"]:
-        if link.get("rel") == "parent":
-            link["href"] = base_url + _collection_browse_parent(
-                request, index, collection.family
-            )
+    document = _render_http_collection(request, index, collection)
     return _json_response(web, document)
 
 
