@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
@@ -17,7 +17,7 @@ from faninsar.plotting.utils import create_discrete_colormap
 logger = setup_logger(__name__)
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Sequence
     from datetime import datetime
 
     from matplotlib.axes import Axes
@@ -415,9 +415,22 @@ class Baselines:
                 suffix = f" ({units.strip()})"
                 if not label.endswith(f"({units.strip()})"):
                     label += suffix
-            values = np.asarray(
-                list(data) if isinstance(data, Iterator) else data, dtype=float
-            )
+            try:
+                source = (
+                    list(data)
+                    if isinstance(data, Iterable)
+                    and not hasattr(data, "__array__")
+                    and not hasattr(data, "__getitem__")
+                    else data
+                )
+                values = np.asarray(source, dtype=float)
+            except (TypeError, ValueError) as exc:
+                reject(
+                    "data must contain numeric pair values",
+                    ValueError,
+                    logger=logger,
+                    cause=exc,
+                )
             if values.ndim != 1 or len(values) != len(pairs):
                 reject(
                     "data must be one-dimensional and match the original pairs length",

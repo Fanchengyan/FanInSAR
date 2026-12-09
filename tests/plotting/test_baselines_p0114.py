@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
@@ -95,6 +97,8 @@ def test_input_validation_and_empty_pairs() -> None:
         baseline.plot()
     with pytest.raises(ValueError, match="one-dimensional"):
         baseline.plot(pairs, [[1]])
+    with pytest.raises(ValueError, match="numeric pair values"):
+        baseline.plot(pairs, ["not numeric"])
     with pytest.raises(ValueError, match="both"):
         baseline.plot(pairs, pairs, pairs_removed=pairs)
     result = baseline.plot(Pairs([]))
@@ -169,4 +173,18 @@ def test_custom_metadata_fallbacks_and_temporal_default() -> None:
     plt.close(result.fig)
     result = baseline.plot(pairs)
     assert result.colorbar is None
+    plt.close(result.fig)
+
+
+def test_reusable_iterable_pair_values() -> None:
+    """Accept reusable iterables without requiring an array protocol."""
+
+    class Values:
+        def __iter__(self) -> Iterator[float]:
+            return iter([0.2, 0.8])
+
+    baseline = Baselines(pd.date_range("2020-01-01", periods=3), np.arange(3))
+    pairs = Pairs.from_names(["20200101_20200102", "20200102_20200103"])
+    result = baseline.plot(pairs, Values(), cmap="viridis")
+    np.testing.assert_array_equal(result.pairs_collection.get_array(), [0.2, 0.8])
     plt.close(result.fig)
