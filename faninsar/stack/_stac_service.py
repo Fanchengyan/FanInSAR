@@ -1968,35 +1968,85 @@ def _derived_inputs(
     return generation, admitted, metadata, errors
 
 
+def _label_component(value: str) -> str:
+    """Escape punctuation in one compact observation label component."""
+    return quote(value, safe="-_").replace(".", "%2E")
+
+
+def _label_day(value: Any) -> str | None:
+    """Return a validated calendar day in compact form."""
+    if isinstance(value, str):
+        with suppress(ValueError):
+            return date.fromisoformat(value).isoformat().replace("-", "")
+    return None
+
+
 def _qualify_http_asset_titles(record: Any, item: dict[str, Any]) -> None:
     """Identify the observation in asset titles used by desktop clients."""
     if record.kind not in {"scene", "ifg"} and not (
         record.kind == "geocoded" and record.family == "interferograms"
     ):
         return
-    label = item["properties"]["title"]
+    properties = record.item.get("properties", {})
+    fallback = _label_component(str(record.source_relative_path))
     if record.kind == "scene":
-        raw_date = record.item.get("properties", {}).get("faninsar:date")
-        if isinstance(raw_date, str):
-            with suppress(ValueError):
-                label = f"Scene {date.fromisoformat(raw_date).isoformat()}"
+        label = f"scene_{_label_day(properties.get('faninsar:date')) or fallback}"
+    else:
+        pair = properties.get("faninsar:pair")
+        days = (
+            [_label_day(day) for day in pair]
+            if isinstance(pair, (tuple, list)) and len(pair) == 2
+            else []
+        )
+        observation = (
+            f"{days[0]}-{days[1]}" if len(days) == 2 and all(days) else fallback
+        )
+        label = f"ifg_{observation}"
+        rg, az = (
+            properties.get("faninsar:range_looks"),
+            properties.get("faninsar:azimuth_looks"),
+        )
+        if all(
+            isinstance(v, int) and not isinstance(v, bool) and v > 0 for v in (rg, az)
+        ):
+            label += f"_ml_{rg}x{az}"
+        burst = properties.get("faninsar:burst_id")
+        if isinstance(burst, str) and burst:
+            label += f"_{_label_component(burst)}"
+        if record.kind == "geocoded":
+            name = properties.get("faninsar:name")
+            label += "_geocoded"
+            if isinstance(name, str) and name:
+                label += f"_{_label_component(name)}"
+    used: set[str] = set()
     for key, asset in item.get("assets", {}).items():
         if not isinstance(asset, dict):
             continue
-        title = asset.get("title")
-        if not isinstance(title, str) or not title.strip():
-            title = key
+        source = asset.get("faninsar:source_asset")
+        variable = asset.get("faninsar:dataset_variable")
+        if not isinstance(source, str) or not source:
+            source = key
+        parts = [label, _label_component(source)]
         burst = asset.get("faninsar:burst_id")
         if (
             record.kind == "scene"
-            and "faninsar:dataset_variable" in asset
             and isinstance(burst, str)
             and burst
-            and burst not in title
-            and burst not in label
+            and burst != source
         ):
-            title = f"{title} · burst {burst}"
-        asset["title"] = f"{label} · {title}"
+            parts.append(_label_component(burst))
+        if isinstance(variable, str) and variable:
+            parts.append(_label_component(variable))
+        if asset.get("faninsar:preview") is True or key.endswith(".lazy_geo"):
+            parts.append("lazy_geo")
+        title = "_".join(parts)
+        candidate = title
+        suffix = 2
+        while candidate in used:
+            candidate = f"{title}_{suffix}"
+            suffix += 1
+        used.add(candidate)
+        asset["title"] = candidate
 
 
 def _render_http_item(

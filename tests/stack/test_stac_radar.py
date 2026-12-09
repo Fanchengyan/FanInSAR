@@ -345,7 +345,7 @@ def test_item_advertises_lazy_preview_and_gdal_reads_served_view(
         assert item["geometry"] is None
         assert "proj:code" not in item["properties"]
         assert "coherence_georef" not in item["assets"]
-        assert asset["title"] == f"{item['properties']['title']} · Coherence"
+        assert asset["title"] == "ifg_20240101-20240102_ml_1x1_coherence_lazy_geo"
         assert asset["type"] == "application/vnd+zarr"
         assert asset["roles"] == ["data"]
         assert asset["href"] == (

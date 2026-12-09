@@ -55,15 +55,16 @@ def test_service_publishes_readable_ifg_names_without_app_key_warnings(
             item, native = _item_for_asset(service.base_url, "complex")
             assets = item["assets"]
             assert assets["complex"] == native
-            label = item["properties"]["title"]
-            assert assets["complex.amplitude"]["title"] == (
-                f"{label} · Interferogram amplitude (complex)"
+            assert (
+                assets["complex.amplitude"]["title"]
+                == "ifg_20240101-20240102_ml_1x1_complex_amplitude"
             )
-            assert assets["complex.wrapped_phase"]["title"] == (
-                f"{label} · Wrapped phase (radians) (complex)"
+            assert (
+                assets["complex.wrapped_phase"]["title"]
+                == "ifg_20240101-20240102_ml_1x1_complex_wrapped_phase"
             )
             iq = assets["complex.complex_iq"]
-            assert iq["title"] == f"{label} · Complex I/Q (real, imaginary) (complex)"
+            assert iq["title"] == "ifg_20240101-20240102_ml_1x1_complex_complex_iq"
             assert iq["faninsar:source_asset"] == "complex"
             assert "/derived/" in iq["href"]
 
