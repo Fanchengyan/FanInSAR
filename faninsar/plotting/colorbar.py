@@ -1199,16 +1199,12 @@ class HistColorbar:
         label: str,
         **kwargs: Any,
     ) -> None:
-        """Set labels for the colorbar.
-
-        This method allows you to set labels for the colorbar and histogram
-        with different styling options. You can call it multiple times with
-        different parameters to apply different styles to each label.
+        """Set the colorbar label independently of the histogram label.
 
         Parameters
         ----------
-        label : str, optional
-            Label for the colorbar axis. If None, colorbar label is not changed.
+        label : str
+            Label for the colorbar axis.
         **kwargs
             Additional keyword arguments passed to the label setting methods.
             Common options include: fontsize, color, fontweight, labelpad, etc.
@@ -1221,11 +1217,7 @@ class HistColorbar:
         label: str,
         **kwargs: Any,
     ) -> None:
-        """Set labels for the histogram.
-
-        This method allows you to set labels for the histogram
-        with different styling options. You can call it multiple times with
-        different parameters to apply different styles to each label.
+        """Set the histogram count label independently of the colorbar label.
 
         Parameters
         ----------

@@ -17,6 +17,7 @@ from matplotlib.colors import Normalize
 from matplotlib.figure import Figure
 from matplotlib.transforms import Affine2D
 
+from faninsar.core.variable_role import VariableRole
 from faninsar.logging import reject, setup_logger
 from faninsar.plotting.colorbar import HistColorbar
 from faninsar.plotting.colormaps.picker import (
@@ -27,6 +28,7 @@ from faninsar.plotting.colormaps.picker import (
     favorites,
     resolve_palette,
 )
+from faninsar.plotting.formatters import AutoPiLocator, PiFormatter
 
 if TYPE_CHECKING:
     import xarray as xr
@@ -963,7 +965,16 @@ class DatasetPlot:
                     else "neither"
                 )
                 self.hist_colorbar._set_extend(extend)
-                if low or high:
+                phase = frame.role in {
+                    VariableRole.CIRCULAR_PHASE,
+                    VariableRole.LINEAR_PHASE,
+                    VariableRole.CUMULATIVE_PHASE,
+                    VariableRole.RESIDUAL_PHASE,
+                } and frame.units in {"rad", "radian", "radians"}
+                if phase:
+                    self.hist_colorbar.set_cbar_locator(AutoPiLocator())
+                    self.hist_colorbar.set_cbar_formatter(PiFormatter())
+                elif low or high:
                     labels = [
                         f"{frame.vmin:g}",
                         f"{frame.vmax:g}",

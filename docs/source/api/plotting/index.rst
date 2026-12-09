@@ -45,6 +45,7 @@ Formatters
 
    PiFormatter
    PiLocator
+   AutoPiLocator
    setup_phase_axis
 
 Colormaps
