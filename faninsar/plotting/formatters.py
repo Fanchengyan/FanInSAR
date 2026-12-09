@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from fractions import Fraction
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 from matplotlib.ticker import Formatter, Locator, MaxNLocator, MultipleLocator
@@ -53,6 +53,8 @@ class PiFormatter(Formatter):
 
         """
         super().__init__()
+        self._precision = 16
+        self._spacing = float("inf")
         self.denominator = denominator
         self.use_unicode = use_unicode
         self.latex = latex
@@ -62,6 +64,26 @@ class PiFormatter(Formatter):
             self.symbol = r"\pi"
         else:
             self.symbol = "π" if use_unicode else "pi"
+
+    def set_locs(self, locs: object) -> None:
+        """Choose decimal precision from the spacing and magnitude of ticks."""
+        super().set_locs(locs)
+        values = np.asarray(locs, dtype=float) / np.pi
+        values = np.unique(values[np.isfinite(values)])
+        differences = np.diff(values)
+        self._spacing = float(np.min(differences)) if differences.size else float("inf")
+        self._precision = 17
+        if not differences.size:
+            return
+        for precision in range(1, 18):
+            rounded = np.array(
+                [float(format(value, f".{precision}g")) for value in values]
+            )
+            if len(np.unique(rounded)) == len(values) and np.all(
+                np.abs(rounded - values) <= self._spacing * 1e-4
+            ):
+                self._precision = precision
+                break
 
     def __call__(self, x: float, pos: int | None = None) -> str:  # noqa: ARG002
         """Format a tick value as a multiple of π.
@@ -88,7 +110,9 @@ class PiFormatter(Formatter):
         # Only use a fraction when it represents the actual floating value.
         try:
             frac = Fraction(x_pi).limit_denominator(self.denominator)
-            if frac.numerator and abs(float(frac) - x_pi) <= 2 * abs(np.spacing(x_pi)):
+            if frac.numerator and abs(float(frac) - x_pi) <= min(
+                2 * abs(np.spacing(x_pi)), self._spacing * 1e-4
+            ):
                 if self.latex:
                     return self._format_latex(frac.numerator, frac.denominator)
                 return self._format_plain(frac.numerator, frac.denominator)
@@ -114,7 +138,7 @@ class PiFormatter(Formatter):
 
     def _format_latex(self, numerator: int, denominator: int) -> str:
         """Format numerator/denominator as a LaTeX multiple of π."""
-        sign = "\u2212" if numerator < 0 else ""
+        sign = "-" if numerator < 0 else ""
         abs_numerator = abs(numerator)
 
         if denominator == 1:
@@ -129,9 +153,9 @@ class PiFormatter(Formatter):
 
     def _format_decimal(self, value: float) -> str:
         """Format a decimal multiple of π."""
-        text = repr(abs(value))
+        text = format(abs(float(value)), f".{self._precision}g")
         text = text.removesuffix(".0")
-        sign = "\u2212" if value < 0 else ""
+        sign = ("-" if self.latex else "\u2212") if value < 0 else ""
         label = f"{sign}{text}{self.symbol}"
         return f"${label}$" if self.latex else label
 
@@ -219,7 +243,7 @@ class AutoPiLocator(Locator):
 
     """
 
-    def __init__(self, nbins: int | str = "auto") -> None:
+    def __init__(self, nbins: int | Literal["auto"] = "auto") -> None:
         """Initialize the adaptive locator."""
         super().__init__()
         self._locator = MaxNLocator(nbins=nbins, steps=[1, 1.25, 2, 2.5, 5, 10])

@@ -53,7 +53,7 @@ class TestPiFormatter:
         formatter = PiFormatter(latex=True)
         assert formatter(0.0) == "$0$"
         assert formatter(np.pi / 2) == "$\\frac{\\pi}{2}$"
-        assert formatter(-np.pi) == "$−\\pi$"
+        assert formatter(-np.pi) == "$-\\pi$"
         assert formatter(3 * np.pi / 4) == "$\\frac{3\\pi}{4}$"
         decimal_value = np.pi * 1.1
         assert formatter(decimal_value) == "$1.1\\pi$"
@@ -140,4 +140,27 @@ def test_linear_locator_exact_count_and_offset_labels() -> None:
     fig.canvas.draw()
     assert len(ax.get_xticks()) == 5
     assert len({label.get_text() for label in ax.get_xticklabels()}) == 5
+    plt.close(fig)
+
+
+def test_decimal_labels_follow_tick_spacing_after_zoom() -> None:
+    """Decimal labels stay concise and distinct across axis redraws."""
+    from matplotlib.ticker import FixedLocator
+
+    fig, ax = plt.subplots()
+    formatter = PiFormatter()
+    ax.xaxis.set_major_formatter(formatter)
+    values = np.array([0.11, 0.22, 0.33, 0.44]) * np.pi
+    ax.xaxis.set_major_locator(FixedLocator(values))
+    fig.canvas.draw()
+    assert [formatter(v) for v in values] == ["0.11π", "0.22π", "0.33π", "0.44π"]
+    values = np.array([20.01, 20.02, 20.03]) * np.pi
+    ax.xaxis.set_major_locator(FixedLocator(values))
+    ax.set_xlim(values[0], values[-1])
+    fig.canvas.draw()
+    assert [formatter(v) for v in values] == ["20.01π", "20.02π", "20.03π"]
+    values = np.array([1 + 1e-10, 1 + 2e-10, 1 + 3e-10]) * np.pi
+    formatter.set_locs(values)
+    assert len({formatter(v) for v in values}) == 3
+    assert all(formatter(v) != "π" for v in values)
     plt.close(fig)
