@@ -10,7 +10,7 @@ from matplotlib.ticker import Formatter, Locator, MaxNLocator, MultipleLocator
 
 if TYPE_CHECKING:
     from matplotlib.axis import Axis
-    from numpy.typing import NDArray
+    from numpy.typing import ArrayLike, NDArray
 
 
 class PiFormatter(Formatter):
@@ -65,7 +65,7 @@ class PiFormatter(Formatter):
         else:
             self.symbol = "π" if use_unicode else "pi"
 
-    def set_locs(self, locs: object) -> None:
+    def set_locs(self, locs: ArrayLike) -> None:
         """Choose decimal precision from the spacing and magnitude of ticks."""
         super().set_locs(locs)
         values = np.asarray(locs, dtype=float) / np.pi
@@ -122,19 +122,11 @@ class PiFormatter(Formatter):
 
     def _format_plain(self, numerator: int, denominator: int) -> str:
         """Format numerator/denominator as a plain-text multiple of π."""
-        if denominator == 1:
-            if numerator == 1:
-                return f"{self.symbol}"
-            if numerator == -1:
-                return f"\u2212{self.symbol}"
-            return f"{str(numerator).replace(chr(45), chr(8722))}{self.symbol}"
-        if numerator == 1:
-            return f"{self.symbol}/{denominator}"
-        if numerator == -1:
-            return f"\u2212{self.symbol}/{denominator}"
-        return (
-            f"{str(numerator).replace(chr(45), chr(8722))}{self.symbol}/{denominator}"
-        )
+        sign = "\u2212" if numerator < 0 else ""
+        magnitude = abs(numerator)
+        coefficient = "" if magnitude == 1 else str(magnitude)
+        suffix = "" if denominator == 1 else f"/{denominator}"
+        return f"{sign}{coefficient}{self.symbol}{suffix}"
 
     def _format_latex(self, numerator: int, denominator: int) -> str:
         """Format numerator/denominator as a LaTeX multiple of π."""
@@ -240,6 +232,9 @@ class AutoPiLocator(Locator):
     ----------
     nbins : int or {"auto"}, optional
         Maximum number of intervals, following Matplotlib's MaxNLocator.
+        The visible tick count can include both endpoints and need not equal
+        this number. ``"auto"`` adapts density to the axis length. Use
+        ``matplotlib.ticker.LinearLocator(numticks=N)`` for exactly N ticks.
 
     """
 
