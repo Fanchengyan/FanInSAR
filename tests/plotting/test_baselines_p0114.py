@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from typing import TYPE_CHECKING
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
 from faninsar import Baselines, Pairs
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 
 def test_selected_union_nodes_and_custom_pair_order() -> None:
