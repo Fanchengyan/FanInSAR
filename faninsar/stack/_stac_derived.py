@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 logger = setup_logger(__name__)
 
 _CHUNK = 32
-_GEOGRAPHIC_SCENE_CHUNK = 128
+_GEOGRAPHIC_SCENE_CHUNK = 256
 
 
 @dataclass(frozen=True, slots=True)

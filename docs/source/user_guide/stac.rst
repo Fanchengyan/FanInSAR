@@ -266,6 +266,13 @@ source, such as ``Interferogram amplitude (complex)`` and
 available. Derived keys depend on the actual source key; inspect the Item's
 ``assets`` and metadata rather than assuming every Item has these views.
 
+For a Scene already on a geographic grid, derived views compute only requested
+tiles, with up to 256 pixels per axis. Repeated requests can reuse completed
+tiles from a temporary per-service least-recently-used cache, bounded to 32 MiB
+and 4,096 entries. Source and support identities are still revalidated. A
+refresh, source generation change, or service shutdown invalidates the cache;
+the cache writes nothing to disk.
+
 I/Q values are a float32 ``values`` array with dimensions ``band, y, x``:
 band 1 is I (real), band 2 is Q (imaginary). The ordered ``band_names``
 attribute carries these labels, and the separate ``validity`` array carries

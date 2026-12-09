@@ -19,6 +19,7 @@ import socket
 import stat
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field, fields, is_dataclass, replace
@@ -113,6 +114,7 @@ _GEOREF_KEY: Any = None
 _RADAR_KEY: Any = None
 _STACK_KEY: Any = None
 _DERIVED_SEMAPHORE_KEY: Any = None
+_DERIVED_LOCKS_KEY: Any = None
 _SERVICE_KEY: Any = None
 
 
@@ -120,7 +122,7 @@ def _initialize_app_keys(web: Any) -> None:
     """Create stable aiohttp application keys without importing it eagerly."""
     global _APP_KEYS_READY, _WEB_KEY, _IO_KEY, _STATE_KEY, _WORK_DIR_KEY  # noqa: PLW0603
     global _BASE_URL_KEY, _GEOREF_KEY, _RADAR_KEY, _STACK_KEY  # noqa: PLW0603
-    global _DERIVED_SEMAPHORE_KEY, _SERVICE_KEY  # noqa: PLW0603
+    global _DERIVED_SEMAPHORE_KEY, _DERIVED_LOCKS_KEY, _SERVICE_KEY  # noqa: PLW0603
     with _APP_KEYS_LOCK:
         if _APP_KEYS_READY:
             return
@@ -133,6 +135,7 @@ def _initialize_app_keys(web: Any) -> None:
         _RADAR_KEY = web.AppKey("faninsar:stac:radar")
         _STACK_KEY = web.AppKey("faninsar:stac:stack")
         _DERIVED_SEMAPHORE_KEY = web.AppKey("faninsar:stac:derived-semaphore")
+        _DERIVED_LOCKS_KEY = web.AppKey("faninsar:stac:derived-locks")
         _SERVICE_KEY = web.AppKey("faninsar:stac:service")
         _APP_KEYS_READY = True
 
@@ -904,6 +907,8 @@ def _derived_receipt_fingerprint(work_dir: Path, record: Any) -> str:  # noqa: P
 
 _MAX_DERIVED_KEYS = 100_000
 _MAX_DERIVED_KEY_BYTES = 8 * 1024 * 1024
+_DERIVED_CACHE_BYTES = 32 * 1024 * 1024
+_DERIVED_CACHE_ENTRIES = 4096
 
 
 class _DerivedInventoryLimitError(Exception):
@@ -2574,6 +2579,18 @@ async def _zarr_view(request: Any) -> Any:
 
 async def _derived_view(request: Any) -> Any:
     """Bound concurrent validation and reads for virtual scientific views."""
+    relative = request.match_info.get("relative", "")
+    record = request.app[_STATE_KEY].snapshot().record(request.match_info["public_id"])
+    if (
+        request.method == "GET"
+        and record is not None
+        and record.kind == "scene"
+        and relative.startswith(("values/c/", "validity/c/"))
+    ):
+        key = (request.match_info["identity"], relative)
+        locks = request.app[_DERIVED_LOCKS_KEY]
+        async with locks[hash(key) % len(locks)], request.app[_DERIVED_SEMAPHORE_KEY]:
+            return await _derived_view_locked(request)
     async with request.app[_DERIVED_SEMAPHORE_KEY]:
         return await _derived_view_locked(request)
 
@@ -2619,6 +2636,8 @@ async def _derived_view_locked(request: Any) -> Any:
             503, "ServiceUnavailable", "derived raster is unavailable"
         ) from None
     etag = _asset_etag(view.identity, "derived", normalized or "/")
+    cache_key = None
+    cache_hit = False
     if not normalized:
         children = ("zarr.json", "values/", "validity/", "x/", "y/")
         rows = "\n".join(
@@ -2677,15 +2696,28 @@ async def _derived_view_locked(request: Any) -> Any:
             )
             return _radar_head_response(web, request, size, etag=etag, modified=0.0)
         try:
-            payload = await asyncio.to_thread(
-                derived.read_chunk,
-                record,
-                view,
-                parsed,
-                lambda target, key, relative, receipt: _read_derived_source_key(
-                    work_dir, target, key, relative, receipt, snapshots[key]
-                ),
+            if (
+                record.kind == "scene"
+                and view.source.grid_domain == "geographic"
+                and view.context is None
+            ):
+                cache_key = (view.identity, normalized)
+            payload = (
+                state.cached_derived(index, generation, cache_key)
+                if cache_key is not None
+                else None
             )
+            cache_hit = payload is not None
+            if payload is None:
+                payload = await asyncio.to_thread(
+                    derived.read_chunk,
+                    record,
+                    view,
+                    parsed,
+                    lambda target, key, relative, receipt: _read_derived_source_key(
+                        work_dir, target, key, relative, receipt, snapshots[key]
+                    ),
+                )
             scanned_keys = 0
             scanned_bytes = 0
             for key in (view.source.source_key, view.source.support_key):
@@ -2715,6 +2747,8 @@ async def _derived_view_locked(request: Any) -> Any:
         or (view.context is not None and not view.context.validate())
     ):
         raise _ApiError(404, "NotFound", "asset is not available")
+    if cache_key is not None and not cache_hit:
+        state.cache_derived(index, generation, cache_key, payload)
     return _view_bytes_response(
         web, request, payload, etag=etag, modified=0.0, media_type=media_type
     )
@@ -3222,6 +3256,7 @@ def _create_app(
     app[_STACK_KEY] = stack
     app[_SERVICE_KEY] = [None]
     app[_DERIVED_SEMAPHORE_KEY] = asyncio.Semaphore(4)
+    app[_DERIVED_LOCKS_KEY] = tuple(asyncio.Lock() for _ in range(64))
     app[_GEOREF_KEY] = georef.GeorefProvider(
         open_metadata=lambda record, asset_key: _read_native_zarr_metadata(
             work_dir, record, asset_key
@@ -3310,6 +3345,9 @@ class _IndexState:
         self._epoch = secrets.token_hex(16)
         self._derived_failures: set[str] = set()
         self._derived_failures_overflow = False
+        self._derived_chunks: OrderedDict[tuple[str, str], bytes] = OrderedDict()
+        self._derived_chunk_bytes = 0
+        self._derived_cache_closed = False
 
     def _capture(self, index: Any) -> tuple[dict, dict]:
         """Capture key identities once, bounded across the whole generation."""
@@ -3511,6 +3549,55 @@ class _IndexState:
             else:
                 self._derived_failures.add(identity)
 
+    def cached_derived(
+        self, index: Any, generation: str, key: tuple[str, str]
+    ) -> bytes | None:
+        """Return a cached chunk only for the current validated generation."""
+        with self._lock:
+            if (
+                self._derived_cache_closed
+                or self._index is not index
+                or generation != f"{index.generation}:{self._epoch}"
+            ):
+                return None
+            payload = self._derived_chunks.get(key)
+            if payload is not None:
+                self._derived_chunks.move_to_end(key)
+            return payload
+
+    def cache_derived(
+        self, index: Any, generation: str, key: tuple[str, str], payload: bytes
+    ) -> None:
+        """Retain validated bytes within generation and memory limits."""
+        with self._lock:
+            if (
+                self._derived_cache_closed
+                or self._index is not index
+                or generation != f"{index.generation}:{self._epoch}"
+                or self._derived_failures_overflow
+                or key[0] in self._derived_failures
+                or len(payload) > _DERIVED_CACHE_BYTES
+            ):
+                return
+            previous = self._derived_chunks.pop(key, None)
+            if previous is not None:
+                self._derived_chunk_bytes -= len(previous)
+            while self._derived_chunks and (
+                self._derived_chunk_bytes + len(payload) > _DERIVED_CACHE_BYTES
+                or len(self._derived_chunks) >= _DERIVED_CACHE_ENTRIES
+            ):
+                _, evicted = self._derived_chunks.popitem(last=False)
+                self._derived_chunk_bytes -= len(evicted)
+            self._derived_chunks[key] = payload
+            self._derived_chunk_bytes += len(payload)
+
+    def clear_derived_cache(self) -> None:
+        """Release cached bytes at service shutdown."""
+        with self._lock:
+            self._derived_cache_closed = True
+            self._derived_chunks.clear()
+            self._derived_chunk_bytes = 0
+
     def swap(self, index: Any) -> None:
         """Capture a new generation before atomically replacing the snapshot."""
         assets, errors = self._capture_records(index)
@@ -3521,6 +3608,8 @@ class _IndexState:
             self._epoch = secrets.token_hex(16)
             self._derived_failures.clear()
             self._derived_failures_overflow = False
+            self._derived_chunks.clear()
+            self._derived_chunk_bytes = 0
 
 
 class _MetadataWatch:
@@ -4075,6 +4164,7 @@ class StackStacService:
         self._stopping.set()
         self._reconcile_wakeup.set()
         registration = _begin_stop(self)
+        self._state.clear_derived_cache()
         self._runtime.stop()
         if self._watch is not None:
             self._watch.stop()

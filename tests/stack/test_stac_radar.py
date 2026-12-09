@@ -1734,11 +1734,11 @@ def test_stale_refresh_cleanup_preserves_current_failures(
 
 def test_geographic_scene_derived_http_chunks_match_grid(tmp_path: Path) -> None:
     """Geographic Scene tiles and coordinates share the larger bounded grid."""
-    shape = (145, 170)
+    shape = (273, 298)
     rows, cols = np.indices(shape)
     source = (rows + 1j * cols).astype(np.complex64)
     valid = np.ones(shape, dtype=bool)
-    valid[130, 135] = False
+    valid[258, 263] = False
     write_scene(
         tmp_path / "products" / "geographic-scene",
         date_id=DATE,
@@ -1770,32 +1770,32 @@ def test_geographic_scene_derived_http_chunks_match_grid(tmp_path: Path) -> None
         children = document["consolidated_metadata"]["metadata"]
         for name in ("values", "validity"):
             assert children[name]["chunk_grid"]["configuration"]["chunk_shape"] == [
-                128,
-                128,
+                256,
+                256,
             ]
         for name in ("x", "y"):
-            assert children[name]["chunk_grid"]["configuration"]["chunk_shape"] == [128]
+            assert children[name]["chunk_grid"]["configuration"]["chunk_shape"] == [256]
         status, _, data = _request(service.base_url, path + "values/c/1/1")
         assert status == 200
-        edge = np.frombuffer(data, dtype="<f4").reshape(128, 128)
-        expected = np.abs(source[128:, 128:])
+        edge = np.frombuffer(data, dtype="<f4").reshape(256, 256)
+        expected = np.abs(source[256:, 256:])
         np.testing.assert_allclose(
-            edge[:17, :42][valid[128:, 128:]], expected[valid[128:, 128:]]
+            edge[:17, :42][valid[256:, 256:]], expected[valid[256:, 256:]]
         )
         assert np.isnan(edge[2, 7])
         assert np.isnan(edge[17:, :]).all()
         assert np.isnan(edge[:, 42:]).all()
         status, _, data = _request(service.base_url, path + "validity/c/1/1")
         assert status == 200
-        mask = np.frombuffer(data, dtype="u1").reshape(128, 128)
-        np.testing.assert_array_equal(mask[:17, :42], valid[128:, 128:])
+        mask = np.frombuffer(data, dtype="u1").reshape(256, 256)
+        np.testing.assert_array_equal(mask[:17, :42], valid[256:, 256:])
         assert not mask[17:, :].any()
         assert not mask[:, 42:].any()
         for axis, first, step in (("x", 10.0, 0.01), ("y", 20.0, -0.01)):
             status, _, data = _request(service.base_url, path + f"{axis}/c/1")
             assert status == 200
             coordinates = np.frombuffer(data, dtype="<f8")
-            assert coordinates[0] == pytest.approx(first + step * 128.5)
+            assert coordinates[0] == pytest.approx(first + step * 256.5)
         assert _request(service.base_url, path + "values/c/2/0")[0] == 404
         with rasterio.open(asset["faninsar:gdal_uri"]) as dataset:
             assert list(dataset.transform)[:6] == pytest.approx(
@@ -1803,7 +1803,7 @@ def test_geographic_scene_derived_http_chunks_match_grid(tmp_path: Path) -> None
             )
             observed = dataset.read(1)
             np.testing.assert_allclose(observed[valid], np.abs(source)[valid])
-            assert np.isnan(observed[130, 135])
+            assert np.isnan(observed[258, 263])
 
 
 @pytest.mark.parametrize(
@@ -1830,7 +1830,7 @@ def test_derived_chunk_identity_compatibility(
         source_key="slc",
         support_key="valid",
         variable="amplitude",
-        shape=(145, 170),
+        shape=(273, 298),
         grid_domain=domain,
         crs="EPSG:4326",
         transform=(0.01, 0, 10, 0, -0.01, 20),
@@ -1858,7 +1858,13 @@ def test_derived_chunk_identity_compatibility(
         json.dumps(old_payload, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
     assert (view.identity != old_identity) is changed
-    assert view.chunk == ((128, 128) if changed else (32, 32))
+    assert view.chunk == ((256, 256) if changed else (32, 32))
+    if changed:
+        old_payload["chunk_layout"] = {"version": 1, "shape": (128, 128)}
+        old_128_identity = hashlib.sha256(
+            json.dumps(old_payload, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        assert view.identity != old_128_identity
 
 
 def test_derived_iq_served_over_http_to_gdal(tmp_path: Path) -> None:
