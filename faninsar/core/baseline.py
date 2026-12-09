@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -16,7 +17,7 @@ from faninsar.plotting.utils import create_discrete_colormap
 logger = setup_logger(__name__)
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterable, Sequence
     from datetime import datetime
 
     from matplotlib.axes import Axes
@@ -24,7 +25,7 @@ if TYPE_CHECKING:
     from matplotlib.figure import Figure, SubFigure
     from matplotlib.legend import Legend
 
-    from faninsar.core.pair import Pairs
+    from faninsar.core.pair import Pair, Pairs
     from faninsar.plotting.colorbar import HistColorbar
 
 
@@ -163,65 +164,80 @@ class Baselines:
         return bs
 
     def _create_pairs_collection(
-        self, pairs: Pairs, cmap: str | None, ax: Axes
+        self,
+        pairs: Pairs,
+        values: np.ndarray,
+        label: str,
+        cmap: str | None,
+        ax: Axes,
+        *,
+        temporal: bool,
     ) -> tuple[LineCollection, HistColorbar | None]:
-        """Create LineCollection for pairs and optional colorbar."""
+        """Create the retained edge collection and optional histogram colorbar."""
         from matplotlib.collections import LineCollection
         from matplotlib.dates import date2num
 
-        # Create line segments for pairs
-        pair_segments = [
+        series = self.series
+        segments = [
             [
-                [date2num(p.primary), self.series[p.primary]],
-                [date2num(p.secondary), self.series[p.secondary]],
+                [date2num(p.primary), series[p.primary]],
+                [date2num(p.secondary), series[p.secondary]],
             ]
             for p in pairs
         ]
+        finite = np.isfinite(values)
+        if cmap is None or not finite.any():
+            color = "tab:blue" if cmap is None else "0.5"
+            return ax.add_collection(LineCollection(segments, colors=color)), None
 
-        if cmap is not None:
-            days_array = pairs.days.data
-            unique_days = np.unique(days_array)
-            discrete_cmap, norm = create_discrete_colormap(unique_days, cmap)
+        from matplotlib.colors import Normalize
 
-            lc = LineCollection(
-                pair_segments, cmap=discrete_cmap, norm=norm, linestyles="-"
-            )
-            lc.set_array(days_array)
-            pairs_collection = ax.add_collection(lc)
-
-            from faninsar.plotting.colorbar import HistColorbar
-
-            colorbar = HistColorbar(
-                data=days_array,
-                mappable=lc,
-                ax=ax,
-                label="Temporal baseline (days)",
-                ticks=unique_days,
-            )
+        unique = np.unique(values[finite])
+        if temporal:
+            edge_cmap, norm = create_discrete_colormap(unique, cmap)
         else:
-            lc = LineCollection(pair_segments, colors="tab:blue", linestyles="-")
-            pairs_collection = ax.add_collection(lc)
-            colorbar = None
+            edge_cmap = plt.get_cmap(cmap).copy()
+            norm = Normalize(vmin=unique[0], vmax=unique[-1])
+        edge_cmap.set_bad("0.5")
+        collection = LineCollection(segments, cmap=edge_cmap, norm=norm)
+        collection.set_array(np.ma.masked_invalid(values))
+        ax.add_collection(collection)
+        from faninsar.plotting.colorbar import HistColorbar
 
-        return pairs_collection, colorbar
+        colorbar = HistColorbar(
+            data=values[finite],
+            mappable=collection,
+            ax=ax,
+            label=label,
+            ticks=unique if temporal else None,
+        )
+        return collection, colorbar
 
     def _plot_gaps(
-        self, pairs: Pairs, pairs_removed: Pairs | None, ax: Axes
+        self, dates: pd.DatetimeIndex, retained: Pairs, ax: Axes
     ) -> LineCollection | None:
-        """Plot gap lines."""
-        if len(pairs) == 0:
+        """Plot uncovered intervals on the complete selected date axis."""
+        if len(dates) < 2:
             return None
-
-        gaps = pairs.parse_gaps(pairs_removed)
-        if len(gaps) == 0:
+        coverage_delta = np.zeros(len(dates), dtype=int)
+        starts = dates.searchsorted(retained.primary)
+        ends = dates.searchsorted(retained.secondary)
+        np.add.at(coverage_delta, starts, 1)
+        np.add.at(coverage_delta, ends, -1)
+        gaps = dates[1:][np.cumsum(coverage_delta[:-1]) == 0]
+        values = self.series.reindex(dates).to_numpy()
+        values = values[np.isfinite(values)]
+        if not len(gaps) or not len(values):
             return None
-
-        dates_valid = np.setdiff1d(pairs.dates.data, gaps)
-        vals = self.series[dates_valid]
-        margin = vals.std() / 3
-        ymin, ymax = vals.min() - margin, vals.max() + margin
-
-        return ax.vlines(gaps, ymin=ymin, ymax=ymax, color="k", ls="--", alpha=0.5)
+        margin = np.std(values) / 3
+        return ax.vlines(
+            gaps,
+            ymin=values.min() - margin,
+            ymax=values.max() + margin,
+            color="k",
+            ls="--",
+            alpha=0.5,
+        )
 
     def _create_legend(
         self,
@@ -265,7 +281,7 @@ class Baselines:
                 proxy = Line2D(
                     [],
                     [],
-                    color="tab:blue",
+                    color=pairs_collection.get_colors()[0],
                     linestyle="-",
                 )
             handles.append(proxy)
@@ -290,12 +306,14 @@ class Baselines:
     def plot(
         self,
         pairs: Pairs | None = None,
-        pairs_removed: Pairs | None = None,
+        data: Literal["temporal", "spatial"] | Iterable[float] | Pairs | None = None,
         ax: Axes | None = None,
         cmap: str | None = None,
         plot_gaps: bool = True,
         legend: bool = True,
         figsize: tuple[float, float] = (12, 4),
+        *,
+        pairs_removed: Pairs | None = None,
     ) -> BaselinePlotResult:
         """Plot the baselines of the interferograms.
 
@@ -303,19 +321,22 @@ class Baselines:
         ----------
         pairs : Pairs
             All pairs used (temporal baseline).
+        data : {"temporal", "spatial"} or array-like, optional
+            Edge values in the original pair order. Defaults to temporal days.
+            A Pairs value is accepted as the legacy removed-pairs argument.
         pairs_removed : Pairs, optional
-            The pairs removed. Default is None.
+            Removed pairs, passed by keyword.
         ax : Axes, optional
             The axes of the plot. If None, a new plot will be created.
         cmap : str, optional
-            Colormap name to color-code pairs by temporal baseline (days).
+            Colormap name to color-code retained pairs by their data values.
             If None, pairs are plotted with a single color.
         plot_gaps : bool
             Whether to plot the gaps between acquisitions. Default is True.
         legend : bool
             Whether to show the legend. Default is True.
         figsize : tuple[float, float], optional
-            Figure size if a new figure is created. Default is (10, 4).
+            Figure size if a new figure is created. Default is (12, 4).
 
         Returns
         -------
@@ -364,62 +385,136 @@ class Baselines:
                 ValueError,
                 logger=logger,
             )
-        # Only draw edges with two measured endpoints. Missing data stays missing.
-        available = self.series[np.isfinite(self.values)]
-        measured_pairs = [
-            p
-            for p in pairs
-            if p.primary in available.index and p.secondary in available.index
-        ]
-        pairs = Pairs([p.values for p in measured_pairs], sort=False)
-        if pairs_removed is not None:
-            removed = [
-                p
-                for p in pairs_removed
-                if p.primary in available.index and p.secondary in available.index
-            ]
-            pairs_removed = Pairs([p.values for p in removed], sort=False)
+        if isinstance(data, Pairs):
+            if pairs_removed is not None:
+                reject(
+                    "removed pairs supplied both positionally and by keyword",
+                    ValueError,
+                    logger=logger,
+                )
+            pairs_removed, data = data, None
+        if pairs_removed is not None and not isinstance(pairs_removed, Pairs):
+            reject("pairs_removed must be a Pairs collection", TypeError, logger=logger)
+
+        series = self.series
+        custom = data is not None and not isinstance(data, str)
+        if custom:
+            attrs = getattr(data, "attrs", {})
+            long_name = attrs.get("long_name") if hasattr(attrs, "get") else None
+            name = getattr(data, "name", None)
+            label = next(
+                (
+                    x.strip()
+                    for x in (long_name, name)
+                    if isinstance(x, str) and x.strip()
+                ),
+                "Pair value",
+            )
+            units = attrs.get("units") if hasattr(attrs, "get") else None
+            if isinstance(units, str) and units.strip():
+                suffix = f" ({units.strip()})"
+                if not label.endswith(f"({units.strip()})"):
+                    label += suffix
+            values = np.asarray(
+                list(data) if isinstance(data, Iterator) else data, dtype=float
+            )
+            if values.ndim != 1 or len(values) != len(pairs):
+                reject(
+                    "data must be one-dimensional and match the original pairs length",
+                    ValueError,
+                    logger=logger,
+                )
+        elif data is None or data == "temporal":
+            values = np.asarray(pairs.days.data, dtype=float)
+            label = "Temporal baseline (days)"
+        elif data == "spatial":
+            values = np.array(
+                [
+                    series.get(p.secondary, np.nan) - series.get(p.primary, np.nan)
+                    for p in pairs
+                ],
+                dtype=float,
+            )
+            label = "Perpendicular baseline (m)"
+        else:
+            reject(
+                "data must be 'temporal', 'spatial', or one-dimensional pair values",
+                ValueError,
+                logger=logger,
+            )
+
+        removed_by_name = (
+            {}
+            if pairs_removed is None
+            else dict(zip(pairs_removed.to_names(), pairs_removed, strict=True))
+        )
+        retained_by_name = {}
+        for name, pair, value in zip(pairs.to_names(), pairs, values, strict=True):
+            if name in removed_by_name:
+                continue
+            if name in retained_by_name:
+                previous = retained_by_name[name][1]
+                if custom and not (
+                    value == previous or (np.isnan(value) and np.isnan(previous))
+                ):
+                    reject(
+                        f"Conflicting values for pair {name}; "
+                        "deduplicate pairs and corresponding data together",
+                        ValueError,
+                        logger=logger,
+                    )
+                continue
+            retained_by_name[name] = (pair, value)
+
+        all_pairs = list(pairs) + list(removed_by_name.values())
+        dates = pd.DatetimeIndex(
+            sorted({date for p in all_pairs for date in (p.primary, p.secondary)})
+        )
+        available = series[np.isfinite(self.values)]
+
+        def measured(pair: Pair) -> bool:
+            return pair.primary in available.index and pair.secondary in available.index
+
+        retained = [(p, value) for p, value in retained_by_name.values() if measured(p)]
+        pairs_valid = Pairs([p.values for p, _ in retained], sort=False)
+        retained_values = np.array([value for _, value in retained], dtype=float)
+        removed = [p for p in removed_by_name.values() if measured(p)]
         if ax is None:
             _, ax = plt.subplots(figsize=figsize)
 
-        # Compute valid pairs
-        pairs_valid = pairs if pairs_removed is None else pairs - pairs_removed
-
-        # Plot valid pairs using LineCollection
         pairs_collection = None
         colorbar = None
-        if len(pairs_valid) > 0:
+        if len(pairs_valid):
             pairs_collection, colorbar = self._create_pairs_collection(
-                pairs_valid, cmap, ax
+                pairs_valid,
+                retained_values,
+                label,
+                cmap,
+                ax,
+                temporal=not custom and data != "spatial",
             )
-
-        # Plot removed pairs
-        pairs_removed_lines = []
-        if pairs_removed is not None:
-            for pair in pairs_removed:
-                line = ax.plot(
-                    [pair.primary, pair.secondary],
-                    [self.series[pair.primary], self.series[pair.secondary]],
-                    c="r",
-                    ls="--",
-                )[0]
-                pairs_removed_lines.append(line)
-
-        # Plot acquisitions
+        pairs_removed_lines = [
+            ax.plot(
+                [pair.primary, pair.secondary],
+                [available[pair.primary], available[pair.secondary]],
+                c="r",
+                ls="--",
+            )[0]
+            for pair in removed
+        ]
+        node_dates = dates[dates.isin(available.index)]
         acq_collection = ax.scatter(
-            self.dates,
-            self.values,
+            node_dates,
+            available.reindex(node_dates),
             c="tab:blue",
             marker="o",
             ls="",
             alpha=0.5,
             zorder=2,
         )
-
-        # Plot gaps
         gaps_lines = None
-        if plot_gaps and pairs_removed is not None:
-            gaps_lines = self._plot_gaps(pairs, pairs_removed, ax)
+        if plot_gaps:
+            gaps_lines = self._plot_gaps(dates, pairs_valid, ax)
 
         # Set default labels, can be changed by returned BaselinePlotResult
         ax.set_xlabel("Acquisition date")
@@ -435,7 +530,7 @@ class Baselines:
                 pairs_removed_lines,
                 acq_collection,
                 gaps_lines,
-                cmap,
+                cmap if colorbar is not None else None,
             )
 
         return BaselinePlotResult(
