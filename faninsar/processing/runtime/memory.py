@@ -1,9 +1,8 @@
 """Process RSS and wallclock helpers for stage-level profiling.
 
-Used by production instrumentation and offline profiling scripts. Peak and
-live RSS are reported in mebibytes (MiB). Wallclock is reported in seconds.
-On macOS ``resource.getrusage`` returns bytes for ``ru_maxrss``; on Linux it
-returns kibibytes.
+Used by production instrumentation and offline profiling scripts. Live RSS
+and the maximum RSS observed by each watchdog are reported in mebibytes (MiB).
+The sampled maximum can miss peaks between samples. Wallclock is in seconds.
 """
 
 from __future__ import annotations
@@ -12,8 +11,6 @@ import gc
 import json
 import mmap
 import os
-import resource
-import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -29,15 +26,6 @@ if TYPE_CHECKING:
     import numpy as np
 
 logger = setup_logger(__name__)
-
-
-def _maxrss_bytes() -> int:
-    """Return peak RSS in bytes for this process (platform-normalised)."""
-    ru = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    if sys.platform == "darwin":
-        return int(ru)
-    # Linux and most Unix: kibibytes
-    return int(ru) * 1024
 
 
 def live_rss_bytes() -> int:
@@ -87,11 +75,11 @@ def bytes_to_mib(n: float) -> float:
 
 @dataclass
 class MemorySnapshot:
-    """One labelled RSS sample, optionally with wallclock seconds."""
+    """One labelled RSS sample and watchdog-local sampled maximum."""
 
     label: str
     live_mib: float
-    peak_mib: float
+    sampled_peak_mib: float
     available_mib: float
     wall_s: float | None = None
 
@@ -129,6 +117,7 @@ class MemoryWatchdog:
     records: list[MemorySnapshot] = field(default_factory=list)
     killed: bool = False
     record_path: Path | None = None
+    _sampled_peak_mib: float = field(default=0.0, init=False, repr=False)
 
     @classmethod
     def for_current_system(
@@ -220,13 +209,19 @@ class MemoryWatchdog:
         collect: bool = True,
         wall_s: float | None = None,
     ) -> MemorySnapshot:
-        """Record live/peak RSS; raise :class:`MemoryError` if over limit."""
+        """Record live and sampled peak RSS; raise if over the memory limit.
+
+        The sampled peak only includes calls to this watchdog's ``sample``;
+        it may be lower than the process peak between calls.
+        """
         if collect:
             gc.collect()
+        live_mib = bytes_to_mib(live_rss_bytes())
+        self._sampled_peak_mib = max(self._sampled_peak_mib, live_mib)
         snap = MemorySnapshot(
             label=label,
-            live_mib=bytes_to_mib(live_rss_bytes()),
-            peak_mib=bytes_to_mib(_maxrss_bytes()),
+            live_mib=live_mib,
+            sampled_peak_mib=self._sampled_peak_mib,
             available_mib=bytes_to_mib(available_memory_bytes()),
             wall_s=wall_s,
         )
@@ -241,21 +236,21 @@ class MemoryWatchdog:
             self.write_jsonl(self.record_path)
         if wall_s is None:
             logger.info(
-                "MEM %-40s live=%.0f MiB peak=%.0f MiB available=%.0f MiB "
+                "MEM %-40s live=%.0f MiB sampled_peak=%.0f MiB available=%.0f MiB "
                 "limit=%.0f MiB",
                 label,
                 snap.live_mib,
-                snap.peak_mib,
+                snap.sampled_peak_mib,
                 snap.available_mib,
                 effective_limit,
             )
         else:
             logger.info(
-                "MEM %-40s live=%.0f MiB peak=%.0f MiB available=%.0f MiB "
+                "MEM %-40s live=%.0f MiB sampled_peak=%.0f MiB available=%.0f MiB "
                 "limit=%.0f MiB wall=%.3fs",
                 label,
                 snap.live_mib,
-                snap.peak_mib,
+                snap.sampled_peak_mib,
                 snap.available_mib,
                 effective_limit,
                 wall_s,
@@ -275,11 +270,11 @@ class MemoryWatchdog:
 
     def format_table(self) -> str:
         """Return a TSV summary of all samples."""
-        lines = ["label\tlive_mib\tpeak_mib\tavailable_mib\twall_s"]
+        lines = ["label\tlive_mib\tsampled_peak_mib\tavailable_mib\twall_s"]
         for r in self.records:
             wall = "" if r.wall_s is None else f"{r.wall_s:.4f}"
             lines.append(
-                f"{r.label}\t{r.live_mib:.1f}\t{r.peak_mib:.1f}\t"
+                f"{r.label}\t{r.live_mib:.1f}\t{r.sampled_peak_mib:.1f}\t"
                 f"{r.available_mib:.1f}\t{wall}"
             )
         if self.killed:
@@ -309,7 +304,7 @@ class MemoryWatchdog:
                         {
                             "label": record.label,
                             "live_mib": record.live_mib,
-                            "peak_mib": record.peak_mib,
+                            "sampled_peak_mib": record.sampled_peak_mib,
                             "available_mib": record.available_mib,
                             "wall_s": record.wall_s,
                         }

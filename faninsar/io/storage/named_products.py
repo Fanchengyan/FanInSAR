@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import fcntl
 import itertools
 import json
 import math
@@ -24,6 +23,7 @@ from faninsar.io.storage._contained_zarr import (
     METADATA_KEYS,
     ContainedLocalStore,
 )
+from faninsar.io.storage._locking import file_lock
 from faninsar.logging import setup_logger
 
 if TYPE_CHECKING:
@@ -145,31 +145,24 @@ class NamedProductStore:
     def recover_staging(self) -> None:
         """Remove abandoned staging directories while preserving active writers."""
         lock_path = _safe(self.root, ".lock")
-        with lock_path.open("a+b") as management:
-            fcntl.flock(management, fcntl.LOCK_EX)
-            try:
-                for stage in (self.root / "staging").iterdir():
-                    if (
-                        stage.is_symlink()
-                        or not stage.is_dir()
-                        or len(stage.name) != 32
-                        or any(c not in "0123456789abcdef" for c in stage.name)
-                    ):
-                        _fail(f"Unsafe staging entry: {stage}")
-                    lease_path = stage / ".lease"
-                    if lease_path.is_symlink():
-                        _fail(f"Unsafe staging lease: {lease_path}")
-                    with lease_path.open("a+b") as lease:
-                        try:
-                            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        except BlockingIOError:
-                            continue
-                        try:
-                            shutil.rmtree(stage)
-                        finally:
-                            fcntl.flock(lease, fcntl.LOCK_UN)
-            finally:
-                fcntl.flock(management, fcntl.LOCK_UN)
+        with file_lock(lock_path):
+            for stage in (self.root / "staging").iterdir():
+                if (
+                    stage.is_symlink()
+                    or not stage.is_dir()
+                    or len(stage.name) != 32
+                    or any(c not in "0123456789abcdef" for c in stage.name)
+                ):
+                    _fail(f"Unsafe staging directory: {stage}")
+                lease_path = stage / ".lease"
+                if lease_path.is_symlink():
+                    _fail(f"Unsafe staging lease: {lease_path}")
+                try:
+                    with file_lock(lease_path, blocking=False):
+                        pass
+                except BlockingIOError:
+                    continue
+                shutil.rmtree(stage)
 
     def names(self) -> list[str]:
         """Return committed product names in deterministic order."""
@@ -460,14 +453,15 @@ class ProductWriter:
     def __enter__(self) -> Self:
         """Create staging arrays for this transaction."""
         management_path = _safe(self.store.root, ".lock")
-        with management_path.open("a+b") as management:
-            fcntl.flock(management, fcntl.LOCK_EX)
+        with file_lock(management_path):
+            self.stage.mkdir()
+            self._lease = file_lock(self.stage / ".lease")
             try:
-                self.stage.mkdir()
-                self._lease = (self.stage / ".lease").open("a+b")
-                fcntl.flock(self._lease, fcntl.LOCK_EX)
-            finally:
-                fcntl.flock(management, fcntl.LOCK_UN)
+                self._lease.__enter__()
+            except BaseException:
+                self._lease = None
+                shutil.rmtree(self.stage, ignore_errors=True)
+                raise
         try:
             if self.source is not None:
                 self.manifest = self.store._manifest(self.source.version)
@@ -570,15 +564,15 @@ class ProductWriter:
                         for region in self[name].regions():
                             self[name][region] = self.template[name].data[region]
         except BaseException:
-            shutil.rmtree(self.stage, ignore_errors=True)
-            self._release_lease()
+            with file_lock(_safe(self.store.root, ".lock")):
+                self._release_lease()
+                shutil.rmtree(self.stage, ignore_errors=True)
             raise
         return self
 
     def _release_lease(self) -> None:
         if self._lease is not None:
-            fcntl.flock(self._lease, fcntl.LOCK_UN)
-            self._lease.close()
+            self._lease.__exit__(None, None, None)
             self._lease = None
 
     def __getitem__(self, name: str) -> ArrayWriter:
@@ -718,30 +712,26 @@ class ProductWriter:
                 encoding="utf-8",
             )
             lock_path = _safe(self.store.root, ".lock")
-            with lock_path.open("a+b") as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX)
+            with file_lock(lock_path):
+                current = self.store._head(self.name)
+                if current != self.expected:
+                    _fail(f"Concurrent version conflict for {self.name}", RuntimeError)
+                target = _safe(self.store.root, f"versions/{self.version}")
+                self._release_lease()
+                (self.stage / ".lease").unlink()
+                self.stage.rename(target)
+                temporary = _safe(self.store.root, f"heads/.{self.version}")
+                published = False
                 try:
-                    current = self.store._head(self.name)
-                    if current != self.expected:
-                        _fail(
-                            f"Concurrent version conflict for {self.name}", RuntimeError
-                        )
-                    target = _safe(self.store.root, f"versions/{self.version}")
-                    (self.stage / ".lease").unlink()
-                    self.stage.rename(target)
-                    temporary = _safe(self.store.root, f"heads/.{self.version}")
-                    published = False
-                    try:
-                        temporary.write_text(self.version + "\n", encoding="utf-8")
-                        temporary.replace(_safe(self.store.root, f"heads/{self.name}"))
-                        published = True
-                    finally:
-                        temporary.unlink(missing_ok=True)
-                        if not published:
-                            shutil.rmtree(target, ignore_errors=True)
+                    temporary.write_text(self.version + "\n", encoding="utf-8")
+                    temporary.replace(_safe(self.store.root, f"heads/{self.name}"))
+                    published = True
                 finally:
-                    fcntl.flock(lock, fcntl.LOCK_UN)
+                    temporary.unlink(missing_ok=True)
+                    if not published:
+                        shutil.rmtree(target, ignore_errors=True)
             return False
         finally:
-            shutil.rmtree(self.stage, ignore_errors=True)
-            self._release_lease()
+            with file_lock(_safe(self.store.root, ".lock")):
+                self._release_lease()
+                shutil.rmtree(self.stage, ignore_errors=True)

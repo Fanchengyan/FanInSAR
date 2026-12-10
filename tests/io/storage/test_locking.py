@@ -6,12 +6,15 @@ import errno
 import os
 import subprocess
 import sys
-from pathlib import Path
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 
 import pytest
 
 from faninsar.io.storage import _locking
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 def test_product_import_without_fcntl(tmp_path: Path) -> None:
@@ -114,12 +117,11 @@ def test_windows_handle_checks_reject_reparse_points(
         "open_private_file",
         lambda p: os.open(p, os.O_CREAT | os.O_RDWR, 0o600),
     )
-    monkeypatch.setattr(_locking, "_acquire", lambda _: None)
+    monkeypatch.setattr(_locking, "_acquire", lambda _, **_kwargs: None)
     monkeypatch.setattr(_locking, "_release", lambda _: None)
     monkeypatch.setattr(_locking, "_windows_file_info", lambda _: (0x400, 1))
-    with pytest.raises(OSError, match="untrusted lock"):
-        with _locking.file_lock(path):
-            pytest.fail("a reparse point must not be accepted")
+    with pytest.raises(OSError, match="untrusted lock"), _locking.file_lock(path):
+        pytest.fail("a reparse point must not be accepted")
 
 
 def _measure_target_overlap(
@@ -178,3 +180,24 @@ def test_lock_cleanup_preserves_replaced_entry(tmp_path: Path) -> None:
         path.unlink()
         path.write_text("replacement", encoding="utf-8")
     assert path.read_text(encoding="utf-8") == "replacement"
+
+
+def test_file_lock_nonblocking_and_exception_release(tmp_path: Path) -> None:
+    """A competing lease fails immediately and exceptions release the lease."""
+    path = tmp_path / "lease"
+    with (
+        _locking.file_lock(path),
+        pytest.raises(BlockingIOError),
+        _locking.file_lock(path, blocking=False),
+    ):
+        pass
+
+    def fail_inside_lock() -> None:
+        with _locking.file_lock(path):
+            message = "failure"
+            raise RuntimeError(message)
+
+    with pytest.raises(RuntimeError, match="failure"):
+        fail_inside_lock()
+    with _locking.file_lock(path, blocking=False):
+        pass

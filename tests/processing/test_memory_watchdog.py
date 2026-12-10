@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pytest
 
+from faninsar.processing.runtime import memory
 from faninsar.processing.runtime.memory import (
     MemoryWatchdog,
     close_memmap,
@@ -41,6 +42,41 @@ def test_watchdog_records_available_memory_and_jsonl(
     record = json.loads(output.read_text(encoding="utf-8").splitlines()[0])
     assert record["label"] == "tile:0"
     assert record["available_mib"] == pytest.approx(8192.0)
+
+
+def test_sampled_peak_is_watchdog_local_and_reported_consistently(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only sampled RSS contributes to each watchdog's reported peak."""
+    readings = iter([100, 300, 200, 50])
+    monkeypatch.setattr(memory, "live_rss_bytes", lambda: next(readings) * 1024**2)
+    monkeypatch.setattr(memory, "available_memory_bytes", lambda: 8192 * 1024**2)
+    messages: list[str] = []
+    monkeypatch.setattr(
+        memory.logger, "info", lambda msg, *args: messages.append(msg % args)
+    )
+    watchdog = MemoryWatchdog(limit_mib=1024, minimum_available_mib=0)
+    snapshots = [
+        watchdog.sample("first", collect=False),
+        watchdog.sample("second", collect=False, wall_s=1.25),
+        watchdog.sample("third", collect=False),
+    ]
+    other = MemoryWatchdog(limit_mib=1024, minimum_available_mib=0)
+    assert other.sample("other", collect=False).sampled_peak_mib == 50
+    assert [snapshot.sampled_peak_mib for snapshot in snapshots] == [100, 300, 300]
+    assert "sampled_peak=300 MiB" in messages[1]
+    assert "wall=1.250s" in messages[1]
+    assert "sampled_peak=300 MiB" in messages[2]
+    assert watchdog.format_table().splitlines() == [
+        "label\tlive_mib\tsampled_peak_mib\tavailable_mib\twall_s",
+        "first\t100.0\t100.0\t8192.0\t",
+        "second\t300.0\t300.0\t8192.0\t1.2500",
+        "third\t200.0\t300.0\t8192.0\t",
+    ]
+    output = watchdog.write_jsonl(tmp_path / "memory.jsonl")
+    records = [json.loads(line) for line in output.read_text().splitlines()]
+    assert [record["sampled_peak_mib"] for record in records] == [100, 300, 300]
+    assert all("peak_mib" not in record for record in records)
 
 
 def test_watchdog_stops_before_system_memory_is_exhausted(

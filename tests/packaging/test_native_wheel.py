@@ -144,17 +144,23 @@ def test_wheel_contains_exact_native_preparation_source_set(
 from pathlib import Path
 import os
 
+import faninsar
+import faninsar.processing.geometry.native.builder as builder
+from faninsar.processing.runtime import MemoryWatchdog
 from faninsar.processing.geometry.native import (
     GeometryOperation,
     NativeBackend,
     NativeBuildRequest,
     NativeBuilder,
 )
-import faninsar.processing.geometry.native.builder as builder
+from faninsar.stack import Stack
+from faninsar.stack import product_groups
 
-assert Path(builder.__file__).resolve().is_relative_to(
-    Path(os.environ["FANINSAR_WHEEL_VENV"]).resolve()
-)
+venv = Path(os.environ["FANINSAR_WHEEL_VENV"]).resolve()
+for module in (faninsar, builder, product_groups):
+    assert Path(module.__file__).resolve().is_relative_to(venv), module.__name__
+assert Stack.__module__ == "faninsar.stack.session"
+assert MemoryWatchdog.__module__ == "faninsar.processing.runtime.memory"
 
 for backend in (NativeBackend.CPU, NativeBackend.CUDA):
     plan = NativeBuilder().plan(

@@ -17,6 +17,7 @@ from weakref import WeakKeyDictionary
 
 import numpy as np
 
+from faninsar.io.storage._locking import file_lock
 from faninsar.logging import reject, setup_logger
 from faninsar.processing.geometry import ConstantDEM, RasterDEM
 from faninsar.processing.geometry.backend_dispatch import (
@@ -325,18 +326,11 @@ def _scrub_stale_system_nvcc_ninja(
     # All FanInSAR preparation callers take this advisory guard.  It does not
     # replace FileBaton (the external builder still owns that lock), but it
     # serializes stale-lock cleanup among our callers before the atomic rename.
-    guard_fd: int | None = None
-    fcntl_module: object | None = None
+    guard = file_lock(build_dir.parent / f"{build_dir.name}.guard")
     try:
-        import fcntl as fcntl_module
-
-        guard_path = build_dir.parent / f"{build_dir.name}.guard"
-        guard_fd = os.open(guard_path, os.O_CREAT | os.O_RDWR, 0o600)
-        fcntl_module.flock(guard_fd, fcntl_module.LOCK_EX)
-    except (ImportError, OSError):
+        guard.__enter__()
+    except OSError:
         logger.exception("cannot acquire native cache guard for %s", build_dir)
-        if guard_fd is not None:
-            os.close(guard_fd)
         return
 
     claimed_fd: int | None = None
@@ -419,11 +413,11 @@ def _scrub_stale_system_nvcc_ninja(
             nvcc,
         )
     finally:
-        if claimed_fd is not None:
-            os.close(claimed_fd)
-        if guard_fd is not None and fcntl_module is not None:
-            fcntl_module.flock(guard_fd, fcntl_module.LOCK_UN)
-            os.close(guard_fd)
+        try:
+            if claimed_fd is not None:
+                os.close(claimed_fd)
+        finally:
+            guard.__exit__(None, None, None)
 
 
 def _native_lock_is_open(lock: Path) -> bool:

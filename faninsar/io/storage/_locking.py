@@ -93,7 +93,7 @@ def _windows_file_info(descriptor: int) -> tuple[int, int]:
     return info.attributes, info.links
 
 
-def _acquire(descriptor: int) -> None:
+def _acquire(descriptor: int, *, blocking: bool = True) -> None:
     """Wait for the operating system's exclusive lock."""
     if _WINDOWS:  # Windows native boundary
         import msvcrt
@@ -107,13 +107,15 @@ def _acquire(descriptor: int) -> None:
                     error, "winerror", None
                 ) not in {33, 36}:
                     raise
+                if not blocking:
+                    raise BlockingIOError(error.errno, "lock is held") from error
                 time.sleep(0.05)
             else:
                 return
     else:
         import fcntl
 
-        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        fcntl.flock(descriptor, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
 
 
 def _release(descriptor: int) -> None:
@@ -130,12 +132,12 @@ def _release(descriptor: int) -> None:
 
 
 @contextmanager
-def file_lock(path: Path) -> Iterator[None]:
+def file_lock(path: Path, *, blocking: bool = True) -> Iterator[None]:
     """Lock a persistent file without following links or accepting replacement."""
     descriptor = open_private_file(path)
     acquired = False
     try:
-        _acquire(descriptor)
+        _acquire(descriptor, blocking=blocking)
         acquired = True
         opened = os.fstat(descriptor)
         current = path.lstat()

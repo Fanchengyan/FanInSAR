@@ -83,6 +83,7 @@ _STREAM_CHUNK = 1024 * 1024
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _NONBLOCK = getattr(os, "O_NONBLOCK", 0)
 _CLOEXEC = getattr(os, "O_CLOEXEC", 0)
+_PREAD_FALLBACK_LOCK = threading.Lock()
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _SEARCH_PARAMETERS = frozenset(
     {"ids", "collections", "bbox", "intersects", "datetime", "limit", "token"}
@@ -1373,8 +1374,13 @@ def _pread(descriptor: int, size: int, offset: int) -> bytes:
     """Read at an offset without moving the shared file position."""
     if hasattr(os, "pread"):
         return os.pread(descriptor, size, offset)
-    os.lseek(descriptor, offset, os.SEEK_SET)
-    return os.read(descriptor, size)
+    with _PREAD_FALLBACK_LOCK:
+        position = os.lseek(descriptor, 0, os.SEEK_CUR)
+        try:
+            os.lseek(descriptor, offset, os.SEEK_SET)
+            return os.read(descriptor, size)
+        finally:
+            os.lseek(descriptor, position, os.SEEK_SET)
 
 
 def _status_code(status: int) -> str:

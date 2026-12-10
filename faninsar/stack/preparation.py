@@ -14,6 +14,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal
 
+from faninsar.io.storage._locking import file_lock
 from faninsar.logging import reject, setup_logger
 from faninsar.stack.catalog import SceneCatalog
 from faninsar.stack.search import MissionPreparedInputs
@@ -616,19 +617,17 @@ class _StreamingPreparation:
 @contextmanager
 def writer_guard(root: Path) -> Iterator[None]:
     """Hold an OS-owned workspace lock until all mission writers have joined."""
-    import fcntl
-
     root.mkdir(parents=True, exist_ok=True)
-    with (root / ".preparation.lock").open("a+b") as handle:
-        try:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            message = f"another preparation writer owns {root}"
-            reject(message, RuntimeError, logger=logger)
-        try:
-            yield
-        finally:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    lock = file_lock(root / ".preparation.lock", blocking=False)
+    try:
+        lock.__enter__()
+    except BlockingIOError:
+        message = f"another preparation writer owns {root}"
+        reject(message, RuntimeError, logger=logger)
+    try:
+        yield
+    finally:
+        lock.__exit__(None, None, None)
 
 
 @dataclass
@@ -648,14 +647,12 @@ _WRITER_LOCKS_GUARD = threading.Lock()
 def reentrant_writer_guard(root: Path) -> Iterator[None]:
     """Hold one workspace OS lock, re-entering only on the owning thread.
 
-    A single preparation pass keeps the OS ``flock`` for its whole lifetime
+    A single preparation pass keeps the OS lock for its whole lifetime
     so incremental snapshots do not open a second descriptor and so another
     process (or another thread) still cannot write the workspace.  Nested
     acquisition on the owning thread increments a depth counter; any other
     thread and any other process observes the real kernel lock conflict.
     """
-    import fcntl
-
     target = Path(root)
     target.mkdir(parents=True, exist_ok=True)
     key = target.resolve()
@@ -667,11 +664,10 @@ def reentrant_writer_guard(root: Path) -> Iterator[None]:
             state.depth += 1
             reentered = True
         elif state is None:
-            handle = (target / ".preparation.lock").open("a+b")
+            handle = file_lock(target / ".preparation.lock", blocking=False)
             try:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                handle.__enter__()
             except BlockingIOError:
-                handle.close()
                 handle = None
             else:
                 _WRITER_LOCKS[key] = _WriterLockState(threading.get_ident(), 1, handle)
@@ -687,10 +683,7 @@ def reentrant_writer_guard(root: Path) -> Iterator[None]:
                 state.depth -= 1
                 if state.depth == 0:
                     _WRITER_LOCKS.pop(key, None)
-                    try:
-                        fcntl.flock(state.handle.fileno(), fcntl.LOCK_UN)
-                    finally:
-                        state.handle.close()
+                    state.handle.__exit__(None, None, None)
 
 
 def atomic_json(path: Path, document: dict[str, Any]) -> None:

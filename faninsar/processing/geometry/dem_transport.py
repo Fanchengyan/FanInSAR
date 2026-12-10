@@ -1068,8 +1068,9 @@ def _download_ranged(
         raise InvalidProcessingStateError(
             f"DEM transfer exceeds max_fetch_bytes={max_fetch_bytes}"
         )
-    fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    handles: dict[int, int] = {}
+    fd = os.open(
+        part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0), 0o600
+    )
     discovered: list[str | None] = []
     try:
         os.ftruncate(fd, total)
@@ -1143,10 +1144,8 @@ def _download_ranged(
         # 206/Content-Range validation strictly ordered per resource.
         del budget, max_workers
         for start, body in map(fetch_chunk, chunk_starts):
-            _write_chunk(fd, handles, start, body)
+            _write_chunk(fd, start, body)
     finally:
-        for handle_fd in handles.values():
-            os.close(handle_fd)
         os.close(fd)
     actual = part.stat().st_size
     if actual != total:
@@ -1158,18 +1157,19 @@ def _download_ranged(
     return discovered[0] if discovered else None
 
 
-def _write_chunk(fd: int, handles: dict[int, int], start: int, body: bytes) -> None:
-    """Write one chunk via pwrite (POSIX) or per-thread seek+write."""
-    if _PWRITE_AVAILABLE:
-        os.pwrite(fd, body, start)
-        return
-    thread_id = __import__("threading").get_ident()
-    handle_fd = handles.get(thread_id)
-    if handle_fd is None:
-        handle_fd = os.dup(fd)
-        handles[thread_id] = handle_fd
-    os.lseek(handle_fd, start, os.SEEK_SET)
-    os.write(handle_fd, body)
+def _write_chunk(fd: int, start: int, body: bytes) -> None:
+    """Write a complete chunk; the caller serializes writes to this descriptor."""
+    if not _PWRITE_AVAILABLE:
+        os.lseek(fd, start, os.SEEK_SET)
+    written = 0
+    while written < len(body):
+        if _PWRITE_AVAILABLE:
+            count = os.pwrite(fd, body[written:], start + written)
+        else:
+            count = os.write(fd, body[written:])
+        if count <= 0:
+            raise OSError("Unable to write DEM chunk")
+        written += count
 
 
 # ---------------------------------------------------------------------------

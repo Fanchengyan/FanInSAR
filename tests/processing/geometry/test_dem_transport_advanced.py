@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import io
 import logging
+import os
 import threading
 import zipfile
 from pathlib import Path
@@ -24,6 +25,26 @@ from faninsar.processing.geometry.dem_transport import (
     resolve_credentials,
     validate_plan_urls,
 )
+
+
+def test_seek_write_fallback_handles_short_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Windows fallback must write all bytes at the requested offset."""
+    path = tmp_path / "part"
+    path.write_bytes(b"0123456789")
+    original_write = os.write
+    monkeypatch.setattr(transport, "_PWRITE_AVAILABLE", False)
+    monkeypatch.setattr(
+        transport.os, "write", lambda fd, data: original_write(fd, data[:2])
+    )
+    descriptor = os.open(path, os.O_WRONLY)
+    try:
+        transport._write_chunk(descriptor, 3, b"abcde")
+    finally:
+        os.close(descriptor)
+    assert path.read_bytes() == b"012abcde89"
+
 
 # ---------------------------------------------------------------------------
 # Fake HTTP layer shared with the base scaffold conventions

@@ -7,9 +7,18 @@ on:
       - "AGENTS.md"
       - ".github/pull_request_template.md"
       - "faninsar/processing/geometry/**"
+      - "faninsar/processing/runtime/memory.py"
+      - "faninsar/io/stac/catalog.py"
+      - "faninsar/io/storage/**"
+      - "faninsar/stack/_stac_service.py"
+      - "faninsar/stack/preparation.py"
       - "pyproject.toml"
       - "uv.lock"
       - "tests/packaging/**"
+      - "tests/io/storage/**"
+      - "tests/processing/test_memory_watchdog.py"
+      - "tests/processing/geometry/test_dem_transport*.py"
+      - "tests/stack/test_stac_service.py"
       - "tests/processing/geometry/test_native_cpu_sources.py"
       - "tests/processing/geometry/test_public_geometry.py"
       - "tests/processing/geometry/test_public_geometry_p1.py"
@@ -19,9 +28,18 @@ on:
       - "AGENTS.md"
       - ".github/pull_request_template.md"
       - "faninsar/processing/geometry/**"
+      - "faninsar/processing/runtime/memory.py"
+      - "faninsar/io/stac/catalog.py"
+      - "faninsar/io/storage/**"
+      - "faninsar/stack/_stac_service.py"
+      - "faninsar/stack/preparation.py"
       - "pyproject.toml"
       - "uv.lock"
       - "tests/packaging/**"
+      - "tests/io/storage/**"
+      - "tests/processing/test_memory_watchdog.py"
+      - "tests/processing/geometry/test_dem_transport*.py"
+      - "tests/stack/test_stac_service.py"
       - "tests/processing/geometry/test_native_cpu_sources.py"
       - "tests/processing/geometry/test_public_geometry.py"
       - "tests/processing/geometry/test_public_geometry_p1.py"
@@ -65,6 +83,23 @@ jobs:
 
       - name: Check packaging and wheel native source contents
         run: uv run pytest -q --no-cov tests/packaging
+
+      - name: Test cross-platform memory monitoring and file I/O
+        run: >-
+          uv run pytest -q --no-cov
+          tests/processing/test_memory_watchdog.py
+          tests/io/storage/test_locking.py
+          tests/io/storage/test_named_products.py::test_recovery_after_writer_process_dies
+          tests/processing/geometry/test_dem_transport.py
+          tests/processing/geometry/test_dem_transport_advanced.py
+          tests/stack/test_stac_service.py::test_pread_fallback_preserves_file_position
+
+      - name: Test contained storage and STAC publication
+        if: runner.os != 'Windows'
+        run: >-
+          uv run pytest -q --no-cov
+          tests/io/storage/test_named_products.py
+          tests/stack/test_stac_service.py
 
       - name: Run serial native ABI and public dispatch tests
         run: >-

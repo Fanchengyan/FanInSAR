@@ -48,6 +48,20 @@ def _clean_service_registry() -> Any:
 # ---------------------------------------------------------------------------
 
 
+def test_pread_fallback_preserves_file_position(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Read Windows-compatible byte ranges without changing the file position."""
+    path = tmp_path / "asset.bin"
+    path.write_bytes(b"a\r\nb\x1acdef")
+    monkeypatch.delattr(os, "pread", raising=False)
+    with path.open("rb", buffering=0) as stream:
+        stream.seek(5)
+        assert stac_service._pread(stream.fileno(), 4, 1) == b"\r\nb\x1a"
+        assert stac_service._pread(stream.fileno(), 8, 7) == b"ef"
+        assert stream.tell() == 5
+
+
 def test_safe_asset_parts_accept_relative_chunk_paths() -> None:
     assert stac_service._safe_asset_parts("") == ()
     assert stac_service._safe_asset_parts("zarr.json") == ("zarr.json",)
