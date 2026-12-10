@@ -1,3 +1,7 @@
+.. Kept out of the navigation on purpose; the page stays reachable by direct link.
+
+:orphan:
+
 Architecture decisions
 ======================
 

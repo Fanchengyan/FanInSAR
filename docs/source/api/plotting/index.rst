@@ -1,6 +1,6 @@
-==================
+=====================
 ``faninsar.plotting``
-==================
+=====================
 
 .. currentmodule:: faninsar.plotting
 
@@ -54,5 +54,5 @@ Colormaps
 .. autosummary::
    :toctree: generated/
 
-   faninsar.plotting.cmaps
-   faninsar.plotting.create_discrete_colormap
+   cmaps
+   create_discrete_colormap

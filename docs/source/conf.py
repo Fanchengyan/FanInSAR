@@ -51,6 +51,10 @@ myst_url_schemes = ["http", "https", "mailto"]
 suppress_warnings = ["mystnb.unknown_mime_type"]
 nb_execution_mode = "off"
 autodoc_inherit_docstrings = True
+# Class docstrings describe their attributes in an "Attributes" section. Render
+# those entries as :ivar: fields; as ``.. attribute::`` directives they would
+# register the same objects that the ``:members:`` option documents again.
+napoleon_use_ivar = True
 # templates_path = ['_templates']
 exclude_patterns = []
 
@@ -61,6 +65,11 @@ exclude_patterns = []
 html_theme = "pydata_sphinx_theme"
 html_static_path = ["_static"]
 html_css_files = ["css/custom.css", "css/gallery.css"]
+# mermaid.js draws the diagrams embedded by the ``mermaid`` directive (see below).
+html_js_files = [
+    "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js",
+    "js/mermaid_init.js",
+]
 html_logo = "_static/logo/logo.png"
 html_favicon = "_static/logo/icon.svg"
 
@@ -124,8 +133,8 @@ html_context = {
 # connect docs in other projects
 intersphinx_mapping = {
     "cartopy": (
-        "https://scitools.org.uk/cartopy/docs/latest/",
-        "https://scitools.org.uk/cartopy/docs/latest/objects.inv",
+        "https://cartopy.readthedocs.io/stable/",
+        "https://cartopy.readthedocs.io/stable/objects.inv",
     ),
     "geopandas": (
         "https://geopandas.org/en/stable/",
@@ -168,6 +177,10 @@ intersphinx_mapping = {
         "https://torchgeo.readthedocs.io/en/latest/",
         "https://torchgeo.readthedocs.io/en/latest/objects.inv",
     ),
+    # Scene and interferogram collections inherit xarray docstrings whose
+    # references only resolve against the xarray docs and tutorial.
+    "xarray": ("https://docs.xarray.dev/en/stable/", None),
+    "xarray-tutorial": ("https://tutorial.xarray.dev/", None),
 }
 
 
@@ -177,3 +190,39 @@ import sys
 
 # Location of Sphinx files
 sys.path.insert(0, os.path.abspath("./../.."))
+
+
+# -- Mermaid diagrams ----------------------------------------------------------
+# The InSAR guide draws its dependency graphs with Mermaid. The ``mermaid``
+# directive embeds the diagram source unchanged; mermaid.js (listed in
+# ``html_js_files``) draws it in the browser.
+
+from html import escape
+
+from docutils import nodes
+from sphinx.application import Sphinx
+from sphinx.util.docutils import SphinxDirective
+
+
+class MermaidDirective(SphinxDirective):
+    """Embed a Mermaid diagram that mermaid.js draws on page load."""
+
+    has_content = True
+    required_arguments = 0
+    optional_arguments = 0
+    final_argument_whitespace = True
+
+    def run(self) -> list[nodes.Node]:
+        """Return the container that holds the diagram source."""
+        source = "\n".join(self.content.data)
+        container = nodes.container(classes=["mermaid-container"])
+        container += nodes.raw(
+            "", f'<pre class="mermaid">\n{escape(source)}\n</pre>', format="html"
+        )
+        return [container]
+
+
+def setup(app: Sphinx) -> dict[str, bool]:
+    """Register the directive; it keeps no state between pages."""
+    app.add_directive("mermaid", MermaidDirective)
+    return {"parallel_read_safe": True, "parallel_write_safe": True}

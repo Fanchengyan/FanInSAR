@@ -23,7 +23,10 @@ examples that describe many common tasks that you can accomplish with FanInSAR.
    scientific_lineage
    scene_bursts
    cog_export
+   mask_manager
+   ../processing/index
    Indexed collections <labeled_collections>
    durable_workspace
    workspace_recovery
+   reference_points
    stac

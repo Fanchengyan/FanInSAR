@@ -1101,17 +1101,17 @@ class HistColorbar:
             Tick length in points.
         width : float
             Tick width in points.
-        color : :mpltype:`color`
+        color : :ref:`color <colors_def>`
             Tick color.
         pad : float
             Distance in points between tick and label.
         labelsize : float or str
             Tick label font size in points or as a string (e.g., 'large').
-        labelcolor : :mpltype:`color`
+        labelcolor : :ref:`color <colors_def>`
             Tick label color.
         labelfontfamily : str
             Tick label font.
-        colors : :mpltype:`color`
+        colors : :ref:`color <colors_def>`
             Tick color and label color.
         zorder : float
             Tick and label zorder.
@@ -1121,7 +1121,7 @@ class HistColorbar:
             Whether to draw the respective tick labels.
         labelrotation : float
             Tick label rotation
-        grid_color : :mpltype:`color`
+        grid_color : :ref:`color <colors_def>`
             Gridline color.
         grid_alpha : float
             Transparency of gridlines: 0 (transparent) to 1 (opaque).
@@ -1162,17 +1162,17 @@ class HistColorbar:
             Tick length in points.
         width : float
             Tick width in points.
-        color : :mpltype:`color`
+        color : :ref:`color <colors_def>`
             Tick color.
         pad : float
             Distance in points between tick and label.
         labelsize : float or str
             Tick label font size in points or as a string (e.g., 'large').
-        labelcolor : :mpltype:`color`
+        labelcolor : :ref:`color <colors_def>`
             Tick label color.
         labelfontfamily : str
             Tick label font.
-        colors : :mpltype:`color`
+        colors : :ref:`color <colors_def>`
             Tick color and label color.
         zorder : float
             Tick and label zorder.
@@ -1182,7 +1182,7 @@ class HistColorbar:
             Whether to draw the respective tick labels.
         labelrotation : float
             Tick label rotation
-        grid_color : :mpltype:`color`
+        grid_color : :ref:`color <colors_def>`
             Gridline color.
         grid_alpha : float
             Transparency of gridlines: 0 (transparent) to 1 (opaque).

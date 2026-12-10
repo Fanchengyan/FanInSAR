@@ -41,7 +41,7 @@ imports already load Torch. The toolbox does not introduce a backend registry,
 a root-level numerical facade, or imports of processing/runtime orchestration.
 
 Inputs, precision, placement, and validity
------------------------------------------
+------------------------------------------
 
 * Numerical inputs are real float32/float64 Torch tensors or NumPy arrays,
   including NumPy masked arrays. Boolean arrays are masks, not numerical data.
@@ -340,7 +340,7 @@ for arbitrary distinct masks or numerical equivalence to the legacy Gram path.
     assert result.n_observations.tolist() == [1, 1]
 
 Shared arithmetic and domain adapters
-------------------------------------
+-------------------------------------
 
 The public toolbox contracts above are not replacements for every legacy
 wrapper contract. Existing domain import paths and result types remain

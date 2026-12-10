@@ -155,8 +155,9 @@ class NSBASSolver:
     unwrapped interferograms matrix, ``G`` is the NSBAS matrix, and ``m`` is
     the model parameters, which is the combination of the deformation increment
     and the model parameters.
-    see following paper for more details: `https://ens.hal.science/hal-02185213`_ ,
-    `https://www.sciencedirect.com/science/article/pii/S0924271625000772`_
+    See the following papers for more details:
+    `https://ens.hal.science/hal-02185213 <https://ens.hal.science/hal-02185213>`_ and
+    `article <https://www.sciencedirect.com/science/article/pii/S0924271625000772>`_.
 
     Observation weights are selected only through ``weight_func``. ``None`` on
     the constructor or on :meth:`inverse` means "do not change stored state".

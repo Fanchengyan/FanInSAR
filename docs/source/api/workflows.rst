@@ -1,5 +1,5 @@
 Stack and interferogram analysis
-===============================
+================================
 
 A mission Stack produces scenes and interferograms. Analyze a selected
 interferogram leaf after unwrapping:

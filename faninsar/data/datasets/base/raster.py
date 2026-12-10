@@ -2275,7 +2275,9 @@ class RasterDataset(GeoDataset):
         Returns
         -------
         result : xr.DataTree
-            DataTree containing the query results. Structure depends on input type:
+            DataTree containing the query results. Structure depends on the
+            input type:
+
             - Single bbox: ``tree.dataset`` contains the result
             - List of boxes: ``tree["bbox_0"]``, ``tree["bbox_1"]``, etc. contain
               results

@@ -127,6 +127,7 @@ Highlight Features
 
     install
     user_guide/index
+    InSAR Guide <insar/index>
     examples/index
     api/index
     Contributing <contributing/index>

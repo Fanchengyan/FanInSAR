@@ -5,7 +5,7 @@ when moving SAR data between grids. It distills the
 `sar-resampling-kernels` agent skill into a developer-facing guide with
 runnable examples based on the FanInSAR API.
 
-If you only read one section, read [three-operations](#the-three-operations): the most common
+If you only read one section, read [three-operations](#three-operations): the most common
 SAR "resampling" bug is conflating *resampling* with *multilooking* and
 *decimation*, which have fundamentally different mathematics.
 
@@ -43,7 +43,7 @@ $$
 
 where $h$ is the reconstruction kernel (sinc, Lanczos, bilinear, B-spline).
 
-**Kernel choice**: keyed on the data's physical type. See [](decision-table).
+**Kernel choice**: keyed on the data's physical type. See [](#decision-table).
 
 ### 2. Multilooking — incoherent averaging for speckle reduction
 
