@@ -334,7 +334,12 @@
 .faninsar-display .xr-array-data:has(> .xr-dask-details) { min-width: 0; }
 .faninsar-display .xr-dask-details { max-width: 100%; overflow-x: auto; }
 .faninsar-display .xr-array-data:has(> .xr-baseline-details) { min-width: 0; }
-.faninsar-display .xr-baseline-details { max-width: 100%; overflow-x: auto; }
+.faninsar-display .xr-baseline-details { max-width: 100%; }
+.faninsar-display .xr-baseline-details > table,
+.faninsar-display .xr-baseline-details > table > tbody { display: block; max-width: 100%; }
+.faninsar-display .xr-baseline-details > table > tbody > tr { display: flex; flex-wrap: wrap; align-items: center; }
+.faninsar-display .xr-baseline-details > table > tbody > tr > td { display: block; max-width: 100%; overflow-wrap: anywhere; }
+.faninsar-display .xr-baseline-details > table > tbody > tr > td > svg { max-width: 100%; }
 .faninsar-display .xr-dask-details table { width: auto; }
 .faninsar-display .xr-var-data > .xr-dask-details > table { margin-left: auto; }
 .faninsar-display .xr-dask-details svg { max-width: none; }

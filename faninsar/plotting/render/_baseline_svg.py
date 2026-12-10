@@ -97,7 +97,7 @@ def baseline_svg(baselines: Baselines) -> str:
     dates_title_y = 188 if stagger_dates else 174
     parts = [
         '<svg xmlns="http://www.w3.org/2000/svg" role="img" '
-        'width="450" height="237" viewBox="0 0 380 200" '
+        'width="400" height="211" viewBox="0 0 380 200" '
         'style="height:auto;color:inherit">',
         "<title>Baseline values</title>",
         f"<desc>{_xml(description)}</desc>",

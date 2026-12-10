@@ -107,9 +107,7 @@ def baselines_html(baselines: Baselines) -> str:
     table = _dataframe_table(frame)
     graph = baseline_svg(baselines)
     if graph:
-        content = add_svg_string(
-            f'<div style="white-space:nowrap">{table}</div>', graph
-        )
+        content = add_svg_string(table, graph)
         details = f'<div class="xr-baseline-details">{content}</div>'
     else:
         details = table
