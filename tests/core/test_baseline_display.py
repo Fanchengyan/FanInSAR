@@ -64,6 +64,11 @@ def test_text_and_ipython_html_show_values_and_metadata() -> None:
     assert "value_range" not in plain
     assert "<svg" in html
     assert "<svg" not in plain
+    assert "Data variables" not in plain
+    assert "Data variables" not in html
+    assert html.index("<svg") < html.index("<div class='xr-array-data'>")
+    assert "dates: 3" in plain
+    assert "(pairs)" in plain
     for content in (plain, html):
         coordinates = content.split("Coordinates:", 1)[1].split("Attributes:", 1)[0]
         assert "2020-01-01" in coordinates
@@ -378,8 +383,8 @@ def test_coordinate_edits_do_not_corrupt_cached_display() -> None:
     assert baseline.coords["pairs"].values.tolist() == pairs.names.tolist()
     assert baseline.coords["reference_date"].values == np.datetime64("2020-01-01")
     baseline.values[1] = 33
-    assert "33.0" in repr(baseline)
-    assert "33.0" in baseline._repr_html_()
+    assert "33." in repr(baseline)
+    assert "33." in baseline._repr_html_()
 
 
 def test_date_selection_accepts_public_coordinate_arrays() -> None:

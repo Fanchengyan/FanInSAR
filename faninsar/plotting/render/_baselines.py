@@ -41,7 +41,18 @@ def _model(baselines: Baselines) -> tuple[DisplayModel, DisplaySettings]:
         else var
         for var in model.node.coordinates
     )
-    model = replace(model, node=replace(model.node, coordinates=coordinates))
+    variable = next(var for var in model.node.data_vars if var.name == "baseline")
+    model = replace(
+        model,
+        kind="array",
+        name="baseline",
+        variable=variable,
+        node=replace(
+            model.node,
+            coordinates=coordinates,
+            sizes=tuple(zip(variable.dims, variable.shape, strict=True)),
+        ),
+    )
     return model, settings
 
 

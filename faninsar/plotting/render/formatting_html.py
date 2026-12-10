@@ -1039,7 +1039,7 @@ def render_html(
     settings : DisplaySettings, optional
         Initial expansion states and text formatting limits.
     dataset_graphic : str, optional
-        Trusted SVG markup displayed below dataset sections.
+        Trusted SVG markup displayed above array values or below dataset sections.
 
     Returns
     -------
@@ -1089,11 +1089,12 @@ def render_html(
             collapsed=False,
         )
         body += f"<li class='xr-section-item'>{section}</li>"
-    if model.kind == "dataset" and dataset_graphic:
-        body += (
+    if dataset_graphic and model.kind in ("dataset", "array"):
+        graphic = (
             "<li class='xr-section-item'><div class='xr-dataset-graphic'>"
             f"{dataset_graphic}</div></li>"
         )
+        body = graphic + body if model.kind == "array" else body + graphic
     return (
         "<div class='faninsar-display'>"
         f"<style>{css}</style><pre class='xr-text-repr-fallback'>{fallback}</pre>"
