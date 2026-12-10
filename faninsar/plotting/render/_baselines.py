@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
-import numpy as np
-import pandas as pd
 import xarray as xr
 
-from ._metadata import DisplayModel, DisplaySettings, display_settings
+from ._metadata import _scalar
 from ._xarray_display import display_model, html_from_model
 from .formatting import render_text
 from .formatting_html import render_html
@@ -16,51 +15,34 @@ from .formatting_html import render_html
 if TYPE_CHECKING:
     from faninsar.core.baseline import Baselines
 
+    from ._metadata import DisplayModel, DisplaySettings
+
 
 def _model(baselines: Baselines) -> tuple[DisplayModel, DisplaySettings]:
     """Project acquisition values, metadata, and the selected graph."""
-    values = baselines.values
-    finite = np.isfinite(values)
-    finite_count = int(np.count_nonzero(finite))
-    attrs: dict[str, object] = {}
-    if baselines.units is not None:
-        attrs["units"] = baselines.units
-    if baselines.kind is not None:
-        attrs["kind"] = baselines.kind
-    if baselines.reference_date is not None:
-        attrs["reference_date"] = str(baselines.reference_date)
-    attrs["finite_count"] = f"{finite_count} / {len(values)}"
-    attrs["value_range"] = (
-        f"{np.min(values, where=finite, initial=np.inf)} to "
-        f"{np.max(values, where=finite, initial=-np.inf)}"
-        if finite_count
-        else "—"
-    )
+    model, settings = display_model(baselines, baselines._as_dataset())
     pairs = baselines.pairs
-    attrs["pair_count"] = len(pairs) if pairs is not None else "unbound"
-    view = xr.DataArray(
-        values,
-        dims=("dates",),
-        coords={"dates": pd.DatetimeIndex(baselines.dates)},
-        name="baseline",
-        attrs=attrs,
-    )
-    sections: tuple[tuple[str, str], ...] = ()
+    # These coordinates are owned by Baselines, so bounded indexing is safe
+    # even when their immutable buffers do not own NumPy memory.
+    dates = baselines.dates
+    sources = {"dates": dates.to_numpy() if dates.tz is None else dates}
     if pairs is not None:
-        settings = display_settings()
-        count = len(pairs)
-        limit = settings.max_rows
-        if count <= limit:
-            indices = list(range(count))
-        else:
-            head = (limit + 1) // 2
-            tail = limit // 2
-            indices = [*range(head), None, *range(count - tail, count)]
-        names = "\n".join(
-            "..." if index is None else pairs[index].name for index in indices
-        )
-        sections = (("Pairs", names),)
-    return display_model(baselines, view, sections=sections)
+        sources["pairs"] = pairs.names
+    previews = {}
+    for name, source in sources.items():
+        count = min(len(source), settings.max_preview)
+        items = [_scalar(source[i], settings.max_string) for i in range(count)]
+        if len(source) > count:
+            items.append("...")
+        previews[name] = (" ".join(items), "array([" + ", ".join(items) + "])")
+    coordinates = tuple(
+        replace(var, preview=previews[var.name][0], details=previews[var.name][1])
+        if var.name in previews
+        else var
+        for var in model.node.coordinates
+    )
+    model = replace(model, node=replace(model.node, coordinates=coordinates))
+    return model, settings
 
 
 def baselines_text(baselines: Baselines) -> str:
@@ -76,11 +58,4 @@ def baselines_html(baselines: Baselines) -> str:
         return html_from_model(model, settings)
     from ._baseline_svg import baseline_svg
 
-    pairs = baselines.pairs
-    section_options = {"Pairs": (len(pairs), True)} if pairs is not None else {}
-    return render_html(
-        model,
-        settings,
-        array_graphic=baseline_svg(baselines),
-        section_options=section_options,
-    )
+    return render_html(model, settings, dataset_graphic=baseline_svg(baselines))

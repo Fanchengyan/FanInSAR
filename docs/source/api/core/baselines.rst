@@ -15,15 +15,21 @@ Provenance and display
 
 A ``Baselines`` object can carry optional ``kind``, ``units``, and
 ``reference_date`` metadata alongside its acquisition values. These attributes
-are read-only; an unknown field is ``None``. Binding a pair selection retains
+are read-only; an unknown field is ``None``. Selecting pairs retains
 the original reference date, even when that acquisition is outside the
 selected pairs. Values missing from a selection remain ``NaN``.
 
 Stack interferogram baselines represent signed perpendicular distance in
 metres relative to the Stack reference. NISAR GUNW temporal baselines represent
-days relative to the first acquisition. The notebook display uses the familiar
-DataArray layout: a ``baseline(dates)`` array, date coordinates and index,
-and provenance attributes. Its array section includes a graph of finite
-acquisition values and, when bound, the corresponding pair connections.
-Pair details and array previews respect xarray display settings. The plain-text
-display contains values and metadata without the graph.
+days relative to the first acquisition. Select acquisitions with ``baselines.sel(dates=...)`` or pairs with
+``baselines.sel(pairs=...)``; ``isel`` selects by position. Pair selection
+preserves the measured values and the original reference date. Date selection
+retains only pairs whose endpoints remain selected.
+
+The notebook display uses a Dataset layout with ``baseline(dates)``, a
+``pairs`` coordinate, and a scalar ``reference_date`` coordinate. An unbound
+pair coordinate is ``None``, while a bound empty selection has a zero-length
+``pairs`` dimension. Kind and units appear as attributes. For at most 500 dates,
+the graph shows finite observations and bound edges between consecutive distinct
+acquisition dates. Larger selections omit the graph. The plain-text display
+contains the coordinates and values without a graph.

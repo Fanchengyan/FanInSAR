@@ -12,8 +12,6 @@ if TYPE_CHECKING:
     from faninsar.core.baseline import Baselines
 
 _MAX_POINTS = 500
-_MAX_EDGES = 200
-_MAX_PAIR_CANDIDATES = 2000
 
 
 def _xml(value: str) -> str:
@@ -28,13 +26,6 @@ def _xml(value: str) -> str:
             or 0x10000 <= ord(c) <= 0x10FFFF
         )
     )
-
-
-def _sample_indices(count: int, limit: int) -> np.ndarray:
-    """Return evenly spaced positions without allocating an input-sized array."""
-    if count <= limit:
-        return np.arange(count, dtype=np.intp)
-    return np.linspace(0, count - 1, limit, dtype=np.intp)
 
 
 def _date_label(date: pd.Timestamp) -> str:
@@ -55,7 +46,7 @@ def baseline_svg(baselines: Baselines) -> str:
     Returns
     -------
     str
-        Responsive inline SVG. A visible note identifies sampled previews.
+        Responsive inline SVG, or an empty string for over 500 dates.
 
     Notes
     -----
@@ -64,77 +55,57 @@ def baseline_svg(baselines: Baselines) -> str:
     missing values never acquire inferred connections.
 
     """
-    dates, values = baselines.dates, baselines.values
+    dates = baselines.dates
+    if len(dates) > _MAX_POINTS:
+        return ""
+    values = baselines.values
     valid = np.isfinite(values) & ~dates.isna()
-    valid_indices = np.flatnonzero(valid)
-    if not len(valid_indices):
+    indices = np.flatnonzero(valid)
+    if not len(indices):
         return ""
 
     date_numbers = dates.asi8
-    # Python integers prevent overflow in the span of distant timestamps.
-    valid_dates = date_numbers[valid_indices]
-    valid_values = values[valid_indices]
+    valid_dates = date_numbers[indices]
+    valid_values = values[indices]
     x_min = int(valid_dates.min())
     x_max = int(valid_dates.max())
     y_min = float(valid_values.min())
     y_max = float(valid_values.max())
-    first_index = int(valid_indices[valid_dates.argmin()])
-    last_index = int(valid_indices[valid_dates.argmax()])
-    extrema = {
-        first_index,
-        last_index,
-        int(valid_indices[valid_values.argmin()]),
-        int(valid_indices[valid_values.argmax()]),
-    }
+    first_index = int(indices[valid_dates.argmin()])
+    last_index = int(indices[valid_dates.argmax()])
 
-    pairs = baselines.pairs
-    pair_count = 0 if pairs is None else len(pairs)
-    candidate_count = min(pair_count, _MAX_PAIR_CANDIDATES)
     edges: list[tuple[int, int]] = []
-    drawable_count = 0
-    selected = set(extrema)
-    if pairs is not None and candidate_count:
-        # Count duplicates across all dates, including rows with missing values.
-        unique_mask = ~dates.duplicated(keep=False) & valid
-        unique_indices = np.flatnonzero(unique_mask)
-        unique_dates = dates[unique_indices]
-        candidates = pairs.values[_sample_indices(pair_count, candidate_count)]
-        # A naive day-valued pair cannot exactly identify a timezone-aware date.
-        if unique_dates.tz is None:
-            endpoints = unique_dates.get_indexer(candidates.reshape(-1)).reshape(-1, 2)
-            drawable = endpoints[(endpoints >= 0).all(axis=1)]
-            drawable_count = len(drawable)
-            for first, second in drawable[_sample_indices(drawable_count, _MAX_EDGES)]:
-                a, b = int(unique_indices[first]), int(unique_indices[second])
-                selected.update((a, b))
-                edges.append((a, b))
+    pairs = baselines.pairs
+    if pairs is not None and len(pairs) and dates.tz is None:
+        # Sort the complete date axis before filtering missing values: an invalid
+        # middle acquisition must never cause its neighbours to be connected.
+        ordered = np.flatnonzero(~dates.isna())
+        ordered = ordered[np.argsort(date_numbers[ordered], kind="stable")]
+        unique = ~dates.duplicated(keep=False)
+        left, right = ordered[:-1], ordered[1:]
+        eligible = valid[left] & valid[right] & unique[left] & unique[right]
+        left, right = left[eligible], right[eligible]
+        if len(left):
+            timestamps = dates.to_numpy()
+            days = timestamps.astype("datetime64[D]")
+            exact = (timestamps[left] == days[left]) & (
+                timestamps[right] == days[right]
+            )
+            left, right = left[exact], right[exact]
+            candidates = np.ascontiguousarray(
+                np.column_stack((days[left], days[right]))
+            )
+            pair_values = np.ascontiguousarray(pairs.values)
+            row_type = np.dtype((np.void, candidates.dtype.itemsize * 2))
+            present = np.isin(
+                candidates.view(row_type).ravel(), pair_values.view(row_type).ravel()
+            )
+            edges = list(zip(left[present], right[present], strict=True))
 
-    remaining = _MAX_POINTS - len(selected)
-    for position in _sample_indices(
-        len(valid_indices), min(remaining, len(valid_indices))
-    ):
-        selected.add(int(valid_indices[position]))
-    # Fill collisions in the evenly spaced sample without exceeding the budget.
-    if len(selected) < min(_MAX_POINTS, len(valid_indices)):
-        for index in valid_indices:
-            selected.add(int(index))
-            if len(selected) >= min(_MAX_POINTS, len(valid_indices)):
-                break
-    indices = sorted(selected)
-    sampled = (
-        len(indices) < len(valid_indices)
-        or candidate_count < pair_count
-        or drawable_count > _MAX_EDGES
-    )
     label = "Baseline" + (f" ({baselines.units})" if baselines.units else "")
     description = (
-        f"{len(indices)} of {len(valid_indices)} finite acquisitions shown; "
-        f"{len(edges)} pair lines drawn from {pair_count} bound pairs."
+        f"{len(indices)} finite acquisitions; {len(edges)} adjacent pair lines."
     )
-    if sampled:
-        description += " Preview sampled."
-    elif len(edges) < pair_count:
-        description += " Some pairs have unmatched, missing, or ambiguous endpoints."
 
     def x_pos(index: int) -> float:
         if x_min == x_max:
@@ -172,12 +143,6 @@ def baseline_svg(baselines: Baselines) -> str:
         parts.append(f'<text x="75" y="130">{_xml(_date_label(first))}</text>')
         parts.append(
             f'<text x="405" y="143" text-anchor="end">{_xml(_date_label(last))}</text>'
-        )
-    if sampled or len(edges) < pair_count:
-        parts.append(
-            f'<text x="75" y="158" font-size="9">'
-            f"{len(indices)}/{len(valid_indices)} finite points · "
-            f"{len(edges)}/{pair_count} pairs shown</text>"
         )
     parts.append('</g><g stroke="currentColor" stroke-opacity="0.5" stroke-width="1">')
     parts.extend(

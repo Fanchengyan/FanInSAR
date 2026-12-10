@@ -5515,19 +5515,24 @@ class InterferogramDataset(_ProductDataset):
             pairs = self.xindexes.get("pairs")
             if not isinstance(pairs, Pairs):
                 pairs = Pairs.from_names(labels)
-            return baseline_provider._baseline_for_pairs(pairs).bind(pairs)
+            return baseline_provider._baseline_for_pairs(pairs)
 
         source = _source_view(self) or getattr(self, "_faninsar_source", None)
         if source is None or not _qualified_labels(self, source):
             reject_invalid_state("baselines require a qualified physical source")
         provider = source._provider
-        if provider is None or not hasattr(provider, "baseline"):
+        if provider is None:
             reject_invalid_state("measured baselines are unavailable for this view")
         labels = source._dataset_axis_labels(_plain_dataset(self), _PAIR_AXIS)
         if labels is None:
             labels = list(dict.fromkeys(str(key[0]) for key in source._obs_keys))
         pairs = Pairs.from_names([str(label) for label in labels])
-        return provider.baseline.bind(pairs)
+        if hasattr(provider, "_baseline_for_pairs"):
+            return provider._baseline_for_pairs(pairs)
+        baseline = getattr(provider, "baseline", None)
+        if baseline is None:
+            reject_invalid_state("measured baselines are unavailable for this view")
+        return baseline.sel(pairs=pairs)
 
     def available(self, variable: str) -> xr.DataArray:
         """Return observation availability of a scientific variable.

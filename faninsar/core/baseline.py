@@ -4,18 +4,34 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Literal
+from datetime import date as calendar_date
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any, Literal, TypeAlias
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+import xarray as xr
 from matplotlib.lines import Line2D
 
+from faninsar.core.pair import Pair, Pairs, PositionSelector
 from faninsar.logging import reject, setup_logger
 from faninsar.plotting._canvas import new_figure, notebook_plot
 from faninsar.plotting.utils import create_discrete_colormap
 
 logger = setup_logger(__name__)
+
+PairSelector: TypeAlias = (
+    Pair | Pairs | str | Iterable[Pair | str] | slice | xr.DataArray
+)
+DateSelector: TypeAlias = (
+    str
+    | calendar_date
+    | np.datetime64
+    | Iterable[str | calendar_date | np.datetime64]
+    | slice
+    | xr.DataArray
+)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -26,7 +42,6 @@ if TYPE_CHECKING:
     from matplotlib.figure import Figure, SubFigure
     from matplotlib.legend import Legend
 
-    from faninsar.core.pair import Pairs
     from faninsar.plotting.colorbar import HistColorbar
 
 
@@ -76,6 +91,50 @@ def _select_plot_edges(
     return retained_mask, removed_mask
 
 
+class _ReadOnlyPairs(Pairs):
+    """Detached immutable snapshot of a pair graph."""
+
+    __slots__ = ("_label_index", "_locked")
+
+    def __init__(self, pairs: Pairs) -> None:
+        object.__setattr__(self, "_locked", False)
+        if not isinstance(pairs, _ReadOnlyPairs):
+            pairs = Pairs(pairs.values, sort=False)
+        for name in ("_values", "_dates", "_edge_index", "_names"):
+            value = getattr(pairs, name)
+            object.__setattr__(
+                self,
+                name,
+                np.frombuffer(value.tobytes(), dtype=value.dtype).reshape(value.shape),
+            )
+        object.__setattr__(self, "_length", len(pairs))
+        object.__setattr__(self, "_label_index", None)
+        object.__setattr__(self, "_locked", True)
+
+    def __reduce__(self) -> Any:
+        """Rebuild the immutable snapshot after copying or serialization."""
+        return type(self), (Pairs(self._values, sort=False),)
+
+    def _pair_name_index(self) -> pd.Index:
+        """Cache label lookup for this immutable graph."""
+        index = self._label_index
+        if index is None:
+            index = pd.Index(self._names)
+            object.__setattr__(self, "_label_index", index)
+        return index
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if getattr(self, "_locked", False):
+            reject("baseline pairs are read-only", TypeError, logger=logger)
+        object.__setattr__(self, name, value)
+
+    def sort(self, *args: Any, **kwargs: Any) -> Any:
+        """Reject in-place sorting while allowing detached sorting."""
+        if kwargs.get("inplace", args[2] if len(args) > 2 else True):
+            reject("baseline pairs are read-only", TypeError, logger=logger)
+        return Pairs(self.values, sort=False).sort(*args, **kwargs)
+
+
 class Baselines:
     """Per-acquisition baseline values and their optional scientific metadata.
 
@@ -111,7 +170,7 @@ class Baselines:
             Acquisition defining the reference datum, even if not selected.
 
         """
-        dates = pd.to_datetime(dates)
+        dates = pd.DatetimeIndex(pd.to_datetime(dates))
         values = np.asarray(values, dtype=np.float32).flatten()
 
         if len(dates) != len(values):
@@ -121,15 +180,42 @@ class Baselines:
                 logger=logger,
             )
 
-        self._pairs = pairs
-        self._dates = dates
-        self._values = np.asarray(values, dtype=np.float32)
+        self._pairs = None if pairs is None else _ReadOnlyPairs(pairs)
+        if dates.tz is None:
+            date_values = dates.asi8
+            frozen_dates = np.frombuffer(date_values.tobytes(), dtype=date_values.dtype)
+            self._dates = pd.DatetimeIndex(
+                frozen_dates.view(f"datetime64[{dates.unit}]"), copy=False
+            )
+        else:
+            self._dates = dates.copy(deep=True)
+        self._values = np.array(values, dtype=np.float32, copy=True)
         if kind not in (None, "perpendicular", "temporal"):
             reject("invalid baseline kind", ValueError, logger=logger)
         self._kind = kind
         self._units = units
         reference = None if reference_date is None else pd.Timestamp(reference_date)
         self._reference_date = None if pd.isna(reference) else reference
+        self._display_dataset: xr.Dataset | None = None
+
+    def __getstate__(self) -> dict[str, Any]:
+        """Exclude the reconstructible xarray projection from serialized state."""
+        return {
+            key: value
+            for key, value in self.__dict__.items()
+            if key != "_display_dataset"
+        }
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        """Restore immutable coordinate buffers after deserialization."""
+        self.__dict__.update(state)
+        if self._dates.tz is None:
+            date_values = self._dates.asi8
+            frozen_dates = np.frombuffer(date_values.tobytes(), dtype=date_values.dtype)
+            self._dates = pd.DatetimeIndex(
+                frozen_dates.view(f"datetime64[{self._dates.unit}]"), copy=False
+            )
+        self._display_dataset = None
 
     def __repr__(self) -> str:
         """Return the representation of the Baselines object."""
@@ -149,7 +235,7 @@ class Baselines:
 
     def __len__(self) -> int:
         """Return the number of the baselines."""
-        return len(self.values)
+        return len(self._values)
 
     @property
     def series(self) -> pd.Series:
@@ -164,12 +250,52 @@ class Baselines:
     @property
     def dates(self) -> pd.DatetimeIndex:
         """Return the dates of the SAR acquisitions."""
-        return self._dates
+        return self._dates.copy(deep=self._dates.tz is not None)
 
     @property
     def pairs(self) -> Pairs | None:
         """Return the pairs used in the baseline."""
         return self._pairs
+
+    def _as_dataset(self) -> xr.Dataset:
+        """Return the cached private scientific projection for rendering."""
+        if self._display_dataset is not None:
+            return self._display_dataset
+        pair_coord = None if self._pairs is None else ("pairs", self._pairs.names)
+        coordinates = {
+            "dates": self.dates,
+            "pairs": pair_coord,
+            "reference_date": self.reference_date,
+        }
+        attrs = {
+            key: value
+            for key, value in (("kind", self.kind), ("units", self.units))
+            if value is not None
+        }
+        self._display_dataset = xr.Dataset(
+            {"baseline": xr.DataArray(self._values, dims=("dates",), attrs=attrs)},
+            coords=coordinates,
+            attrs=attrs,
+        )
+        return self._display_dataset
+
+    @property
+    def coords(self) -> xr.Coordinates:
+        """Return detached scientific coordinates."""
+        return self._as_dataset().copy(deep=True).coords
+
+    @property
+    def sizes(self) -> MappingProxyType[str, int]:
+        """Return the sizes of the date and optional pair dimensions."""
+        sizes = {"dates": len(self._dates)}
+        if self._pairs is not None:
+            sizes["pairs"] = len(self._pairs)
+        return MappingProxyType(sizes)
+
+    @property
+    def dims(self) -> MappingProxyType[str, int]:
+        """Return the sizes of the date and optional pair dimensions."""
+        return self.sizes
 
     @property
     def kind(self) -> Literal["perpendicular", "temporal"] | None:
@@ -186,26 +312,169 @@ class Baselines:
         """Return the reference acquisition, if known."""
         return self._reference_date
 
-    def bind(self, pairs: Pairs) -> Baselines:
-        """Bind measured date values to a selected pair graph.
-
-        Missing acquisition values remain NaN. No reference or values are
-        inferred from the pair graph.
-        """
+    def _select_dates(self, selector: Any, *, positional: bool) -> np.ndarray:
+        """Resolve a date selector against the current, possibly repeated axis."""
         from faninsar.core.pair import Pairs
 
-        if not isinstance(pairs, Pairs):
-            reject("pairs must be a Pairs collection", TypeError, logger=logger)
-        pairs = Pairs(pairs.values, sort=False)
-        dates = pairs.dates
+        if positional:
+            positions = Pairs._position_indexer(selector, len(self._dates))
+            try:
+                return np.atleast_1d(np.arange(len(self._dates))[positions])
+            except IndexError:
+                logger.error("Date position selector is out of bounds")  # noqa: TRY400
+                raise
+        if isinstance(selector, xr.DataArray):
+            if selector.ndim > 1:
+                reject(
+                    "Date label selectors must be scalar or one-dimensional",
+                    ValueError,
+                    logger=logger,
+                )
+            if selector.ndim == 0:
+                selector = selector.values.reshape(1)
+            elif isinstance(selector.data, pd.arrays.DatetimeArray):
+                selector = list(selector.data)
+            else:
+                selector = selector.values
+        if isinstance(selector, slice):
+            for bound in (selector.start, selector.stop):
+                if bound is not None and not isinstance(
+                    bound, (str, calendar_date, np.datetime64)
+                ):
+                    reject(
+                        "Date slice bounds must be date-like", TypeError, logger=logger
+                    )
+            try:
+                indexer = self._dates.slice_indexer(
+                    selector.start, selector.stop, selector.step
+                )
+                return np.atleast_1d(np.arange(len(self._dates))[indexer])
+            except (KeyError, TypeError, ValueError):
+                logger.error("Invalid acquisition date slice: %r", selector)  # noqa: TRY400
+                raise
+        if isinstance(selector, Iterable) and not isinstance(
+            selector, (np.ndarray, pd.Index, str, bytes)
+        ):
+            selector = list(selector)
+        labels = np.asarray(selector)
+        if labels.ndim == 0:
+            labels = labels.reshape(1)
+        if labels.ndim != 1 or (
+            labels.dtype.kind != "M"
+            and any(
+                not isinstance(item, (str, calendar_date, np.datetime64))
+                for item in labels
+            )
+        ):
+            reject(
+                "Date labels must be a one-dimensional date-like sequence",
+                TypeError,
+                logger=logger,
+            )
+        try:
+            requested = pd.DatetimeIndex(pd.to_datetime(labels, format="mixed"))
+            positions, missing = self._dates.get_indexer_non_unique(requested)
+        except (TypeError, ValueError):
+            logger.error("Invalid acquisition date labels: %r", selector)  # noqa: TRY400
+            raise
+        if len(missing):
+            reject(
+                f"Unknown date labels: {requested[missing].tolist()}",
+                KeyError,
+                logger=logger,
+            )
+        return positions
+
+    def _select(self, pairs: Any, dates: Any, *, positional: bool) -> Baselines:
+        """Select both axes and retain only edges supported by selected dates."""
+        from faninsar.core.pair import Pairs
+
+        graph = self._pairs
+        supplied_graph = graph is None and isinstance(pairs, Pairs) and not positional
+        if graph is None and pairs is not None and not supplied_graph:
+            reject(
+                "pair selection requires a bound pair graph", ValueError, logger=logger
+            )
+        if supplied_graph:
+            graph = Pairs(pairs.values, sort=False)
+        elif graph is not None and pairs is not None:
+            graph = graph.isel(pairs=pairs) if positional else graph.sel(pairs=pairs)
+
+        positions = (
+            np.arange(len(self._dates))
+            if dates is None
+            else self._select_dates(dates, positional=positional)
+        )
+        selected_dates = self._dates[positions]
+        selected_values = self._values[positions]
+        if graph is not None and dates is not None:
+            keep = (
+                pd.DatetimeIndex(graph.values.ravel())
+                .isin(selected_dates)
+                .reshape(-1, 2)
+                .all(axis=1)
+            )
+            graph = Pairs(graph.values[keep], sort=False)
+        if pairs is not None and graph is not None:
+            endpoints = pd.DatetimeIndex(graph.dates)
+            keep_dates = selected_dates.isin(endpoints)
+            selected_dates = selected_dates[keep_dates]
+            selected_values = selected_values[keep_dates]
+            if dates is None:
+                missing = endpoints[~endpoints.isin(selected_dates)]
+                selected_dates = selected_dates.append(missing)
+                selected_values = np.concatenate(
+                    (selected_values, np.full(len(missing), np.nan))
+                )
         return Baselines(
-            dates,
-            self.series.reindex(dates).to_numpy(),
-            pairs,
+            selected_dates,
+            selected_values,
+            graph,
             kind=self.kind,
             units=self.units,
             reference_date=self.reference_date,
         )
+
+    def sel(
+        self, *, pairs: PairSelector | None = None, dates: DateSelector | None = None
+    ) -> Baselines:
+        """Select pair and acquisition labels while retaining the reference datum.
+
+        Parameters
+        ----------
+        pairs : Pair, Pairs, str, sequence, or slice, optional
+            Pair labels. An unbound baseline accepts an explicit Pairs graph.
+        dates : date-like, sequence, or slice, optional
+            Acquisition labels. Both endpoints of retained edges must be selected.
+
+        Returns
+        -------
+        Baselines
+            Independent selected baseline values and graph.
+
+        """
+        return self._select(pairs, dates, positional=False)
+
+    def isel(
+        self,
+        *,
+        pairs: PositionSelector | None = None,
+        dates: PositionSelector | None = None,
+    ) -> Baselines:
+        """Select pair and acquisition positions while retaining the reference datum.
+
+        Parameters
+        ----------
+        pairs, dates : int, slice, or one-dimensional sequence, optional
+            Integer positions or boolean masks on the corresponding axis.
+
+        Returns
+        -------
+        Baselines
+            Independent selected baseline values and graph.
+
+        """
+        return self._select(pairs, dates, positional=True)
 
     @classmethod
     def from_pair_wise(

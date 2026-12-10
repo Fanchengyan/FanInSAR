@@ -319,6 +319,14 @@ def restore(
         provider = None
         if "baseline" in evidence:
             baseline = evidence["baseline"]
+            from faninsar.core.pair import Pairs
+
+            pair_graph = None
+            if "pairs" in obs_dims:
+                pair_axis = obs_dims.index("pairs")
+                pair_graph = Pairs.from_names(
+                    list(dict.fromkeys(str(key[pair_axis]) for key in keys))
+                )
             provider = SimpleNamespace(
                 baseline=Baselines(
                     baseline["dates"],
@@ -328,6 +336,7 @@ def restore(
                             for value in baseline["values"]
                         ]
                     ),
+                    pairs=pair_graph,
                     kind=baseline.get("kind"),
                     units=baseline.get("units"),
                     reference_date=baseline.get("reference_date"),

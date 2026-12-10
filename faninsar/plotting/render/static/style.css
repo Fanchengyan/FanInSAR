@@ -323,6 +323,8 @@
   filter: drop-shadow(1px 1px 5px var(--xr-font-color2));
   stroke-width: 0.8px;
 }
-.faninsar-display .xr-array-graphic {
-  grid-column: 2;
+
+.faninsar-display .xr-dataset-graphic {
+  grid-column: 1 / -1;
+  width: min(100%, 420px);
 }

@@ -212,7 +212,9 @@ def test_ion_unwrap_branch_uses_corrected_version(tmp_path: Path) -> None:
     )
 
 
-def test_selected_public_baselines_use_measured_values(tmp_path: Path) -> None:
+def test_selected_public_baselines_use_measured_values(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A selected pair graph plots only its real signed scene baselines."""
     from faninsar.io.storage.ifg_store import write_ifg_artifact
     from faninsar.io.storage.scene_store import CoregisteredSceneStore
@@ -243,7 +245,33 @@ def test_selected_public_baselines_use_measured_values(tmp_path: Path) -> None:
             valid_mask=np.ones((8, 8), dtype=bool),
         )
     selected = stack.interferograms.default.sel(pairs=[PLANNED[1], PLANNED[0]])
+    from faninsar import Baselines, Pairs
+    from faninsar.interferograms.readers.stack import StackInterferogramCollection
+
+    original = StackInterferogramCollection._baseline_for_pairs
+    requested = []
+
+    def record_selected(
+        provider: StackInterferogramCollection, pairs: Pairs
+    ) -> Baselines:
+        requested.append(pairs.names.tolist())
+        return original(provider, pairs)
+
+    def reject_full_read(_provider: StackInterferogramCollection) -> None:
+        pytest.fail("The selected baseline must not read the full baseline")
+
+    monkeypatch.setattr(
+        StackInterferogramCollection, "_baseline_for_pairs", record_selected
+    )
+    monkeypatch.setattr(
+        StackInterferogramCollection, "baseline", property(reject_full_read)
+    )
     baseline = selected.baseline
+    assert requested == [[PLANNED[1], PLANNED[0]]]
+    narrowed = baseline.sel(pairs=[PLANNED[1]])
+    np.testing.assert_allclose(narrowed.values, [87, -42.5])
+    assert narrowed.reference_date == np.datetime64("2024-01-01")
+    assert narrowed.pairs.names.tolist() == [PLANNED[1]]
     np.testing.assert_allclose(baseline.to_pair_wise(selected.pairs), [-129.5, 87])
     assert len(baseline.plot().pairs_collection.get_segments()) == 2
 

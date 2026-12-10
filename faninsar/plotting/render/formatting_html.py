@@ -1028,8 +1028,7 @@ def render_html(
     model: DisplayModel,
     settings: DisplaySettings | None = None,
     *,
-    array_graphic: str = "",
-    section_options: dict[str, tuple[int, bool]] | None = None,
+    dataset_graphic: str = "",
 ) -> str:
     """Render an owned metadata snapshot as self-contained notebook HTML.
 
@@ -1039,10 +1038,8 @@ def render_html(
         A bounded snapshot produced by the owned public metadata projection.
     settings : DisplaySettings, optional
         Initial expansion states and text formatting limits.
-    array_graphic : str, optional
-        Trusted SVG markup displayed with the array data.
-    section_options : dict, optional
-        Additional section names mapped to item count and collapsed state.
+    dataset_graphic : str, optional
+        Trusted SVG markup displayed below dataset sections.
 
     Returns
     -------
@@ -1075,29 +1072,28 @@ def render_html(
         control = f"section-{uuid.uuid4()}"
         checked = " checked" if settings.expand_data else ""
         var = model.variable
-        graphic = (
-            f"<div class='xr-array-graphic'>{array_graphic}</div>"
-            if array_graphic
-            else ""
-        )
         array = (
             "<li class='xr-section-item'><div class='xr-array-wrap'>"
             f"<input id='{control}' class='xr-array-in' type='checkbox'{checked} aria-label='Show data'>"  # noqa: E501
             f"<label for='{control}' title='Show/Hide data repr'>{_icon('icon-database')}</label>"  # noqa: E501
             f"<div class='xr-array-preview xr-preview'><span>{escape(var.preview)}</span></div>"  # noqa: E501
             f"<div class='xr-array-data'><pre>{escape(var.details)}</pre></div>"
-            f"{graphic}</div></li>"
+            "</div></li>"
         )
         body = array + body
     for label, content in model.sections:
-        count, collapsed = (section_options or {}).get(label, (1, False))
         section = collapsible_section(
             escape(label),
             details=f"<pre>{escape(content)}</pre>",
-            n_items=count,
-            collapsed=collapsed,
+            n_items=1,
+            collapsed=False,
         )
         body += f"<li class='xr-section-item'>{section}</li>"
+    if model.kind == "dataset" and dataset_graphic:
+        body += (
+            "<li class='xr-section-item'><div class='xr-dataset-graphic'>"
+            f"{dataset_graphic}</div></li>"
+        )
     return (
         "<div class='faninsar-display'>"
         f"<style>{css}</style><pre class='xr-text-repr-fallback'>{fallback}</pre>"
