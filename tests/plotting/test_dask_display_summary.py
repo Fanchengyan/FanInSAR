@@ -1,30 +1,89 @@
-"""Public notebook display summaries do not execute lazy data."""
+"""Public notebook display summaries match Dask without executing lazy data."""
 
 from __future__ import annotations
 
 from html.parser import HTMLParser
+from xml.etree import ElementTree as ET
 
 import dask.array as da
 import numpy as np
 import pytest
 import xarray as xr
 from dask import delayed
+from dask.array.svg import svg as native_svg
 from dask.callbacks import Callback
 
 from faninsar.interferograms import InSARDataArray
 from faninsar.timeseries import TimeSeriesDataset
 
 
-class _Controls(HTMLParser):
-    """Record checkbox state and data summary elements."""
+class _Markup(HTMLParser):
+    """Extract table cells and controls independently of HTML whitespace."""
 
     def __init__(self) -> None:
         super().__init__()
         self.inputs: list[dict[str, str | None]] = []
+        self.tables: list[list[list[tuple[str, str, str | None]]]] = []
+        self._stack: list[list[list[tuple[str, str, str | None]]]] = []
+        self._cell: tuple[str, dict[str, str | None], list[str]] | None = None
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attributes = dict(attrs)
         if tag == "input":
-            self.inputs.append(dict(attrs))
+            self.inputs.append(attributes)
+        elif tag == "table":
+            table: list[list[tuple[str, str, str | None]]] = []
+            self.tables.append(table)
+            self._stack.append(table)
+        elif tag == "tr" and self._stack:
+            self._stack[-1].append([])
+        elif tag in ("th", "td") and self._stack and self._stack[-1]:
+            self._cell = (tag, attributes, [])
+
+    def handle_data(self, data: str) -> None:
+        if self._cell is not None:
+            self._cell[2].append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in ("th", "td") and self._cell is not None and self._stack:
+            cell_tag, attrs, parts = self._cell
+            if tag == cell_tag:
+                self._stack[-1][-1].append(
+                    (tag, " ".join("".join(parts).split()), attrs.get("colspan"))
+                )
+                self._cell = None
+        elif tag == "table" and self._stack:
+            self._stack.pop()
+
+
+def _metadata_table(html: str) -> list[list[tuple[str, str, str | None]]]:
+    parser = _Markup()
+    parser.feed(html)
+    matches = [
+        table
+        for table in parser.tables
+        if any([cell[1] for cell in row] == ["", "Array", "Chunk"] for row in table)
+    ]
+    assert len(matches) == 1
+    return matches[0]
+
+
+def _svg_tree(svg: str) -> tuple:
+    """Compare SVG visual properties and geometry, allowing root accessibility attrs."""
+    root = ET.fromstring(svg)
+
+    def node(element: ET.Element) -> tuple:
+        tag = element.tag.rsplit("}", 1)[-1]
+        attrs = tuple(
+            sorted(
+                (key, value)
+                for key, value in element.attrib.items()
+                if key not in {"role", "aria-label", "xmlns"}
+            )
+        )
+        return tag, attrs, (element.text or "").strip(), tuple(map(node, element))
+
+    return node(root)
 
 
 def _source() -> np.ndarray:
@@ -32,15 +91,8 @@ def _source() -> np.ndarray:
     raise AssertionError(message)
 
 
-def _assert_summary(html: str, *, empty: bool = False) -> None:
-    body = html.split("</style>", 1)[-1]
-    for label in ("Array", "Chunk", "Bytes", "Shape", "Dask graph", "Data type"):
-        assert label in body
-    assert "<table aria-label='Dask array metadata'>" in body
-    if empty:
-        assert "Empty array; no layout shown." in body
-    else:
-        assert "role='img' aria-label='Schematic chunk grid" in body
+def _assert_native_table(html: str, data: da.Array) -> None:
+    assert _metadata_table(html) == _metadata_table(data._repr_html_())
 
 
 def test_public_lazy_displays_and_native_conversion_do_not_compute() -> None:
@@ -62,67 +114,65 @@ def test_public_lazy_displays_and_native_conversion_do_not_compute() -> None:
     assert native_dataset["phase"].data is data
     assert native_array.data is data
     for html in (dataset_html, array_html):
-        _assert_summary(html)
+        _assert_native_table(html, data)
     assert "chunksize=(3, 4) · 4 chunks" in dataset_html
-    for html in (dataset_html, array_html):
-        assert "<td>140B</td><td>48B</td>" in html
-        assert "<td>(5, 7)</td><td>(3, 4)</td>" in html
-        assert "full grid (2, 2)" in html
-        assert html.count("<line ") >= 2
-    controls = _Controls()
-    controls.feed(dataset_html)
-    data_controls = [
-        item for item in controls.inputs if item.get("class") == "xr-var-data-in"
-    ]
-    assert len(data_controls) == 1
-    assert "checked" not in data_controls[0]
-    controls = _Controls()
-    controls.feed(array_html)
-    array_controls = [
-        item for item in controls.inputs if item.get("class") == "xr-array-in"
-    ]
-    assert len(array_controls) == 1
-    assert "checked" in array_controls[0]
+    for html, control_class, checked in (
+        (dataset_html, "xr-var-data-in", False),
+        (array_html, "xr-array-in", True),
+    ):
+        controls = _Markup()
+        controls.feed(html)
+        matching = [
+            item for item in controls.inputs if item.get("class") == control_class
+        ]
+        assert len(matching) == 1
+        assert ("checked" in matching[0]) is checked
 
 
 @pytest.mark.parametrize(
-    ("shape", "chunks"), [((0,), (1,)), ((2, 3, 4, 5), (1, 2, 3, 4))]
+    "chunks",
+    [
+        ((3, 1, 2),),
+        ((3, 2), (4, 3)),
+        ((2, 1), (3, 2), (4, 1)),
+        ((1, 2), (2, 1), (3, 1), (4, 1)),
+        (tuple([1] * 25), (2, 1)),
+    ],
 )
-def test_lazy_summary_handles_empty_and_high_dimensional_arrays(
-    shape: tuple[int, ...], chunks: tuple[int, ...]
-) -> None:
-    """Empty and higher-dimensional chunk grids render without computation."""
-    data = da.empty(shape, chunks=chunks)
-    array = InSARDataArray(data, dims=tuple(f"d{i}" for i in range(len(shape))))
-    tasks: list[object] = []
-    with Callback(pretask=lambda key, *_: tasks.append(key)):
-        html = array._repr_html_()
-    assert not tasks
-    _assert_summary(html, empty=0 in shape)
+def test_chunk_svg_matches_native_geometry(chunks: tuple[tuple[int, ...], ...]) -> None:
+    """Irregular chunk boundaries, labels, palette and geometry match Dask."""
+    from faninsar.plotting.render._chunk_svg import ChunkGridSVG
 
-
-def test_three_dimensional_chunk_grid() -> None:
-    """The schematic identifies all axes and draws the displayed grid."""
-    data = da.empty((5, 7, 9), chunks=(3, 4, 5))
-    array = InSARDataArray(data, dims=("time", "y", "x"))
+    actual = ChunkGridSVG(chunks, size=120).to_svg()
+    expected = native_svg(chunks, size=120)
+    assert _svg_tree(actual) == _svg_tree(expected)
+    data = da.empty(tuple(map(sum, chunks)), chunks=chunks)
+    array = InSARDataArray(data, dims=tuple(f"d{i}" for i in range(len(chunks))))
     html = array._repr_html_()
-    _assert_summary(html)
-    assert "full grid (2, 2, 2)" in html
-    for label in ("time: 2", "y: 2", "x: 2"):
-        assert label in html
-    assert html.count("<line ") >= 2
+    _assert_native_table(html, data)
+    details = html.split("<div class='xr-dask-details'>", 1)[1]
+    start, end = details.index("<svg"), details.index("</svg>") + len("</svg>")
+    assert _svg_tree(details[start:end]) == _svg_tree(expected)
 
 
-def test_unknown_chunk_sizes_do_not_compute() -> None:
-    """Unknown lazy shapes still render from available metadata alone."""
-    source = da.arange(10, chunks=5)
-    array = InSARDataArray(source[source > 5], dims="x")
+@pytest.mark.parametrize("case", ["empty", "unknown", "scalar"])
+def test_unsupported_svg_shapes_match_native_without_computation(case: str) -> None:
+    """Empty, unknown and scalar arrays retain metadata without a chunk SVG."""
+    if case == "empty":
+        data = da.empty((0,), chunks=(1,))
+    elif case == "unknown":
+        source = da.arange(10, chunks=5)
+        data = source[source > 5]
+    else:
+        data = da.asarray(1)
+    array = InSARDataArray(data, dims=tuple(f"d{i}" for i in range(data.ndim)))
     tasks: list[object] = []
     with Callback(pretask=lambda key, *_: tasks.append(key)):
         html = array._repr_html_()
     assert not tasks
-    _assert_summary(html)
-    assert "unknown" in html.lower() or "nan" in html.lower()
+    _assert_native_table(html, data)
+    assert "<svg" not in data._repr_html_()
+    assert "<svg" not in html.split("<div class='xr-dask-details'>", 1)[1]
 
 
 def test_eager_array_retains_value_display() -> None:

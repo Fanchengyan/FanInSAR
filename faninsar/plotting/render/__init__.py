@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ._chunk_svg import ChunkGridSVG
 from .formatting_html import array_repr, repr_inline
 from .html_component import (
     HtmlDims,
@@ -14,6 +15,7 @@ from .html_component import (
 from .svg_graph import PairsSVG
 
 __all__ = [
+    "ChunkGridSVG",
     "HtmlDims",
     "HtmlIndexes",
     "HtmlProperties",

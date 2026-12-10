@@ -72,7 +72,7 @@ class DisplayDask:
     layers: int | None
     storage: str
     chunk_bytes: int | None
-    boundaries: tuple[tuple[float, ...] | None, ...]
+    chunks: tuple[tuple[int | float, ...], ...]
 
 
 @dataclass(frozen=True)
@@ -351,31 +351,16 @@ def _dask_metadata(variable: xr.Variable, storage: object) -> DisplayDask | None
     layers = getattr(graph, "layers", None)
     layer_count = len(layers) if type(layers) is dict else None
     meta_type = type(storage._meta)
-    storage_name = f"{meta_type.__module__}.{meta_type.__name__}"
-    if meta_type is np.ndarray:
-        storage_name = "numpy.ndarray"
-    elif meta_type is np.ma.MaskedArray:
-        storage_name = "numpy.ma.MaskedArray"
+    storage_name = (
+        meta_type.__name__
+        if not meta_type.__module__ or meta_type.__module__ == "builtins"
+        else f"{meta_type.__module__}.{meta_type.__name__}"
+    )
     chunk_bytes = (
         int(prod(chunksize) * variable.dtype.itemsize)
         if all(np.isfinite(size) for size in chunksize)
         else None
     )
-    boundaries = []
-    for axis in storage.chunks[-3:]:
-        if len(axis) > 12 or not all(np.isfinite(size) for size in axis):
-            boundaries.append(None)
-            continue
-        total = sum(axis)
-        if total <= 0:
-            boundaries.append(None)
-            continue
-        cumulative = 0
-        positions = []
-        for size in axis[:-1]:
-            cumulative += size
-            positions.append(float(cumulative / total))
-        boundaries.append(tuple(positions))
     return DisplayDask(
         chunksize,
         numblocks,
@@ -383,7 +368,7 @@ def _dask_metadata(variable: xr.Variable, storage: object) -> DisplayDask | None
         layer_count,
         storage_name,
         chunk_bytes,
-        tuple(boundaries),
+        storage.chunks,
     )
 
 

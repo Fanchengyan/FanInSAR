@@ -329,11 +329,10 @@
   width: min(100%, 420px);
 }
 
-.faninsar-display .xr-dask-details { display: flex; flex-wrap: wrap; gap: 1em; padding: .5em; align-items: start; }
-.faninsar-display .xr-dask-details table { width: auto; margin: 0; font-size: inherit; }
-.faninsar-display .xr-dask-details th, .faninsar-display .xr-dask-details td { padding: .2em .6em; text-align: left; overflow-wrap: anywhere; }
-.faninsar-display .xr-dask-details > div { flex: 1 1 140px; max-width: 250px; }
-.faninsar-display .xr-dask-details svg { width: 100%; max-width: 180px; height: auto; fill: var(--xr-background-color-row-even); stroke: var(--xr-font-color2); stroke-width: .7; }
-.faninsar-display .xr-dask-details p { font-size: .85em; color: var(--xr-font-color2); margin: .3em 0; }
-
-.faninsar-display .xr-dask-axis { display: flex; align-items: center; gap: .5em; font-size: .85em; }
+/* Dask-style array table; the SVG keeps its native dimensions and colors. */
+.faninsar-display .xr-array-wrap:has(> .xr-array-data > .xr-dask-details) { grid-template-columns: 20px minmax(0, 1fr); }
+.faninsar-display .xr-array-data:has(> .xr-dask-details) { min-width: 0; }
+.faninsar-display .xr-dask-details { max-width: 100%; overflow-x: auto; }
+.faninsar-display .xr-dask-details table { width: auto; }
+.faninsar-display .xr-var-data > .xr-dask-details > table { margin-left: auto; }
+.faninsar-display .xr-dask-details svg { max-width: none; }
