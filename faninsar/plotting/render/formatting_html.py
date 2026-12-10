@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Hashable, Mapping, Sequence
 
     import numpy as np
+    from pandas import DataFrame
     from xarray import Coordinates, DataArray, Dataset, DataTree, Index, Variable
 
     from faninsar import Pairs
@@ -455,32 +456,42 @@ def dim_section(obj: DataArray | Dataset) -> str:
     )
 
 
-def array_section(obj: DataArray) -> str:
-    """Render a data array preview as an HTML section."""
-    # "unique" id to expand/collapse the section
+def _array_data_section(
+    preview: str, details: str, *, expanded: bool, accessible: bool = False
+) -> str:
+    """Render the shared collapsible array data control."""
     data_id = "section-" + str(uuid.uuid4())
-    collapsed = (
-        "checked" if _display_boolean("display_expand_data", default=True) else ""
-    )
-    variable = getattr(obj, "variable", obj)
-    preview = escape(
-        _safe_preview(
-            xr.NamedArray.data.__get__(variable)
-            if isinstance(variable, xr.Variable)
-            else variable
-        )
-    )
-    data_repr = short_data_repr_html(obj)
-    data_icon = _icon("icon-database")
-
+    checked = " checked" if expanded else ""
+    aria = " aria-label='Show data'" if accessible else ""
+    icon = _icon("icon-database")
     return (
         "<div class='xr-array-wrap'>"
-        f"<input id='{data_id}' class='xr-array-in' type='checkbox' {collapsed}>"
-        f"<label for='{data_id}' title='Show/hide data repr'>{data_icon}</label>"
-        f"<div class='xr-array-preview xr-preview'><span>{preview}</span></div>"
-        f"<div class='xr-array-data'>{data_repr}</div>"
+        f"<input id='{data_id}' class='xr-array-in' type='checkbox'{checked}{aria}>"
+        f"<label for='{data_id}' title='Show/hide data repr'>{icon}</label>"
+        f"<div class='xr-array-preview xr-preview'><span>{escape(preview)}</span></div>"
+        f"<div class='xr-array-data'>{details}</div>"
         "</div>"
     )
+
+
+def array_section(obj: DataArray) -> str:
+    """Render a data array preview as an HTML section."""
+    variable = getattr(obj, "variable", obj)
+    preview = _safe_preview(
+        xr.NamedArray.data.__get__(variable)
+        if isinstance(variable, xr.Variable)
+        else variable
+    )
+    return _array_data_section(
+        preview,
+        short_data_repr_html(obj),
+        expanded=_display_boolean("display_expand_data", default=True),
+    )
+
+
+def _dataframe_table(frame: DataFrame) -> str:
+    """Render the shared bounded pandas table preview."""
+    return frame.to_html(max_rows=5, justify="center")
 
 
 def pairs_section(pairs: Pairs) -> str:
@@ -488,23 +499,10 @@ def pairs_section(pairs: Pairs) -> str:
     # function import is delayed to avoid circular import
     from faninsar.plotting.render import PairsSVG, add_svg_string
 
-    # "unique" id to expand/collapse the section
-    data_id = "section-" + str(uuid.uuid4())
-    preview = escape(
-        f"{owner_title(pairs)}<pairs={len(pairs)},dates={len(pairs.dates)}>"
-    )
-    data_repr = pairs.to_dataframe().to_html(max_rows=5, justify="center")
+    preview = f"{owner_title(pairs)}<pairs={len(pairs)},dates={len(pairs.dates)}>"
+    data_repr = _dataframe_table(pairs.to_dataframe())
     data_repr = add_svg_string(data_repr, PairsSVG(len(pairs)).to_tag())
-    data_icon = _icon("icon-database")
-
-    return (
-        "<div class='xr-array-wrap'>"
-        f"<input id='{data_id}' class='xr-array-in' type='checkbox' checked>"
-        f"<label for='{data_id}' title='Show/hide data repr'>{data_icon}</label>"
-        f"<div class='xr-array-preview xr-preview'><span>{preview}</span></div>"
-        f"<div class='xr-array-data'>{data_repr}</div>"
-        "</div>"
-    )
+    return _array_data_section(preview, data_repr, expanded=True)
 
 
 coord_section = partial(
@@ -1187,20 +1185,17 @@ def render_html(
         model.node, settings, tree=model.kind == "tree", array=model.kind == "array"
     )
     if model.kind == "array" and model.variable is not None:
-        control = f"section-{uuid.uuid4()}"
-        checked = " checked" if settings.expand_data else ""
         var = model.variable
         preview = _dask_preview(var) if var.dask else var.preview
         details = (
             _dask_details(var) if var.dask else f"<pre>{escape(var.details)}</pre>"
         )
         array = (
-            "<li class='xr-section-item'><div class='xr-array-wrap'>"
-            f"<input id='{control}' class='xr-array-in' type='checkbox'{checked} aria-label='Show data'>"  # noqa: E501
-            f"<label for='{control}' title='Show/Hide data repr'>{_icon('icon-database')}</label>"  # noqa: E501
-            f"<div class='xr-array-preview xr-preview'><span>{escape(preview)}</span></div>"  # noqa: E501
-            f"<div class='xr-array-data'>{details}</div>"
-            "</div></li>"
+            "<li class='xr-section-item'>"
+            + _array_data_section(
+                preview, details, expanded=settings.expand_data, accessible=True
+            )
+            + "</li>"
         )
         body = array + body
     for label, content in model.sections:
