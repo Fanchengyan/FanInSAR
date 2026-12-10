@@ -31,11 +31,13 @@ def _same_support(left: xr.DataArray, right: xr.DataArray) -> bool:
     )
 
 
-def _new_coord_name(occupied: set[str]) -> str:
+def _new_coord_name(base: str, occupied: set[str]) -> str:
     """Choose a coordinate name without shadowing existing variables."""
-    name = "__faninsar_valid_mask"
+    name = base
+    suffix = 2
     while name in occupied:
-        name = "_" + name
+        name = f"{base}_{suffix}"
+        suffix += 1
     occupied.add(name)
     return name
 
@@ -64,44 +66,47 @@ def native_dataset_with_supports(
     ):
         return dataset
     occupied = set(dataset.variables)
-    entries: list[tuple[xr.DataArray, str]] = []
-    result = dataset
-    if (
-        "valid_mask" in dataset.coords
-        and dataset.variables["valid_mask"].dtype.kind == "b"
-    ):
-        entries.append((dataset["valid_mask"], "valid_mask"))
-    values = list(supports.values())
-    if (
-        values
-        and all(value is not None for value in values)
-        and "valid_mask" not in occupied
-    ):
-        first = values[0]
-        if first is not None and all(
-            value is not None and _same_support(first, value) for value in values[1:]
-        ):
-            result = result.assign_coords(valid_mask=first.variable.copy(deep=False))
-            occupied.add("valid_mask")
-            entries.append((first, "valid_mask"))
+    entries = [
+        (dataset[name], str(name))
+        for name in dataset.coords
+        if dataset[name].dtype.kind == "b"
+    ]
+    groups: list[tuple[xr.DataArray, list[str]]] = []
     for name, support in supports.items():
-        reference = ""
-        if support is not None:
-            reference = next(
-                (
-                    coord
-                    for previous, coord in entries
-                    if _same_support(previous, support)
-                ),
-                "",
-            )
-            if not reference:
-                reference = _new_coord_name(occupied)
-                result = result.assign_coords(
-                    {reference: support.variable.copy(deep=False)}
+        if support is None:
+            continue
+        group = next(
+            (names for previous, names in groups if _same_support(previous, support)),
+            None,
+        )
+        if group is None:
+            groups.append((support, [name]))
+        else:
+            group.append(name)
+    references: dict[str, str] = {}
+    new_coords: dict[str, xr.Variable] = {}
+    for support, names in groups:
+        reference = next(
+            (coord for previous, coord in entries if _same_support(previous, support)),
+            "",
+        )
+        if not reference:
+            if len(groups) == 1 and len(names) == len(supports):
+                base = (
+                    "valid_mask"
+                    if "valid_mask" not in occupied
+                    else "shared_valid_mask"
                 )
-                entries.append((support, reference))
+            elif len(names) > 1:
+                base = "shared_valid_mask"
+            else:
+                base = f"{names[0]}_valid_mask"
+            reference = _new_coord_name(base, occupied)
+            new_coords[reference] = support.variable.copy(deep=False)
+        references.update(dict.fromkeys(names, reference))
+    result = dataset.assign_coords(new_coords) if new_coords else dataset
+    for name in supports:
         variable = result._variables[name].copy(deep=False)
-        variable.attrs = {**variable.attrs, SUPPORT_REFERENCE: reference}
+        variable.attrs = {**variable.attrs, SUPPORT_REFERENCE: references.get(name, "")}
         result._variables[name] = variable
     return result

@@ -2029,14 +2029,25 @@ def _ifg_source(
         )
         if not isinstance(coherence_mask, str):
             reject_invalid_state("coherence support binding must name a mask asset")
-        coherence_support = _product_support_layer(
-            product,
-            name=coherence_mask,
-            shape=shape,
-            origin=origin,
-            crs=crs,
-            multilook=layers.multilook,
-        )
+        if (
+            coherence_mask == "valid_mask"
+            and support_layer is not None
+            and not support_layer._merge_on_read
+            and support_layer._product is product
+            and support_layer.name in product.assets
+            and support_layer.origin == origin
+            and support_layer.shape == shape
+        ):
+            coherence_support = support_layer
+        else:
+            coherence_support = _product_support_layer(
+                product,
+                name=coherence_mask,
+                shape=shape,
+                origin=origin,
+                crs=crs,
+                multilook=layers.multilook,
+            )
         if coherence_support is None and "faninsar:valid_mask" in coherence_asset:
             reject_invalid_state("coherence support binding names a missing asset")
         sources["coherence"] = _ObservationSource(
@@ -3495,8 +3506,24 @@ def _export_native_dataset(
     )
 
 
-def _array_support(
-    source: IndexedCollection, name: str, array: xr.DataArray
+def _support_signature(source: _ObservationSource | None) -> tuple[Any, ...]:
+    """Identify support using only pinned source and footprint metadata."""
+    if source is None:
+        return ("missing",)
+    layer = source.support_layer
+    if layer is not None:
+        return ("explicit", id(layer), source.origin)
+    layer = source.support_base or source.base or source.layer
+    if layer is None:
+        return ("empty",)
+    return ("footprint", layer.shape, source.origin)
+
+
+def _array_support(  # noqa: PLR0911
+    source: IndexedCollection,
+    name: str,
+    array: xr.DataArray,
+    cache: dict[tuple[Any, ...], xr.DataArray] | None = None,
 ) -> xr.DataArray | None:
     """Build lazy support from the selected variable's authoritative layers."""
     import dask.array as da
@@ -3510,13 +3537,28 @@ def _array_support(
     )
     if owner is None or name not in owner._sources:
         return None
+    template = owner._dataset[name]
+    cache_key = None
+    if cache is not None:
+        cache_key = (
+            id(owner),
+            template.dims,
+            template.shape,
+            array.dims,
+            array.shape,
+            frozenset(
+                (key, _support_signature(observation))
+                for key, observation in owner._sources[name].items()
+            ),
+        )
+    if cache is not None and cache_key in cache:
+        return cache[cache_key]
     holder = copy.copy(owner)
     holder._sources = {"valid_mask": owner._sources[name]}
     holder._specs = {
         "valid_mask": _VariableSpec(np.dtype(bool), False, dims=owner._specs[name].dims)
     }
     adapter = _VariableArray(holder, "valid_mask")
-    template = owner._dataset[name]
     # Avoid hashing the adapter and its potentially large source collection.
     raw = da.from_array(
         adapter,
@@ -3541,11 +3583,14 @@ def _array_support(
             positions[axis] = original_keys.index(keys[0])
         else:
             return None
-    return (
+    result = (
         support.isel(positions, drop=True)
         if any(axis not in array.coords for axis in positions)
         else support.isel(positions)
     )
+    if cache is not None and cache_key is not None:
+        cache[cache_key] = result
+    return result
 
 
 def _qualified_labels(view: Any, source: IndexedCollection) -> bool:
@@ -4912,6 +4957,12 @@ class _ProductDataset(DatasetViewerMixin, FanInSARDisplayMixin, xr.Dataset):
 
     def __getitem__(self, key: Any) -> Any:
         """Select a native variable or variable subset."""
+        return self._getitem_with_support_cache(key, None)
+
+    def _getitem_with_support_cache(
+        self, key: Any, cache: dict[tuple[Any, ...], xr.DataArray] | None
+    ) -> Any:
+        """Select a variable, optionally reusing conversion-local support."""
         result = super().__getitem__(key)
         if (
             isinstance(key, str)
@@ -4931,7 +4982,7 @@ class _ProductDataset(DatasetViewerMixin, FanInSARDisplayMixin, xr.Dataset):
                 source = None
             support = getattr(self, "_faninsar_supports", {}).get(key)
             if support is None and source is not None:
-                support = _array_support(source, key, result)
+                support = _array_support(source, key, result, cache)
             if support is None and source is None:
                 support = _shared_dataset_support(self, result)
             if (
@@ -5114,8 +5165,13 @@ class _ProductDataset(DatasetViewerMixin, FanInSARDisplayMixin, xr.Dataset):
         """Return a native base Dataset over the same lazy values."""
         from faninsar.core.xarray_support import native_dataset_with_supports
 
+        cache: dict[tuple[Any, ...], xr.DataArray] = {}
         supports = {
-            str(name): getattr(self[name], "_faninsar_support", None)
+            str(name): getattr(
+                self._getitem_with_support_cache(name, cache),
+                "_faninsar_support",
+                None,
+            )
             for name in self.data_vars
             if name != "valid_mask"
         }
@@ -5423,9 +5479,11 @@ class InterferogramDataset(_ProductDataset):
         "_faninsar_looks_variables",
     )
 
-    def __getitem__(self, key: Any) -> Any:
+    def _getitem_with_support_cache(
+        self, key: Any, cache: dict[tuple[Any, ...], xr.DataArray] | None
+    ) -> Any:
         """Return grid references on inventories and native rasters on leaves."""
-        result = super().__getitem__(key)
+        result = super()._getitem_with_support_cache(key, cache)
         leaves = getattr(self, "_faninsar_look_leaves", None)
         if isinstance(key, str) and key in self.data_vars and leaves is not None:
             return _LookInventoryArray.from_inventory(result, self)

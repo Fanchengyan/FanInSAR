@@ -129,6 +129,23 @@ def test_native_dataset_shared_support_and_variable_override() -> None:
     _assert_native_viewers(native, "b", values, shared)
 
 
+def test_native_support_names_reuse_coordinates_and_avoid_collisions() -> None:
+    """Existing names and equivalent support coordinates remain intact."""
+    from faninsar.core.xarray_support import native_dataset_with_supports
+
+    first = xr.DataArray(da.from_array([True, False], chunks=2), dims="x")
+    second = xr.DataArray(da.from_array([False, True], chunks=2), dims="x")
+    raw = xr.Dataset(
+        {"a": ("x", [1, 2]), "b": ("x", [3, 4]), "b_valid_mask": ("x", [5, 6])},
+        coords={"existing_support": first},
+    )
+    native = native_dataset_with_supports(raw, {"a": first, "b": second})
+    assert native.a.attrs["faninsar:valid_mask"] == "existing_support"
+    assert native.b.attrs["faninsar:valid_mask"] == "b_valid_mask_2"
+    xr.testing.assert_equal(native.b_valid_mask.variable, raw.b_valid_mask.variable)
+    np.testing.assert_array_equal(native.coords["b_valid_mask_2"], second)
+
+
 def test_timeseries_native_support_keeps_residual_override() -> None:
     """Shared and residual supports remain distinct after native conversion."""
     from faninsar.timeseries.dataset import TimeSeriesDataset
@@ -191,3 +208,98 @@ def test_native_source_backed_support_is_lazy(tmp_path: Path) -> None:
         ].compute(),
         selected.valid_mask.compute(),
     )
+
+
+def test_native_ifg_reuses_lazy_support_for_derived_variables(tmp_path: Path) -> None:
+    """One physical IFG mask supports its derived variables without duplication."""
+    from dask.callbacks import Callback
+
+    from tests.stack.test_indexed_stack import _stack_with_ifg
+
+    source = _stack_with_ifg(tmp_path).interferograms.default
+    tasks = []
+    with Callback(pretask=lambda key, *_: tasks.append(key)):
+        native = source.to_xarray()
+        text_repr = repr(native)
+        html_repr = native._repr_html_()
+    assert not tasks
+    for representation in (text_repr, html_repr):
+        assert "shared_valid_mask" in representation
+        assert "__faninsar_valid_mask" not in representation
+    variables = ("complex", "wrapped_phase", "amplitude", "coherence")
+    assert all(isinstance(native[name].data, da.Array) for name in variables)
+    references = {native[name].attrs["faninsar:valid_mask"] for name in variables}
+    assert len(references) == 1
+    reference = references.pop()
+    assert reference == "shared_valid_mask"
+    assert reference in native.variables
+    assert isinstance(native[reference].data, da.Array)
+    assert not any(name.startswith("__faninsar_valid_mask") for name in native.coords)
+    expected = source.valid_mask.compute().values
+    np.testing.assert_array_equal(native[reference].compute(), expected)
+    for name in variables:
+        np.testing.assert_allclose(
+            native[name].compute(), source[name].compute(), equal_nan=True
+        )
+
+
+def test_native_selected_ifg_keeps_distinct_coherence_support(tmp_path: Path) -> None:
+    """A cropped IFG retains an independently persisted coherence mask."""
+    from dask.callbacks import Callback
+
+    from faninsar.io.storage.ifg_store import write_ifg_artifact
+    from tests.stack.test_indexed_stack import SHAPE, _stack_with_ifg
+
+    stack = _stack_with_ifg(tmp_path)
+    reference = stack.reference_scene
+    secondary = stack._scene_provider()._raw_stores()["20240113"]
+    support = np.ones(SHAPE, dtype=bool)
+    support[0, 0] = False
+    coherence_support = support.copy()
+    coherence_support[1, 1] = False
+    write_ifg_artifact(
+        stack.config.work_dir / "ifg" / "ml_1x1" / "20240101_20240113",
+        pair=("20240101", "20240113"),
+        looks=(1, 1),
+        grid_identity=reference.grid_identity,
+        filter_name="none",
+        filter_parameters={},
+        source_manifest_digests={
+            "primary": reference.write_id,
+            "secondary": secondary.write_id,
+        },
+        complex_ifg=np.full(SHAPE, np.exp(0.7j), dtype=np.complex64),
+        coherence=np.full(SHAPE, 0.5, dtype=np.float32),
+        valid_mask=support,
+        coherence_valid_mask=coherence_support,
+        replace_existing=True,
+    )
+    source = stack.interferograms.default.sel(pairs=["20240101_20240113"]).isel(
+        y=slice(0, 3), x=slice(0, 3)
+    )
+    tasks = []
+    with Callback(pretask=lambda key, *_: tasks.append(key)):
+        native = source.to_xarray()
+    assert not tasks
+    variables = ("complex", "wrapped_phase", "amplitude")
+    references = {native[name].attrs["faninsar:valid_mask"] for name in variables}
+    assert len(references) == 1
+    ifg_reference = references.pop()
+    coherence_reference = native.coherence.attrs["faninsar:valid_mask"]
+    assert ifg_reference == "shared_valid_mask"
+    assert coherence_reference == "coherence_valid_mask"
+    assert not any(name.startswith("__faninsar_valid_mask") for name in native.coords)
+    assert isinstance(native[ifg_reference].data, da.Array)
+    assert isinstance(native[coherence_reference].data, da.Array)
+    np.testing.assert_array_equal(
+        native[ifg_reference].compute(), support[None, :3, :3]
+    )
+    np.testing.assert_array_equal(
+        native[coherence_reference].compute(), coherence_support[None, :3, :3]
+    )
+    for name in (*variables, "coherence"):
+        for key, value in source[name].attrs.items():
+            assert native[name].attrs[key] == value
+        np.testing.assert_allclose(
+            native[name].compute(), source[name].compute(), equal_nan=True
+        )
