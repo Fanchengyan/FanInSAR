@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from typing import Literal
+from xml.etree import ElementTree as ET
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -290,6 +293,32 @@ def test_graph_uses_finite_values_without_pair_lines() -> None:
     assert [node.attrib for node in unbound.findall(".//svg:circle", ns)] == [
         node.attrib for node in nodes
     ]
+
+
+@pytest.mark.parametrize(
+    ("kind", "units", "label"),
+    [
+        ("perpendicular", "m", "Perpendicular baseline (m)"),
+        ("temporal", "days", "Temporal baseline (days)"),
+        (None, None, "Baseline"),
+    ],
+)
+def test_graph_axis_uses_baseline_type(
+    kind: Literal["perpendicular", "temporal"] | None,
+    units: str | None,
+    label: str,
+) -> None:
+    """The graph identifies the baseline quantity and its units."""
+    from faninsar.plotting.render._baseline_svg import baseline_svg
+
+    baseline = Baselines(
+        pd.date_range("2020-01-01", periods=2), [0, 1], kind=kind, units=units
+    )
+    graph = ET.fromstring(baseline_svg(baseline))
+    labels = [
+        node.text for node in graph.findall(".//{http://www.w3.org/2000/svg}text")
+    ]
+    assert label in labels
 
 
 def test_graph_large_inputs_are_omitted_and_native_xarray_unchanged() -> None:

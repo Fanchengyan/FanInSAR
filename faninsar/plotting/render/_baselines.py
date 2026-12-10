@@ -106,7 +106,13 @@ def baselines_html(baselines: Baselines) -> str:
     frame.columns.name = "Date"
     table = _dataframe_table(frame)
     graph = baseline_svg(baselines)
-    details = add_svg_string(table, graph) if graph else table
+    if graph:
+        content = add_svg_string(
+            f'<div style="white-space:nowrap">{table}</div>', graph
+        )
+        details = f'<div class="xr-baseline-details">{content}</div>'
+    else:
+        details = table
     data = _array_data_section(
         variable.preview, details, expanded=settings.expand_data, accessible=True
     )

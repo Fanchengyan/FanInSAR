@@ -68,7 +68,13 @@ def baseline_svg(baselines: Baselines) -> str:
     first_index = int(indices[valid_dates.argmin()])
     last_index = int(indices[valid_dates.argmax()])
 
-    label = "Baseline" + (f" ({baselines.units})" if baselines.units else "")
+    label = {
+        "perpendicular": "Perpendicular baseline",
+        "temporal": "Temporal baseline",
+        None: "Baseline",
+    }[baselines.kind]
+    if baselines.units:
+        label += f" ({baselines.units})"
     description = f"{len(indices)} finite acquisitions."
 
     def x_pos(index: int) -> float:
@@ -78,8 +84,8 @@ def baseline_svg(baselines: Baselines) -> str:
 
     def y_pos(index: int) -> float:
         if y_min == y_max:
-            return 90.0
-        return 160 - 140 * ((float(values[index]) - y_min) / (y_max - y_min))
+            return 110.0
+        return 190 - 160 * ((float(values[index]) - y_min) / (y_max - y_min))
 
     first = pd.Timestamp(dates[first_index])
     last = pd.Timestamp(dates[last_index])
@@ -88,31 +94,31 @@ def baseline_svg(baselines: Baselines) -> str:
     y_tick_width = max(len(f"{y_min:.4g}"), len(f"{y_max:.4g}")) * 7
     y_title_x = max(8, 84 - y_tick_width - 10)
     stagger_dates = x_min != x_max and (len(first_label) + len(last_label)) * 7 > 275
-    dates_title_y = 208 if stagger_dates else 194
+    dates_title_y = 238 if stagger_dates else 224
     parts = [
         '<svg xmlns="http://www.w3.org/2000/svg" role="img" '
-        'viewBox="0 0 380 230" '
-        'style="width:100%;max-width:380px;height:auto;color:inherit">',
+        'width="450" height="308" viewBox="0 0 380 260" '
+        'style="height:auto;color:inherit">',
         "<title>Baseline values</title>",
         f"<desc>{_xml(description)}</desc>",
         '<g fill="none" stroke="currentColor" stroke-opacity="0.5">'
-        '<path d="M90 17 V160 H365"/></g>',
-        '<g fill="currentColor" font-size="12">'
-        f'<text x="{y_title_x}" y="90" text-anchor="middle" '
-        f'transform="rotate(-90 {y_title_x} 90)">{_xml(label)}</text>',
+        '<path d="M90 27 V190 H365"/></g>',
+        '<g fill="currentColor" font-size="13">'
+        f'<text x="{y_title_x}" y="110" text-anchor="middle" '
+        f'transform="rotate(-90 {y_title_x} 110)">{_xml(label)}</text>',
         f'<text x="227.5" y="{dates_title_y}" text-anchor="middle">Dates</text>',
     ]
-    y_label = 93 if y_min == y_max else 24
+    y_label = 113 if y_min == y_max else 34
     parts.append(f'<text x="84" y="{y_label}" text-anchor="end">{y_max:.4g}</text>')
     if y_min != y_max:
-        parts.append(f'<text x="84" y="163" text-anchor="end">{y_min:.4g}</text>')
+        parts.append(f'<text x="84" y="193" text-anchor="end">{y_min:.4g}</text>')
     if x_min == x_max:
         parts.append(
-            f'<text x="227.5" y="176" text-anchor="middle">{_xml(first_label)}</text>'
+            f'<text x="227.5" y="206" text-anchor="middle">{_xml(first_label)}</text>'
         )
     else:
-        parts.append(f'<text x="90" y="176">{_xml(first_label)}</text>')
-        last_y = 190 if stagger_dates else 176
+        parts.append(f'<text x="90" y="206">{_xml(first_label)}</text>')
+        last_y = 220 if stagger_dates else 206
         parts.append(
             f'<text x="365" y="{last_y}" text-anchor="end">{_xml(last_label)}</text>'
         )

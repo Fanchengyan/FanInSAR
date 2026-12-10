@@ -333,6 +333,8 @@
 .faninsar-display .xr-array-wrap:has(> .xr-array-data > .xr-dask-details) { grid-template-columns: 20px minmax(0, 1fr); }
 .faninsar-display .xr-array-data:has(> .xr-dask-details) { min-width: 0; }
 .faninsar-display .xr-dask-details { max-width: 100%; overflow-x: auto; }
+.faninsar-display .xr-array-data:has(> .xr-baseline-details) { min-width: 0; }
+.faninsar-display .xr-baseline-details { max-width: 100%; overflow-x: auto; }
 .faninsar-display .xr-dask-details table { width: auto; }
 .faninsar-display .xr-var-data > .xr-dask-details > table { margin-left: auto; }
 .faninsar-display .xr-dask-details svg { max-width: none; }
