@@ -328,3 +328,12 @@
   grid-column: 1 / -1;
   width: min(100%, 420px);
 }
+
+.faninsar-display .xr-dask-details { display: flex; flex-wrap: wrap; gap: 1em; padding: .5em; align-items: start; }
+.faninsar-display .xr-dask-details table { width: auto; margin: 0; font-size: inherit; }
+.faninsar-display .xr-dask-details th, .faninsar-display .xr-dask-details td { padding: .2em .6em; text-align: left; overflow-wrap: anywhere; }
+.faninsar-display .xr-dask-details > div { flex: 1 1 140px; max-width: 250px; }
+.faninsar-display .xr-dask-details svg { width: 100%; max-width: 180px; height: auto; fill: var(--xr-background-color-row-even); stroke: var(--xr-font-color2); stroke-width: .7; }
+.faninsar-display .xr-dask-details p { font-size: .85em; color: var(--xr-font-color2); margin: .3em 0; }
+
+.faninsar-display .xr-dask-axis { display: flex; align-items: center; gap: .5em; font-size: .85em; }

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from math import prod
 from typing import Literal
 
 import numpy as np
@@ -62,19 +63,33 @@ def display_settings() -> DisplaySettings:
 
 
 @dataclass(frozen=True)
+class DisplayDask:
+    """Small Dask metadata snapshot, independent of the task graph contents."""
+
+    chunksize: tuple[int | float, ...]
+    numblocks: tuple[int, ...]
+    chunk_count: int
+    layers: int | None
+    storage: str
+    chunk_bytes: int | None
+    boundaries: tuple[tuple[float, ...] | None, ...]
+
+
+@dataclass(frozen=True)
 class DisplayVariable:
     """A variable's metadata and, when safe, bounded eager values."""
 
     name: str
     dims: tuple[str, ...]
-    shape: tuple[int, ...]
+    shape: tuple[int | float, ...]
     dtype: str
-    nbytes: int
+    nbytes: int | float
     preview: str
     details: str
     attrs: tuple[tuple[str, str], ...]
     is_index: bool
     inherited: bool
+    dask: DisplayDask | None = None
 
 
 @dataclass(frozen=True)
@@ -93,8 +108,8 @@ class DisplayNode:
 
     name: str | None
     path: str
-    sizes: tuple[tuple[str, int], ...]
-    nbytes: int
+    sizes: tuple[tuple[str, int | float], ...]
+    nbytes: int | float
     coordinates: tuple[DisplayVariable, ...]
     data_vars: tuple[DisplayVariable, ...]
     indexes: tuple[DisplayIndex, ...]
@@ -184,9 +199,12 @@ def _safe_array(array: object) -> bool:
     return False
 
 
-def _preview(variable: xr.Variable, settings: DisplaySettings) -> tuple[str, str]:
+def _preview(
+    variable: xr.Variable, settings: DisplaySettings, storage: object = None
+) -> tuple[str, str]:
     """Inspect public backing storage; only exact ndarrays can be sampled safely."""
-    storage = xr.NamedArray.data.__get__(variable)
+    if storage is None:
+        storage = xr.NamedArray.data.__get__(variable)
     placeholder = f"[{variable.size} values with dtype={variable.dtype}]"
     if not _safe_array(storage):
         if type(storage).__module__.startswith("dask.array"):
@@ -319,6 +337,56 @@ def _index_html_details(index: object, settings: DisplaySettings) -> str:
     return f"PandasIndex(Index([{body}], dtype={dtype}, name={name}))"
 
 
+def _dask_metadata(variable: xr.Variable, storage: object) -> DisplayDask | None:
+    """Project Dask metadata without traversing its graph or reading values."""
+    if not type(storage).__module__.startswith("dask.array"):
+        return None
+    import dask.array as da
+
+    if type(storage) is not da.Array:
+        return None
+    chunksize = tuple(storage.chunksize)
+    numblocks = tuple(storage.numblocks)
+    graph = storage.dask
+    layers = getattr(graph, "layers", None)
+    layer_count = len(layers) if type(layers) is dict else None
+    meta_type = type(storage._meta)
+    storage_name = f"{meta_type.__module__}.{meta_type.__name__}"
+    if meta_type is np.ndarray:
+        storage_name = "numpy.ndarray"
+    elif meta_type is np.ma.MaskedArray:
+        storage_name = "numpy.ma.MaskedArray"
+    chunk_bytes = (
+        int(prod(chunksize) * variable.dtype.itemsize)
+        if all(np.isfinite(size) for size in chunksize)
+        else None
+    )
+    boundaries = []
+    for axis in storage.chunks[-3:]:
+        if len(axis) > 12 or not all(np.isfinite(size) for size in axis):
+            boundaries.append(None)
+            continue
+        total = sum(axis)
+        if total <= 0:
+            boundaries.append(None)
+            continue
+        cumulative = 0
+        positions = []
+        for size in axis[:-1]:
+            cumulative += size
+            positions.append(float(cumulative / total))
+        boundaries.append(tuple(positions))
+    return DisplayDask(
+        chunksize,
+        numblocks,
+        prod(numblocks),
+        layer_count,
+        storage_name,
+        chunk_bytes,
+        tuple(boundaries),
+    )
+
+
 def _variable(
     name: object,
     variable: xr.Variable,
@@ -328,7 +396,8 @@ def _variable(
     inherited: bool = False,
     index: object = None,
 ) -> DisplayVariable:
-    preview, details = _preview(variable, settings)
+    storage = xr.NamedArray.data.__get__(variable)
+    preview, details = _preview(variable, settings, storage)
     dtype = str(variable.dtype)
     entries = variable.attrs.get("faninsar:grid_dtypes")
     if dtype == "object" and type(entries) is tuple and entries:
@@ -393,12 +462,13 @@ def _variable(
         tuple(map(str, variable.dims)),
         tuple(variable.shape),
         dtype,
-        int(variable.nbytes),
+        variable.nbytes,
         preview,
         details,
         _attributes(variable.attrs, settings),
         is_index,
         inherited,
+        _dask_metadata(variable, storage),
     )
 
 
@@ -459,7 +529,7 @@ def _node(
         name,
         path,
         tuple(
-            (str(k), int(v))
+            (str(k), v)
             for k, v in (
                 local_sizes if local_sizes is not None else dataset.sizes
             ).items()

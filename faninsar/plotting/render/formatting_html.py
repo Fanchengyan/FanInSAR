@@ -847,6 +847,122 @@ def _model_attrs(attrs: tuple[tuple[str, str], ...]) -> str:
     )
 
 
+def _dask_preview(var: DisplayVariable) -> str:
+    """Summarize the chunk grid without inspecting the task graph."""
+    dask = var.dask
+    assert dask is not None
+    noun = "chunk" if dask.chunk_count == 1 else "chunks"
+    return f"chunksize={dask.chunksize} · {dask.chunk_count} {noun}"
+
+
+def _dask_details(var: DisplayVariable) -> str:
+    """Render a bounded, accessible schematic and projected Dask metadata."""
+    from .formatting import _size
+
+    dask = var.dask
+    assert dask is not None
+    chunk_bytes = _size(dask.chunk_bytes) if dask.chunk_bytes is not None else "unknown"
+    noun = "chunk" if dask.chunk_count == 1 else "chunks"
+    graph = f"{dask.chunk_count} {noun}"
+    if dask.layers is not None:
+        graph += f", {dask.layers} layers"
+    rows = (
+        ("Bytes", _size(var.nbytes), chunk_bytes),
+        ("Shape", str(var.shape), str(dask.chunksize)),
+        ("Dask graph", graph, ""),
+        ("Data type", var.dtype, dask.storage),
+    )
+    table = (
+        "<table aria-label='Dask array metadata'><thead><tr><th></th>"
+        "<th scope='col'>Array</th><th scope='col'>Chunk</th></tr></thead><tbody>"
+        + "".join(
+            f"<tr><th scope='row'>{escape(label)}</th><td>{escape(array)}</td>"
+            f"<td>{escape(chunk)}</td></tr>"
+            for label, array, chunk in rows
+        )
+        + "</tbody></table>"
+    )
+    if any(size == 0 for size in var.shape):
+        return (
+            f"<div class='xr-dask-details'>{table}"
+            "<p>Empty array; no layout shown.</p></div>"
+        )
+
+    rank = len(dask.numblocks)
+    shown = min(rank, 3)
+    approximate = any(boundary is None for boundary in dask.boundaries)
+    description = (
+        f"Schematic chunk grid for the last {shown} dimensions; "
+        f"full grid {dask.numblocks}. "
+    )
+    if rank == 0:
+        description += "Scalar array, one chunk."
+    elif approximate:
+        description += "Unknown or large axes use at most 12 equally spaced cells."
+    else:
+        description += "Grid boundaries are proportional to chunk sizes."
+    if rank > 3:
+        description += " Earlier dimensions are not shown in the diagram."
+
+    def positions(axis: int) -> tuple[float, ...]:
+        """Return bounded proportional or clearly described schematic positions."""
+        boundary = dask.boundaries[axis]
+        if boundary is not None:
+            return boundary
+        count = min(dask.numblocks[axis], 12)
+        return tuple(i / count for i in range(1, count))
+
+    depth = rank >= 3
+    x_positions = positions(-1) if rank else ()
+    y_positions = positions(-2) if rank >= 2 else ()
+    z_positions = positions(-3) if depth else ()
+    # The front face is y/x; the shallow top and right faces show the third axis.
+    lines = []
+    for value in x_positions:
+        x = 1 + value * 120
+        lines.append(f"<line x1='{x:.2f}' y1='21' x2='{x:.2f}' y2='93'/>")
+        if depth:
+            lines.append(f"<line x1='{x:.2f}' y1='21' x2='{x + 20:.2f}' y2='1'/>")
+    for value in y_positions:
+        y = 21 + value * 72
+        lines.append(f"<line x1='1' y1='{y:.2f}' x2='121' y2='{y:.2f}'/>")
+        if depth:
+            lines.append(f"<line x1='121' y1='{y:.2f}' x2='141' y2='{y - 20:.2f}'/>")
+    for value in z_positions:
+        offset = value * 20
+        lines.append(
+            f"<line x1='{1 + offset:.2f}' y1='{21 - offset:.2f}' "
+            f"x2='{121 + offset:.2f}' y2='{21 - offset:.2f}'/>"
+        )
+        lines.append(
+            f"<line x1='{121 + offset:.2f}' y1='{21 - offset:.2f}' "
+            f"x2='{121 + offset:.2f}' y2='{93 - offset:.2f}'/>"
+        )
+    faces = (
+        "<polygon points='1,21 21,1 141,1 121,21'/>"
+        "<polygon points='121,21 141,1 141,73 121,93'/>"
+        if depth
+        else ""
+    )
+    svg = (
+        "<svg viewBox='0 0 143 95' role='img' "
+        f"aria-label='{escape(description, quote=True)}'>"
+        f"{faces}<rect x='1' y='21' width='120' height='72'/>"
+        f"<g>{''.join(lines)}</g></svg>"
+    )
+    axes = []
+    for dim, count in list(zip(var.dims, dask.numblocks, strict=True))[-6:]:
+        axes.append(f"<div class='xr-dask-axis'>{escape(dim)}: {count}</div>")
+    if rank > 6:
+        axes.insert(0, "<div>Earlier axes omitted</div>")
+    caption = "Last-three-axis chunk view" if rank > 3 else "Chunk grid (schematic)"
+    return (
+        f"<div class='xr-dask-details'>{table}<div>{svg}"
+        f"<div class='xr-dask-axes'>{''.join(axes)}</div>"
+        f"<p>{caption}</p></div></div>"
+    )
+
+
 def _model_variable(var: DisplayVariable) -> str:
     """Render a projected variable with independent accessible controls."""
     attrs_id = f"attrs-{uuid.uuid4()}"
@@ -854,18 +970,20 @@ def _model_variable(var: DisplayVariable) -> str:
     indexed = " class='xr-has-index'" if var.is_index else ""
     disabled = " disabled" if not var.attrs else ""
     dims = ", ".join(escape(dim) for dim in var.dims)
+    preview = _dask_preview(var) if var.dask else var.preview
+    details = _dask_details(var) if var.dask else f"<pre>{escape(var.details)}</pre>"
     return (
         "<li class='xr-var-item'>"
         f"<div class='xr-var-name'><span{indexed}>{escape(var.name)}</span></div>"
         f"<div class='xr-var-dims'>({dims})</div>"
         f"<div class='xr-var-dtype'>{escape(var.dtype)}</div>"
-        f"<div class='xr-var-preview xr-preview'>{escape(var.preview)}</div>"
+        f"<div class='xr-var-preview xr-preview'>{escape(preview)}</div>"
         f"<input id='{attrs_id}' class='xr-var-attrs-in' type='checkbox'{disabled} aria-label='Show attributes'>"  # noqa: E501
         f"<label for='{attrs_id}' title='Show/Hide attributes'>{_icon('icon-file-text2')}</label>"  # noqa: E501
         f"<input id='{data_id}' class='xr-var-data-in' type='checkbox' aria-label='Show data'>"  # noqa: E501
         f"<label for='{data_id}' title='Show/Hide data repr'>{_icon('icon-database')}</label>"  # noqa: E501
         f"<div class='xr-var-attrs'>{_model_attrs(var.attrs)}</div>"
-        f"<div class='xr-var-data'><pre>{escape(var.details)}</pre></div></li>"
+        f"<div class='xr-var-data'>{details}</div></li>"
     )
 
 
@@ -1072,12 +1190,16 @@ def render_html(
         control = f"section-{uuid.uuid4()}"
         checked = " checked" if settings.expand_data else ""
         var = model.variable
+        preview = _dask_preview(var) if var.dask else var.preview
+        details = (
+            _dask_details(var) if var.dask else f"<pre>{escape(var.details)}</pre>"
+        )
         array = (
             "<li class='xr-section-item'><div class='xr-array-wrap'>"
             f"<input id='{control}' class='xr-array-in' type='checkbox'{checked} aria-label='Show data'>"  # noqa: E501
             f"<label for='{control}' title='Show/Hide data repr'>{_icon('icon-database')}</label>"  # noqa: E501
-            f"<div class='xr-array-preview xr-preview'><span>{escape(var.preview)}</span></div>"  # noqa: E501
-            f"<div class='xr-array-data'><pre>{escape(var.details)}</pre></div>"
+            f"<div class='xr-array-preview xr-preview'><span>{escape(preview)}</span></div>"  # noqa: E501
+            f"<div class='xr-array-data'>{details}</div>"
             "</div></li>"
         )
         body = array + body

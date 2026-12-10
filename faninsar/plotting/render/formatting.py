@@ -6,6 +6,8 @@ https://www.apache.org/licenses/LICENSE-2.0
 
 from __future__ import annotations
 
+from math import isfinite
+
 import xarray as xr
 
 from ._metadata import (
@@ -19,9 +21,11 @@ from ._metadata import (
 )
 
 
-def _size(size: int) -> str:
+def _size(size: float) -> str:
     """Format a byte count in compact decimal units."""
     value = float(size)
+    if not isfinite(value):
+        return "unknown"
     for unit in ("B", "kB", "MB", "GB", "TB"):
         if value < 1000 or unit == "TB":
             return f"{value:g}{unit}"
