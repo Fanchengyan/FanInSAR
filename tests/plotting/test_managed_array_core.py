@@ -56,7 +56,8 @@ def test_native_array_preserves_supported_mask():
     managed = InSARDataArray.from_array(raw, support=support)
     result = managed.to_xarray()
     assert type(result) is xr.DataArray
-    np.testing.assert_array_equal(result.coords["valid_mask"], [True, False])
+    reference = result.attrs["faninsar:valid_mask"]
+    np.testing.assert_array_equal(result.coords[reference], [True, False])
 
 
 def test_roundtrip_plot_and_changed_metadata_invalidate_full_view():
@@ -141,12 +142,15 @@ def test_timeseries_shared_support_stays_factored_on_publication(tmp_path):
             "valid_mask": (("y", "x"), mask),
         },
     )
-    prepared = _with_supports(ds)
+    prepared, aliases = _with_supports(ds)
     assert not any(name.startswith("__faninsar_support_") for name in prepared.data_vars)
     assert prepared.valid_mask.dims == ("y", "x")
+    assert not aliases
     stack = _stack_with_ifg(tmp_path)
     stack.add_timeseries("shared", ds)
     reopened = stack.timeseries["shared"]
-    np.testing.assert_array_equal(reopened["cumulative_phase"].values, values)
+    np.testing.assert_allclose(
+        reopened["cumulative_phase"].values, np.where(mask, values, np.nan), equal_nan=True
+    )
     np.testing.assert_array_equal(reopened["valid_mask"].values, mask)
     assert reopened["valid_mask"].dims == ("y", "x")

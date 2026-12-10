@@ -1,13 +1,13 @@
-"""Portable, lazy support coordinates for native xarray conversions."""
+"""Portable, lazy support for native xarray conversions."""
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-if TYPE_CHECKING:
-    from collections.abc import Mapping
+import xarray as xr
 
-    import xarray as xr
+if TYPE_CHECKING:
+    from collections.abc import Collection, Mapping
 
 SUPPORT_REFERENCE = "faninsar:valid_mask"
 
@@ -42,71 +42,106 @@ def _new_coord_name(base: str, occupied: set[str]) -> str:
     return name
 
 
+def _with_missing_values(array: xr.DataArray, support: xr.DataArray) -> xr.DataArray:
+    """Encode validated support positionally while retaining laziness."""
+    return array.where(xr.DataArray(support.variable))
+
+
 def native_array_with_support(
-    array: xr.DataArray, support: xr.DataArray | None
+    array: xr.DataArray,
+    support: xr.DataArray | None,
+    *,
+    already_decoded: bool = False,
 ) -> xr.DataArray:
-    """Attach explicit array support without mutating or loading the source."""
+    """Encode floating support in values and retain exact integer support.
+
+    Support dimensions and labels must have been validated by the caller.
+    ``already_decoded`` asserts that the same support is already in values.
+    """
+    if array.dtype.kind in "fc":
+        result = (
+            _with_missing_values(array, support)
+            if support is not None and not already_decoded
+            else array.copy(deep=False)
+        )
+        attrs = dict(result.attrs)
+        attrs.pop(SUPPORT_REFERENCE, None)
+        if "valid_mask" in result.coords:
+            attrs[SUPPORT_REFERENCE] = ""
+        result.attrs = attrs
+        return result
     if support is None:
-        if "valid_mask" in array.coords:
-            array.attrs = {**array.attrs, SUPPORT_REFERENCE: ""}
-        return array
-    result = array.assign_coords(valid_mask=support.variable.copy(deep=False))
-    if SUPPORT_REFERENCE in result.attrs:
-        result.attrs = {**result.attrs, SUPPORT_REFERENCE: "valid_mask"}
+        result = array.copy(deep=False)
+        if "valid_mask" in array.coords or "valid_region" in array.coords:
+            result.attrs = {**array.attrs, SUPPORT_REFERENCE: ""}
+        return result
+    existing = next(
+        (
+            name
+            for name in ("valid_region", "valid_mask")
+            if name in array.coords and _same_support(array.coords[name], support)
+        ),
+        None,
+    )
+    if existing is None:
+        existing = _new_coord_name(
+            f"{array.name or 'value'}_valid_mask", set(array.coords)
+        )
+        array = array.assign_coords({existing: support.variable.copy(deep=False)})
+    result = array.copy(deep=False)
+    result.attrs = {**result.attrs, SUPPORT_REFERENCE: existing}
     return result
 
 
 def native_dataset_with_supports(
-    dataset: xr.Dataset, supports: Mapping[str, xr.DataArray | None]
+    dataset: xr.Dataset,
+    supports: Mapping[str, xr.DataArray | None],
+    *,
+    already_decoded: Collection[str] = (),
 ) -> xr.Dataset:
-    """Attach per-variable support references without loading data or masks."""
-    if (
-        not any(support is not None for support in supports.values())
-        and "valid_mask" not in dataset.variables
-    ):
-        return dataset
-    occupied = set(dataset.variables)
+    """Preserve effective support in native values or exact integer coordinates.
+
+    Callers validate support alignment and may identify variables whose values
+    already encode their effective support using ``already_decoded``.
+    """
+    result = dataset.copy(deep=False)
+    occupied = set(result.variables)
     entries = [
-        (dataset[name], str(name))
-        for name in dataset.coords
-        if dataset[name].dtype.kind == "b"
+        (result[name], str(name))
+        for name in result.coords
+        if result[name].dtype.kind == "b"
     ]
-    groups: list[tuple[xr.DataArray, list[str]]] = []
     for name, support in supports.items():
-        if support is None:
+        array = result[name]
+        if array.dtype.kind in "fc":
+            converted = native_array_with_support(
+                array, support, already_decoded=name in already_decoded
+            )
+            if "valid_mask" in result:
+                converted.attrs = {**converted.attrs, SUPPORT_REFERENCE: ""}
+            result._variables[name] = converted.variable
             continue
-        group = next(
-            (names for previous, names in groups if _same_support(previous, support)),
-            None,
-        )
-        if group is None:
-            groups.append((support, [name]))
-        else:
-            group.append(name)
-    references: dict[str, str] = {}
-    new_coords: dict[str, xr.Variable] = {}
-    for support, names in groups:
-        reference = next(
-            (coord for previous, coord in entries if _same_support(previous, support)),
-            "",
-        )
-        if not reference:
-            if len(groups) == 1 and len(names) == len(supports):
-                base = (
-                    "valid_mask"
-                    if "valid_mask" not in occupied
-                    else "shared_valid_mask"
+        reference = ""
+        if support is not None:
+            reference = next(
+                (
+                    coord
+                    for previous, coord in entries
+                    if _same_support(previous, support)
+                ),
+                "",
+            )
+            if not reference:
+                reference = _new_coord_name(f"{name}_valid_mask", occupied)
+                result = result.assign_coords(
+                    {reference: support.variable.copy(deep=False)}
                 )
-            elif len(names) > 1:
-                base = "shared_valid_mask"
-            else:
-                base = f"{names[0]}_valid_mask"
-            reference = _new_coord_name(base, occupied)
-            new_coords[reference] = support.variable.copy(deep=False)
-        references.update(dict.fromkeys(names, reference))
-    result = dataset.assign_coords(new_coords) if new_coords else dataset
-    for name in supports:
+                entries.append((result[reference], reference))
         variable = result._variables[name].copy(deep=False)
-        variable.attrs = {**variable.attrs, SUPPORT_REFERENCE: references.get(name, "")}
+        attrs = dict(variable.attrs)
+        attrs.pop(SUPPORT_REFERENCE, None)
+        if reference or "valid_mask" in result or "valid_region" in result:
+            attrs[SUPPORT_REFERENCE] = reference
+        variable.attrs = attrs
         result._variables[name] = variable
     return result

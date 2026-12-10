@@ -28,6 +28,8 @@ def _plain(array: xr.DataArray) -> xr.DataArray:
         indexes=array._indexes,
         fastpath=True,
     )
+    if "valid_region" in result.coords:
+        result = result.drop_vars("valid_region")
     if "pairs" in result.xindexes:
         result = result.drop_indexes("pairs")
         if "pairs" in result.dims:
@@ -357,11 +359,11 @@ def form_leaf(
             coherence_support = ok & (count >= 2) & np.isfinite(coherence)
             coh = coherence.where(coherence_support)
             row = xr.Dataset(
-                {"complex": cross.where(ok), "coherence": coh, "valid_mask": ok}
+                {"complex": cross.where(ok), "coherence": coh, "valid_region": ok}
             )
             rows.append(row.expand_dims(pairs=[label]))
             coherence_support_rows.append(coherence_support.expand_dims(pairs=[label]))
-        result = xr.concat(rows, dim="pairs")
+        result = xr.concat(rows, dim="pairs").set_coords("valid_region")
         coherence_support = xr.concat(coherence_support_rows, dim="pairs")
         result["wrapped_phase"] = xr.apply_ufunc(
             np.angle, result["complex"], dask="allowed"
@@ -413,16 +415,15 @@ def form_leaf(
             ("wrapped_phase", "circular_phase"),
             ("amplitude", "amplitude"),
             ("coherence", "coherence"),
-            ("valid_mask", "mask"),
         ):
             result[name].attrs = {**common, "faninsar:role": role_name}
         result["wrapped_phase"].attrs["units"] = "rad"
         result["coherence"].attrs["units"] = "1"
-        mask = result["valid_mask"]
+        mask = result["valid_region"]
         supports = dict.fromkeys(result.data_vars, mask)
         supports["coherence"] = coherence_support
         leaf = InterferogramDataset.from_dataset(result, supports=supports)
-        indexed_mask = leaf["valid_mask"]
+        indexed_mask = leaf["valid_region"]
         indexed_supports = dict.fromkeys(result.data_vars, indexed_mask)
         indexed_supports["coherence"] = leaf["coherence"].valid_mask
         leaf._faninsar_supports = indexed_supports
@@ -529,12 +530,12 @@ def unwrap_leaf(dataset: xr.Dataset, *, method: str = "snaphu", **kwargs: Any) -
         {
             "unwrapped_phase": phase,
             "connected_components": components,
-            "valid_mask": effective,
-        }
+        },
+        coords={"valid_region": effective},
     )
     leaf = InterferogramDataset.from_dataset(
         plain, supports=dict.fromkeys(plain.data_vars, effective)
     )
-    indexed_mask = leaf["valid_mask"]
+    indexed_mask = leaf["valid_region"]
     leaf._faninsar_supports = dict.fromkeys(plain.data_vars, indexed_mask)
     return leaf

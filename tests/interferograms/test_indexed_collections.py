@@ -110,8 +110,8 @@ def test_scene_metadata_is_a_real_dataset_without_reads(
         "amplitude",
         "intensity",
         "phase",
-        "valid_mask",
     ]
+    assert "valid_region" in view.coords
     assert view.phase.role.value == "circular_phase"
     assert view.slc.role.value == "complex"
     assert "dates" in view.coords
@@ -253,7 +253,7 @@ def test_scene_window_read_is_bounded_and_support_is_authoritative(
     assert values.shape == (2, 2)
     assert values[0, 0] == np.complex64(0 + 0j)
     assert np.isnan(values[0, 1].real)
-    support = window["valid_mask"].values
+    support = window["valid_region"].values
     np.testing.assert_array_equal(support, [[True, False], [True, True]])
     amplitude = window["amplitude"].values
     assert amplitude[0, 0] == np.float32(0)

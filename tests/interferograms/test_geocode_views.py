@@ -156,7 +156,27 @@ def test_sample_plane_interpolates_current_values_and_masks(
     assert valid.all()
     support = np.ones((2, 2), dtype=bool)
     support[1, 1] = False
-    _, valid = views._sample_plane(
+    result, valid = views._sample_plane(
         values, support, stack, _grid(), "continuous", (2, 2), (1, 1), (0, 0), False
     )
     assert not valid[1, 1]
+    assert np.isnan(result[1, 1])
+    destination = GridSpec(
+        "EPSG:4326",
+        Affine(0.1, 0, 10, 0, -0.1, 20),
+        shape=(2, 2),
+        validity=np.array([[True, False], [True, True]]),
+    )
+    result, valid = views._sample_plane(
+        values,
+        np.ones((2, 2), dtype=bool),
+        stack,
+        destination,
+        "continuous",
+        (2, 2),
+        (1, 1),
+        (0, 0),
+        False,
+    )
+    assert not valid[0, 1]
+    assert np.isnan(result[0, 1])

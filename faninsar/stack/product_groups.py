@@ -317,6 +317,12 @@ def _manual_restore(
         ):
             _fail(f"Manual support does not match {name}")
         supports[name] = mask
+    for name, support in supports.items():
+        if name in dataset.data_vars and dataset[name].dtype.kind in "fc":
+            value = dataset[name]
+            masked = value.where(xr.DataArray(support.variable))
+            masked.attrs = dict(value.attrs)
+            dataset[name] = masked
     return dataset, supports
 
 
@@ -390,7 +396,7 @@ def _proven_derived_names(template: xr.Dataset) -> set[str]:
     from faninsar.interferograms.readers._indexed import _source_view
 
     base = "slc" if "slc" in template else "complex" if "complex" in template else None
-    if base is None or "valid_mask" not in template:
+    if base is None or not {"valid_mask", "valid_region"} & set(template.variables):
         return set()
     candidates = (
         {"phase", "amplitude", "intensity"}
@@ -429,6 +435,10 @@ def _manual_product(
 
     assets, physical = capture(template) if capture_source else ({}, None)
     output = xr.Dataset(template, attrs=dict(template.attrs)).copy(deep=False)
+    if "valid_region" in output.coords and "valid_mask" not in output.variables:
+        region = output.coords["valid_region"].variable.copy(deep=False)
+        output = output.drop_vars("valid_region")
+        output["valid_mask"] = region
     for variable_name in template.data_vars:
         array = template[variable_name]
         role = array.attrs.get("faninsar:role")

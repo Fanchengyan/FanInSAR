@@ -36,7 +36,8 @@ def test_raster_dem_does_not_resolve_unqualified_geographic_grid() -> None:
     grid = GridSpec("EPSG:4326", (1, 0, 0, 0, -1, 1), shape=(1, 1))
 
     def unexpected_grid() -> None:
-        raise AssertionError("grid must not be resolved")
+        message = "grid must not be resolved"
+        raise AssertionError(message)
 
     dem = RasterDEM(np.zeros((1, 1)), grid, vertical_datum="ellipsoidal")
     stack = SimpleNamespace(dem=dem, resolve_grid=unexpected_grid)
@@ -298,10 +299,14 @@ def test_radar_geographic_window_matches_dataset_real_geometry(
             expected_values = expected.values
             if variable == "slc_iq":
                 expected_values = np.stack((expected_values.real, expected_values.imag))
-            np.testing.assert_allclose(
-                result, expected_values, equal_nan=True, rtol=1e-5, atol=1e-6
-            )
             np.testing.assert_array_equal(support, expected._faninsar_support.values)
+            np.testing.assert_allclose(
+                np.where(support, result, np.nan),
+                expected_values,
+                equal_nan=True,
+                rtol=1e-5,
+                atol=1e-6,
+            )
 
     # Count actual kernel inputs as well as source reads for repeated,
     # overlapping and edge destination windows.
@@ -385,11 +390,15 @@ def test_radar_geographic_window_matches_dataset_real_geometry(
             expected_values = expected.values
             if semantic == "complex_iq":
                 expected_values = np.stack((expected_values.real, expected_values.imag))
-            np.testing.assert_allclose(
-                actual, expected_values, equal_nan=True, rtol=1e-5, atol=1e-6
-            )
             np.testing.assert_array_equal(
                 actual_support, expected._faninsar_support.values
+            )
+            np.testing.assert_allclose(
+                np.where(actual_support, actual, np.nan),
+                expected_values,
+                equal_nan=True,
+                rtol=1e-5,
+                atol=1e-6,
             )
 
     # Exercise the same committed geometry via the public Stack HTTP service.
@@ -436,7 +445,8 @@ def test_radar_geographic_window_matches_dataset_real_geometry(
             native = _json(service.base_url, f"/browse/radar/items/{record.public_id}")
             lazy = _json(service.base_url, f"/browse/lazy/items/{record.public_id}")
             assert native["id"] == lazy["id"] == canonical["id"]
-            assert tag in native["assets"] and tag not in lazy["assets"]
+            assert tag in native["assets"]
+            assert tag not in lazy["assets"]
             for semantic in ("amplitude", "intensity", "phase", "slc_iq"):
                 alternatives = [
                     asset

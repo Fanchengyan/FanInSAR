@@ -7,9 +7,9 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pytest
 
+from faninsar.interferograms.layers import InterferogramLayers, ProductLayer
 from faninsar.io.storage.ifg_store import IFG_KIND, write_ifg_artifact
 from faninsar.io.storage.product import open_product
-from faninsar.interferograms.layers import InterferogramLayers, ProductLayer
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -1213,7 +1213,6 @@ def test_public_scenes_merge_bursts_sel_date_matches_raw_layout(
         "amplitude",
         "intensity",
         "phase",
-        "valid_mask",
     ]
     merged = native.fis.merge_bursts()
     assert isinstance(merged, xr.Dataset)

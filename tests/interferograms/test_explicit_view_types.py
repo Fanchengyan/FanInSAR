@@ -96,6 +96,17 @@ def test_mutated_evidence_revalidated_at_execution(tmp_path: Path) -> None:
     assert type(array * 2) is InSARDataArray
 
 
+def test_qualified_source_rejects_replacement_region(tmp_path: Path) -> None:
+    """An explicit region cannot silently override physical source evidence."""
+    dataset = _scene_stack(tmp_path).scenes.default
+    array = dataset.amplitude
+    region = xr.zeros_like(array, dtype=bool)
+    with pytest.raises(InvalidProcessingStateError, match="detached array"):
+        InSARDataArray.from_array(array, valid_region=region)
+    with pytest.raises(InvalidProcessingStateError, match="detached dataset"):
+        type(dataset).from_dataset(dataset, valid_region=region)
+
+
 def test_geographic_class_has_no_radar_methods() -> None:
     """A map-grid view exposes its true type and shares the lazy data."""
     original = xr.DataArray(
@@ -108,6 +119,34 @@ def test_geographic_class_has_no_radar_methods() -> None:
     assert result.data is original.data
     assert not hasattr(result, "geocode")
     assert not hasattr(result, "merge_bursts")
+
+
+def test_detached_dataset_cog_preserves_integer_values_and_support(
+    tmp_path: Path,
+) -> None:
+    """Dataset export uses variable support without converting exact labels."""
+    import rasterio
+
+    from faninsar.interferograms.readers._indexed import InterferogramDataset
+
+    labels = xr.DataArray(
+        np.array([[2**53 + 1, 7], [4, 5]], dtype=np.uint64),
+        dims=("y", "x"),
+        coords={"y": [1, 0], "x": [0, 1]},
+    )
+    support = xr.DataArray(
+        [[True, False], [True, True]], dims=labels.dims, coords=labels.coords
+    )
+    plain = xr.Dataset({"connected_components": labels}).rio.write_crs("EPSG:4326")
+    dataset = InterferogramDataset.from_dataset(
+        plain, supports={"connected_components": support}
+    )
+    path = tmp_path / "labels.tif"
+    dataset.fis.to_cog(path=path)
+    with rasterio.open(path) as raster:
+        assert raster.dtypes == ("uint64",)
+        assert raster.read(1)[0, 0] == 2**53 + 1
+        assert not raster.read_masks(1)[0, 1]
 
 
 def test_geocode_returns_geographic_type(
@@ -222,9 +261,9 @@ def test_committed_geographic_bursts_preserve_grid_and_export(
     import rasterio
     from affine import Affine
 
+    from faninsar.interferograms.readers._indexed import BurstGeoDataArray
     from faninsar.io.storage.merge_layout import publish_merge_layout
     from faninsar.io.storage.scene_store import write_scene
-    from faninsar.interferograms.readers._indexed import BurstGeoDataArray
     from faninsar.processing.mosaicking import (
         LayoutSourceWindow,
         MergeScope,
@@ -279,7 +318,10 @@ def test_committed_geographic_bursts_preserve_grid_and_export(
     publish_merge_layout(
         stack.config.work_dir / "layout" / str(stack.reference), layout, overwrite=True
     )
-    from faninsar.interferograms.readers._indexed import BurstGeoSceneDataset, GeoSceneDataset
+    from faninsar.interferograms.readers._indexed import (
+        BurstGeoSceneDataset,
+        GeoSceneDataset,
+    )
 
     dataset = stack.scenes.default
     assert isinstance(dataset, BurstGeoSceneDataset)
@@ -292,11 +334,11 @@ def test_committed_geographic_bursts_preserve_grid_and_export(
     assert isinstance(array, BurstGeoDataArray)
     assert array.rio.crs.to_epsg() == 32632
     assert array.rio.transform(recalc=False) == transform
-    from faninsar.io.storage.ifg_store import ifg_artifact_dir, write_ifg_artifact
     from faninsar.interferograms.readers._indexed import (
         BurstGeoInterferogramDataset,
         GeoInterferogramDataset,
     )
+    from faninsar.io.storage.ifg_store import ifg_artifact_dir, write_ifg_artifact
     from tests.interferograms.test_indexed_burst_regressions import PAIR
 
     secondary = stack._scene_provider()["20240113"].store

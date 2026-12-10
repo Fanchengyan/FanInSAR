@@ -8,7 +8,6 @@ import pytest
 import xarray as xr
 from dask.callbacks import Callback
 
-from faninsar.core.xarray_support import SUPPORT_REFERENCE
 from faninsar.interferograms import (
     BurstGeoDataArray,
     BurstRadarDataArray,
@@ -138,13 +137,8 @@ def test_product_datasets_preserve_native_lazy_layout(tmp_path: Path) -> None:
             attrs=view.attrs,
         )
         converted = view.to_xarray()
-        extra_coords = set(converted.coords) - set(view.coords)
-        references = {
-            variable.attrs.get(SUPPORT_REFERENCE)
-            for variable in converted.data_vars.values()
-        }
-        assert extra_coords
-        assert extra_coords <= references
+        assert set(converted.coords) == set(view.coords)
+        assert "valid_region" in view.coords
         assert set(native.data_vars) == set(view.data_vars) == set(converted.data_vars)
         assert set(native.coords) == set(view.coords)
         assert set(native.xindexes) == set(view.xindexes)
@@ -153,7 +147,9 @@ def test_product_datasets_preserve_native_lazy_layout(tmp_path: Path) -> None:
         with Callback(pretask=lambda key, *_, tasks=tasks: tasks.append(key)):
             _assert_native_layout(view, native)
             text, html = repr(view), view._repr_html_()
+            native_html = native._repr_html_()
+            repr(converted)
+            converted._repr_html_()
         assert not tasks
-        for name in extra_coords:
-            assert name not in text
-            assert name not in html
+        assert text.count("valid_region") == 1
+        assert html.count("valid_region") == native_html.count("valid_region")

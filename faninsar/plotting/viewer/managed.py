@@ -24,7 +24,7 @@ def plain_array(array: xr.DataArray) -> xr.DataArray:
         fastpath=True,
     )
     support = getattr(array, "_faninsar_support", None)
-    if result.name != "valid_mask":
+    if result.name not in {"valid_mask", "valid_region"}:
         from faninsar.core.xarray_support import native_array_with_support
 
         result = native_array_with_support(result, support)
@@ -112,9 +112,9 @@ def array_as_dataset(
         while name in array._coords:
             name = "_" + name
     coords = array._coords
-    if array.name == "valid_mask" and array.attrs.get("faninsar:role") == "mask":
+    if array.name in {"valid_mask", "valid_region"}:
         # This coordinate is mask data, not independent support.
-        coords = {key: value for key, value in coords.items() if key != "valid_mask"}
+        coords = {key: value for key, value in coords.items() if key != array.name}
     raw = xr.DataArray(
         array.variable, coords, name=name, indexes=array._indexes, fastpath=True
     )
@@ -129,7 +129,7 @@ def array_as_dataset(
     if (
         support is not None
         and not issubclass(owner, _ProductDataset)
-        and array.name != "valid_mask"
+        and array.name not in {"valid_mask", "valid_region"}
     ):
         if "variable" not in raw.dims and "variable" in support.dims:
             support = support.isel(variable=0, drop=True)

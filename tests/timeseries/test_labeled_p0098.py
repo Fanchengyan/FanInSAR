@@ -73,10 +73,9 @@ def test_in_memory_view_carries_dates_reference_and_validity() -> None:
         selected.dates.values,
         np.array(["2020-01-03", "2020-01-01"], dtype="datetime64[ns]"),
     )
-    np.testing.assert_array_equal(dataset.valid_mask.values, [[True, False]])
-    np.testing.assert_array_equal(
-        selected.los_displacement.valid_mask.values, [[True, False]]
-    )
+    np.testing.assert_array_equal(result.valid_pixel_mask, [[True, False]])
+    assert "valid_mask" not in dataset.variables
+    assert np.isnan(selected.los_displacement.values[:, 0, 1]).all()
     np.testing.assert_array_equal(dataset.x.values, [11.0, 13.0])
     np.testing.assert_array_equal(dataset.y.values, [49.0])
     np.testing.assert_allclose(
@@ -106,7 +105,8 @@ def test_flat_unknown_validity_and_reopen(tmp_path: Path) -> None:
     path = write_timeseries_product(result, tmp_path / "timeseries")
     reopened = read_timeseries(path).to_dataset()
     assert reopened.attrs["validity_status"] == "available"
-    np.testing.assert_array_equal(reopened.valid_mask, result.valid_pixel_mask)
+    np.testing.assert_array_equal(result.valid_pixel_mask, [[True, False]])
+    assert np.isnan(reopened.cumulative_phase.values[:, 0, 1]).all()
 
 
 def test_phase_only_and_conflicting_grid() -> None:
@@ -141,7 +141,7 @@ def test_nsbas_invalid_pixel_is_not_valid_at_reference_epoch() -> None:
     )
     view = leaf.invert_timeseries(model=LinearModel).to_dataset().compute()
     assert np.isnan(view.cumulative_phase.values[:, 0, 1]).all()
-    assert not view.valid_mask.values[0, 1]
+    assert "valid_mask" not in view.variables
 
 
 def test_millimetres_remain_lazy_and_match_result_view() -> None:
@@ -162,7 +162,9 @@ def test_millimetres_remain_lazy_and_match_result_view() -> None:
     assert isinstance(dataset.los_displacement.data, da.Array)
     xr.testing.assert_identical(result.los_displacement, dataset.los_displacement)
     np.testing.assert_allclose(
-        dataset.los_displacement.compute(), values.compute() * 1000, equal_nan=True
+        dataset.los_displacement.compute(),
+        np.where(result.valid_pixel_mask, values.compute() * 1000, np.nan),
+        equal_nan=True,
     )
     assert dataset.los_displacement.attrs["displacement_unit"] == "mm"
     assert dataset.attrs["reference"] == {"policy": "common"}

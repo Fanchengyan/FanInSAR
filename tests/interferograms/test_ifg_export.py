@@ -194,7 +194,8 @@ def test_selected_uint64_components_keep_exact_labels_through_cog(
     )
 
     assert product.assets["connected_components"]["faninsar:dtype"] == "uint64"
-    selected = _public_pair(stack)[["connected_components", "valid_mask"]]
+    selected = _public_pair(stack)[["connected_components"]]
+    assert "valid_region" in selected.coords
     components = selected.connected_components
     component_support = components.valid_mask
     assert components.dtype == np.dtype(np.uint64)
@@ -351,7 +352,7 @@ def test_public_ifg_has_pair_dimension_and_endpoint_coords(tmp_path: Path) -> No
     assert view.coords["reference"].values == np.datetime64("2024-01-01", "ns")
     assert "complex" in view.data_vars
     assert "wrapped_phase" in view.data_vars
-    assert "valid_mask" in view.data_vars
+    assert "valid_region" in view.coords
     with xr.set_options(display_default_indexes=True):
         html = view._repr_html_()
     assert "Raster layers" not in html

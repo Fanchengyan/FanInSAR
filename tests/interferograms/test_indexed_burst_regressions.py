@@ -115,7 +115,7 @@ def test_scene_merge_bursts_preserves_selected_physical_subset(
     assert "bursts" not in merged.dims
     assert merged.sizes["x"] == 10
     values = merged.sel(dates=np.datetime64("2024-01-13"))["slc"].values
-    support = merged.sel(dates=np.datetime64("2024-01-13"))["valid_mask"].values
+    support = merged.sel(dates=np.datetime64("2024-01-13"))["valid_region"].values
     assert values.shape == (8, 10)
     np.testing.assert_allclose(values[:, :8], 1.0)
     assert np.isnan(values[:, 8:]).all()
@@ -179,7 +179,7 @@ def test_interferograms_expose_native_burst_axis_when_only_bursts_committed(
     selected_values = selected_merged.isel(pairs=0)["complex"].values
     np.testing.assert_allclose(selected_values[:, :8], 1.0)
     assert np.isnan(selected_values[:, 8:]).all()
-    assert not selected_merged.isel(pairs=0)["valid_mask"].values[:, 8:].any()
+    assert not selected_merged.isel(pairs=0)["valid_region"].values[:, 8:].any()
 
     report = selected[["complex"]].to_cog(path=tmp_path / "burst-export")
     assert report.complete

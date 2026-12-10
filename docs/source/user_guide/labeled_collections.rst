@@ -174,8 +174,17 @@ with an explicit role and optional boolean pixel support:
    )
 
 Omit ``support`` when no mask is available; no validity mask is invented.
-For a Dataset, a compatible boolean ``valid_mask`` coordinate or variable
-can provide shared support to its displayed variables.
+An indexed product exposes its shared physical footprint as a boolean
+``valid_region`` coordinate. Selection and cropping select this coordinate
+alongside the data. Floating-point and complex values use NaN for additional
+variable-specific missing samples; a valid zero remains zero. Boolean and
+integer variables retain their exact dtype and use separate support when their
+validity differs from the shared region. ``to_xarray()`` preserves these
+semantics in a native xarray object.
+
+For detached arrays, pass ``valid_region=`` when the shared region is known,
+and use ``support=`` for independent variable validity. Legacy external
+``valid_mask`` references remain supported.
 
 Ordinary xarray ``assign`` constructs an in-memory or
 lazy result and does not publish it. ``add_variable`` requires the complete
@@ -233,7 +242,8 @@ Working with Stack products
   after named products are added; brackets on a group select a *named product*.
 - Use ``stack.scenes.default.available()`` and
   ``stack.interferograms.default.available("unwrapped_phase")`` for
-  observation availability; ``valid_mask`` describes pixel support. A multi-look
+  observation availability; ``valid_region`` describes the shared physical
+  pixel region. Variable-specific missing samples can further restrict it. A multi-look
   inventory retains its ``looks`` and ``pairs`` coordinates while availability
   remains metadata returned by ``available(variable)``, not a data variable.
   Select one look to access its independently gridded rasters.
@@ -394,12 +404,12 @@ can differ from ``circular_mean``. Pass ``keep_attrs=True`` to retain a
 compatible declared role, or ``keep_attrs=False`` to drop it. These options do
 not change the numerical operation or confer scientific provenance.
 
-If a Dataset mean also reduces a boolean ``valid_mask``, its numeric result is
-a fraction rather than a validity mask. The native conversion preserves that
-fraction without using it as pixel support::
+To calculate a per-pixel coverage fraction, reduce the region explicitly when
+it has a ``pairs`` dimension::
 
-    reduced = leaf.mean("pairs")
-    fi.DatasetPlot(reduced.to_xarray(), variables=["wrapped_phase"])
+    coverage = leaf.valid_region.mean("pairs")
+
+The result is a numeric fraction, not a boolean validity region.
 
 Other nonspatial data has no raster viewer; convert explicitly to use an
 xarray plotting method.

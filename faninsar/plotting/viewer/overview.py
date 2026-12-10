@@ -58,7 +58,8 @@ def _signature(dataset: xr.Dataset, variable: str) -> str:
     coordinates = tuple(
         (name, tuple(coord.dims), coord.data)
         for name, coord in sorted(dataset.coords.items())
-        if name != "valid_mask" and set(coord.dims).issubset(array.dims)
+        if name not in {"valid_mask", "valid_region"}
+        and set(coord.dims).issubset(array.dims)
     )
     support = _optional_support(array, dataset)
     return tokenize(

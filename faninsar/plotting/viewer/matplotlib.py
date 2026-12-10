@@ -3238,8 +3238,15 @@ class ProfilePlot:
         x = coordinate.values if coordinate is not None else np.arange(array.size)
         values = array.values
         support = getattr(array, "_faninsar_support", None)
-        if support is None:
-            support = array.coords.get("valid_mask")
+        reference = array.attrs.get("faninsar:valid_mask")
+        if array.name in {"valid_region", "valid_mask"}:
+            support = None
+        elif support is None and reference is not None:
+            support = array.coords.get(reference) if reference else None
+        elif support is None:
+            support = array.coords.get("valid_region")
+            if support is None:
+                support = array.coords.get("valid_mask")
         if support is not None and support.dims == array.dims:
             values = np.where(support.values, values, np.nan)
         (self.line,) = self.ax.plot(x, values, **kwargs)

@@ -24,6 +24,15 @@ if TYPE_CHECKING:
 logger = setup_logger(__name__)
 
 
+def _decode_support(values: Any, support: Any) -> Any:
+    """Decode a support bitmap without loading or rechunking sample data."""
+    chunks = getattr(values, "chunks", None)
+    if chunks is not None and hasattr(support, "rechunk"):
+        support = support.rechunk(chunks[-support.ndim :])
+    missing = complex(np.nan, np.nan) if values.dtype.kind == "c" else np.nan
+    return np.where(support, values, missing)
+
+
 class TimeSeriesDataset(DatasetViewerMixin, FanInSARDisplayMixin, xr.Dataset):
     """Native labeled view of a cumulative time-series result."""
 
@@ -335,6 +344,15 @@ def result_to_dataset(result: TimeSeries) -> TimeSeriesDataset:
                     ValueError,
                     logger=logger,
                 )
+        elif residual.dtype.kind in "fc":
+            data_vars["residual_phase"] = (
+                ("pairs", *spatial_dims),
+                _decode_support(
+                    residual.reshape((len(result.pair_ids), *shape)),
+                    residual_mask.reshape((len(result.pair_ids), *shape)),
+                ),
+                {"units": "rad"},
+            )
         else:
             data_vars["residual_valid_mask"] = (
                 ("pairs", *spatial_dims),
@@ -356,5 +374,18 @@ def result_to_dataset(result: TimeSeries) -> TimeSeriesDataset:
                 ValueError,
                 logger=logger,
             )
-        coords["valid_mask"] = (spatial_dims, mask.reshape(shape))
+        mask = mask.reshape(shape)
+        for name in ("cumulative_phase", "los_displacement"):
+            if name not in data_vars:
+                continue
+            variable_dims, data, variable_attrs = data_vars[name]
+            if data.dtype.kind in "fc":
+                data_vars[name] = (
+                    variable_dims,
+                    _decode_support(data, mask),
+                    variable_attrs,
+                )
+            else:
+                # Integer samples need their original lossless support bitmap.
+                coords["valid_mask"] = (spatial_dims, mask)
     return TimeSeriesDataset(data_vars=data_vars, coords=coords, attrs=attrs)

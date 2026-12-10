@@ -90,9 +90,10 @@ def test_timeseries_roundtrip_preserves_solution_and_residual_support(
     assert np.isnan(reopened.phase_cumulative_rad[:, 0, 1]).all()
     assert reopened.residual_phase_pairs_rad[1, 0, 0] == 0.0
     assert np.isnan(reopened.residual_phase_pairs_rad[0, 1, 0])
-    np.testing.assert_array_equal(
-        reopened.to_dataset().residual_phase.valid_mask,
-        residual_support,
+    view = reopened.to_dataset()
+    assert "residual_valid_mask" not in view.variables
+    np.testing.assert_allclose(
+        view.residual_phase, np.where(residual_support, 0.0, np.nan)
     )
 
 

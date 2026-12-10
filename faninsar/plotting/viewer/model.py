@@ -45,10 +45,10 @@ def _optional_support(array: Any, dataset: Any) -> Any:
     from faninsar.core.xarray_support import SUPPORT_REFERENCE
     from faninsar.interferograms.readers._indexed import InSARDataArray
 
-    if isinstance(array, InSARDataArray):
-        managed_support = array.valid_mask
-        if managed_support is not None:
-            return managed_support
+    if array.name == "valid_region":
+        return None
+    if array.name == "valid_mask":
+        return getattr(array, "_faninsar_support", None)
     reference = array.attrs.get(SUPPORT_REFERENCE)
     if reference is not None:
         if reference == "":
@@ -63,13 +63,15 @@ def _optional_support(array: Any, dataset: Any) -> Any:
             logger.error("%s", message)
             raise ValueError(message)
         return support
-    support = (
-        getattr(array, "valid_mask", None)
-        if array.name != "valid_mask" or isinstance(array, InSARDataArray)
-        else None
-    )
-    if array.name == "valid_mask":
-        return support
+    if isinstance(array, InSARDataArray):
+        managed_support = array.valid_mask
+        if managed_support is not None:
+            return managed_support
+    support = None
+    if "valid_region" in dataset.coords:
+        candidate = dataset.coords["valid_region"]
+        if set(candidate.dims).issubset(array.dims):
+            support = candidate
     if support is None and "valid_mask" in dataset:
         candidate = dataset["valid_mask"]
         from faninsar.core.dataset_reductions import _is_reduced_mask

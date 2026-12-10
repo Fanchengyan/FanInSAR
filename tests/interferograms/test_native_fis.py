@@ -9,8 +9,8 @@ import pytest
 import rasterio
 import xarray as xr
 
-from faninsar.io.storage.ifg_store import ifg_artifact_dir, write_ifg_artifact
 from faninsar.interferograms.layers import ProductLayer
+from faninsar.io.storage.ifg_store import ifg_artifact_dir, write_ifg_artifact
 from faninsar.processing.errors import InvalidProcessingStateError
 from tests.interferograms.test_indexed_burst_regressions import (
     FIRST_ID,
@@ -33,7 +33,9 @@ def test_transformed_cog_uses_current_values_and_original_support(
 ) -> None:
     """Filling invalid values must retain their exclusion from support."""
     stack = _stack_with_bursts(tmp_path)
-    source = stack.scenes.default.slc.isel(dates=0, bursts=0, y=slice(0, 2), x=slice(0, 3))
+    source = stack.scenes.default.slc.isel(
+        dates=0, bursts=0, y=slice(0, 2), x=slice(0, 3)
+    )
     source.fis.to_cog(tmp_path / "raw.tif")
     transformed = source.fillna(42).real * 3
     transformed.attrs = dict(source.attrs)
@@ -50,11 +52,20 @@ def test_transformed_cog_uses_current_values_and_original_support(
 
 
 def test_transformed_array_without_labels_requires_a_mask(tmp_path: Path) -> None:
-    """Dropped labels cannot silently mark invalid indexed samples as valid."""
+    """Explicit region survives dropped labels; absent evidence fails closed."""
     stack = _stack_with_bursts(tmp_path)
     array = stack.scenes.default.slc.isel(dates=0, bursts=0, drop=True).fillna(0)
+    array.fis.to_cog(tmp_path / "known-support.tif")
+    with rasterio.open(tmp_path / "known-support.tif") as dataset:
+        assert dataset.read_masks(1)[0, 1] == 0
+        assert dataset.read_masks(1)[0, 0] == 255
+    unknown = (
+        stack.scenes.default.slc.reset_coords("valid_region", drop=True)
+        .isel(dates=0, bursts=0, drop=True)
+        .fillna(0)
+    )
     with pytest.raises(InvalidProcessingStateError, match="explicit mask"):
-        array.fis.to_cog(tmp_path / "unknown-support.tif")
+        unknown.fis.to_cog(tmp_path / "unknown-support.tif")
 
 
 def test_vectorized_native_selection_does_not_claim_cartesian_sources(
@@ -189,7 +200,9 @@ def test_empty_burst_observation_stays_missing_after_merge(tmp_path: Path) -> No
     np.testing.assert_array_equal(last.complex[:, 8:].values, 3)
     pair_ids = ["_".join(pair), "_".join(PAIR)]
     scalar_burst = (
-        stack.interferograms.default.sel(pairs=pair_ids).isel(bursts=0).fis.merge_bursts()
+        stack.interferograms.default.sel(pairs=pair_ids)
+        .isel(bursts=0)
+        .fis.merge_bursts()
     )
     missing = scalar_burst.sel(pairs="_".join(pair))
     assert missing.attrs["representation"] == "merged"

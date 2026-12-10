@@ -204,6 +204,9 @@ def _sample_plane(
         valid &= np.isfinite(sampled)
         if grid.validity is not None:
             valid &= grid.validity
+        if np.issubdtype(sampled.dtype, np.inexact):
+            missing = complex(np.nan, np.nan) if np.iscomplexobj(sampled) else np.nan
+            sampled = np.where(valid, sampled, missing)
         return sampled.astype(values.dtype, copy=False), valid
 
     return stack._call_with_dem_coverage(bounds, run)
@@ -311,7 +314,9 @@ def geocode_array(array: xr.DataArray, *, grid: GridSpec | None = None) -> xr.Da
         reject_invalid_state(f"cannot geocode {array.name!r}: {error}")
     destination = source._stack._geocode_destination_grid(grid)
     output, support = _build(array, source, destination, qualified)
-    return InSARDataArray.from_array(output, source=None, support=support)
+    return InSARDataArray.from_array(
+        output, source=None, support=support, _already_decoded=True
+    )
 
 
 def geocode_dataset(dataset: xr.Dataset, *, grid: GridSpec | None = None) -> xr.Dataset:

@@ -191,7 +191,10 @@ def test_displacement_export_units_are_metres(tmp_path: Path) -> None:
             dtype=bool,
         ),
     )
-    np.testing.assert_allclose(result.los_displacement.values, values * 1000)
+    np.testing.assert_allclose(
+        result.los_displacement.values,
+        np.where(result.valid_pixel_mask, values * 1000, np.nan),
+    )
     cog = tmp_path / "cog"
     result.export(cog)
     with rasterio.open(cog / "displacement_cumulative_m.tif") as dataset:

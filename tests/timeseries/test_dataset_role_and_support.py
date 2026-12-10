@@ -2,12 +2,50 @@
 
 from __future__ import annotations
 
+import dask.array as da
 import numpy as np
 import pytest
 import xarray as xr
 
 from faninsar.interferograms.readers._indexed import SceneDataset
 from faninsar.timeseries.dataset import TimeSeriesDataset
+from faninsar.timeseries.results import TimeSeries
+
+
+def test_result_decodes_independent_support_lazily() -> None:
+    """Solver support must not hide valid residuals outside the solution."""
+    phase = da.from_array(np.array([[[0, 7]], [[2, 8]]], dtype=np.float32))
+    residual = da.from_array(np.array([[[4, 0]], [[0, 3]]], dtype=np.float32))
+    result = TimeSeries(
+        pair_ids=("20200101_20200102", "20200102_20200103"),
+        dates=("20200101", "20200102"),
+        phase_increments_rad=phase,
+        phase_cumulative_rad=phase,
+        residual_phase_pairs_rad=residual,
+        metadata={},
+        valid_pixel_mask=da.from_array(np.array([[True, False]])),
+        residual_valid_mask=da.from_array(np.array([[[False, True]], [[True, False]]])),
+    )
+    dataset = result.to_dataset()
+    assert "valid_region" not in dataset.coords
+    assert "residual_valid_mask" not in dataset.variables
+    assert "valid_mask" not in dataset.variables
+    assert isinstance(dataset.residual_phase.data, da.Array)
+    assert dataset.residual_phase.dtype == np.float32
+    np.testing.assert_allclose(
+        dataset.residual_phase.compute(), [[[np.nan, 0]], [[0, np.nan]]]
+    )
+    np.testing.assert_allclose(
+        dataset.cumulative_phase.compute(), [[[0, np.nan]], [[2, np.nan]]]
+    )
+    np.testing.assert_allclose(
+        dataset.isel(pairs=0).residual_phase.compute(), [[np.nan, 0]]
+    )
+    native = dataset.to_xarray()
+    assert isinstance(native.residual_phase.data, da.Array)
+    np.testing.assert_allclose(
+        native.residual_phase.compute(), [[[np.nan, 0]], [[0, np.nan]]]
+    )
 
 
 def test_timeseries_shared_mask_data_variable_and_selection() -> None:

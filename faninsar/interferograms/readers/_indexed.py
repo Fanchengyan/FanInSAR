@@ -575,7 +575,15 @@ class IndexedCollection:
     def as_dataset(self) -> SceneDataset | InterferogramDataset:
         """Return the typed native Dataset for this committed source view."""
         cls = SceneDataset if self._family == "scene" else InterferogramDataset
-        return cls.from_dataset(self._dataset, source=self)
+        dataset = self._dataset
+        if "valid_mask" in dataset.data_vars:
+            mask = dataset["valid_mask"]
+            dataset = dataset.drop_vars("valid_mask")
+            if _has_common_explicit_support(self) or self._attrs.get(
+                "_faninsar_common_merged_support", False
+            ):
+                dataset = dataset.assign_coords(valid_region=mask.variable)
+        return cls.from_dataset(dataset, source=self)
 
     def __getitem__(self, key: Any) -> Any:
         """Return a native DataArray for one name or a same-family view.
@@ -662,6 +670,7 @@ class IndexedCollection:
                     key: source
                     for key, source in mapping.items()
                     if name in dataset.data_vars
+                    or (name == "valid_mask" and "valid_region" in dataset.coords)
                 }
                 for name, mapping in self._sources.items()
             },
@@ -669,6 +678,7 @@ class IndexedCollection:
                 name: spec
                 for name, spec in self._specs.items()
                 if name in dataset.data_vars
+                or (name == "valid_mask" and "valid_region" in dataset.coords)
             },
             frame=self._frame,
             attrs=self._attrs,
@@ -702,11 +712,13 @@ class IndexedCollection:
                 name: {key: mapping[key] for key in keys if key in mapping}
                 for name, mapping in self._sources.items()
                 if name in selected.data_vars
+                or (name == "valid_mask" and "valid_region" in selected.coords)
             },
             specs={
                 name: spec
                 for name, spec in self._specs.items()
                 if name in selected.data_vars
+                or (name == "valid_mask" and "valid_region" in selected.coords)
             },
             frame=self._frame,
             attrs=self._attrs,
@@ -1647,8 +1659,17 @@ def _carry_selection(
     if spatial:
         result = result.sel(spatial)
     variables = [name for name in source._dataset.data_vars if name in result._dataset]
+    common_support = _has_common_explicit_support(source)
+    if (
+        common_support
+        and "valid_mask" in result._dataset.data_vars
+        and "valid_mask" not in variables
+    ):
+        variables.append("valid_mask")
     if variables:
         result = result[variables]
+    if common_support:
+        result._attrs["_faninsar_common_merged_support"] = True
     result._pinned_acquisitions = source._pinned_acquisitions
     return result
 
@@ -3481,7 +3502,7 @@ def _export_native_dataset(
 ) -> CogExportReport:
     """Export source bytes only for a proven source selection."""
     source = _source_view(dataset)
-    if source is not None:
+    if source is not None and not getattr(dataset, "_faninsar_supports", {}):
         return source.to_cog(path=path, mask=mask, overwrite=overwrite)
     if not dataset.data_vars:
         from faninsar.io.cog import CogExportReport
@@ -3497,13 +3518,86 @@ def _export_native_dataset(
             "select one spatial variable before exporting transformed values"
         )
     name = names[0]
+    array = dataset[name]
+    support = getattr(array, "_faninsar_support", None)
+    if support is None and name != "valid_mask":
+        reference = array.attrs.get("faninsar:valid_mask")
+        if isinstance(reference, str) and reference:
+            support = dataset.coords.get(reference)
+        elif reference is None:
+            support = _shared_dataset_support(dataset, array)
+    if support is not None and set(support.dims).issubset(array.dims):
+        support = support.broadcast_like(array)
     return _export_native_array(
-        dataset[name],
+        array,
         path,
         mask=mask,
-        support=dataset.get("valid_mask") if name != "valid_mask" else None,
+        support=support,
         overwrite=overwrite,
     )
+
+
+def _has_common_explicit_support(source: IndexedCollection) -> bool:
+    """Prove that observed raster variables share the committed mask.
+
+    Footprint fallbacks and separately owned support layers do not prove a
+    common region. This check uses metadata only and never reads raster data.
+    """
+    masks = source._sources.get("valid_mask", {})
+    found = False
+    for key, canonical in masks.items():
+        if canonical is None:
+            continue
+        layer = canonical.support_layer
+        if layer is None or layer._merge_on_read:
+            return False
+        if source._family == "scene":
+            selection = layer._scene_selection
+            units = [
+                name
+                for name, asset in layer._product.assets.items()
+                if asset.get("faninsar:role") == "slc"
+                and (selection is None or name in selection)
+            ]
+            if not units or any(
+                f"{name}.valid" not in layer._product.assets for name in units
+            ):
+                return False
+        elif layer.name != "valid_mask" or "valid_mask" not in layer._product.assets:
+            return False
+        for name, observations in source._sources.items():
+            if name == "valid_mask" or name not in source._specs:
+                continue
+            if source._specs[name].dims is not None:
+                continue
+            observation = observations.get(key)
+            if observation is None or observation.support_layer is layer:
+                continue
+            separate = observation.support_layer
+            coherence = canonical.product.assets.get("coherence", {})
+            native_coherence = (
+                source._family == "interferogram"
+                and name == "coherence"
+                and separate is not None
+                and separate._product is layer._product
+                and separate.name == "coherence_valid_mask"
+                and isinstance(coherence, Mapping)
+                and coherence.get("faninsar:valid_mask") == separate.name
+            )
+            native_unwrap = (
+                source._family == "interferogram"
+                and name in {"unwrapped_phase", "connected_components"}
+                and separate is not None
+                and separate.name == "valid_mask"
+                and observation.layer is not None
+                and separate._product is observation.layer._product
+                and separate._product.properties.get("faninsar:source") == "complex"
+                and separate._product.inputs.get("ifg") == layer._product.write_id
+            )
+            if not (native_coherence or native_unwrap):
+                return False
+        found = True
+    return found
 
 
 def _support_signature(source: _ObservationSource | None) -> tuple[Any, ...]:
@@ -3629,7 +3723,9 @@ def _qualified_labels(view: Any, source: IndexedCollection) -> bool:
         variable = (
             xr.Dataset.__getitem__(view, name) if isinstance(view, xr.Dataset) else view
         )
-        if support.dims != variable.dims or support.shape != variable.shape:
+        if not set(support.dims).issubset(variable.dims) or any(
+            support.sizes[dim] != variable.sizes[dim] for dim in support.dims
+        ):
             return False
         for dim in support.dims:
             if dim not in support.coords or not support.coords[dim].variable.equals(
@@ -3673,9 +3769,11 @@ def _has_scientific_capability(view: Any, operation: str) -> bool:
 
 def _compatible_arrays(left: xr.DataArray, right: xr.DataArray) -> bool:
     """Check exact labeled grids and, where present, physical source identity."""
-    if left.dims != right.dims or set(left.coords) != set(right.coords):
+    left_coords = set(left.coords) - {"valid_region"}
+    right_coords = set(right.coords) - {"valid_region"}
+    if left.dims != right.dims or left_coords != right_coords:
         return False
-    if any(not coord.equals(right.coords[name]) for name, coord in left.coords.items()):
+    if any(not left.coords[name].equals(right.coords[name]) for name in left_coords):
         return False
     a = getattr(left, "_faninsar_source", None)
     b = getattr(right, "_faninsar_source", None)
@@ -3812,6 +3910,8 @@ class InSARDataArray(ArrayViewerMixin, FanInSARDisplayMixin, xr.DataArray):
         source: IndexedCollection | None = None,
         support: xr.DataArray | None = None,
         role: VariableRole | str | None = None,
+        valid_region: xr.DataArray | None = None,
+        _already_decoded: bool = False,
     ) -> InSARDataArray:
         """Wrap an array without computing its values.
 
@@ -3825,6 +3925,9 @@ class InSARDataArray(ArrayViewerMixin, FanInSARDisplayMixin, xr.DataArray):
             Boolean validity support.
         role : VariableRole or str, optional
             Explicit scientific role, validated against dtype and units.
+        valid_region : xarray.DataArray, optional
+            Shared boolean region whose dimensions are a subset of a detached
+            array. Qualified physical arrays cannot replace their source region.
 
         Returns
         -------
@@ -3832,8 +3935,40 @@ class InSARDataArray(ArrayViewerMixin, FanInSARDisplayMixin, xr.DataArray):
             Managed view of the original data.
 
         """
+        if valid_region is not None:
+            if (
+                source is not None
+                or getattr(array, "_faninsar_source", None) is not None
+            ):
+                reject_invalid_state("explicit valid_region requires a detached array")
+            _validate_array_support(array, valid_region)
+            array = array.assign_coords(valid_region=valid_region.variable)
+        if source is None and support is None and array.name != "valid_region":
+            reference = array.attrs.get("faninsar:valid_mask")
+            if isinstance(reference, str) and reference:
+                support = array.coords.get(reference)
+            elif reference is None:
+                candidate = array.coords.get("valid_region")
+                if candidate is not None and candidate.dtype.kind == "b":
+                    support = candidate
         if support is not None:
             _validate_array_support(array, support)
+        if (
+            source is None
+            and not _already_decoded
+            and support is not None
+            and array.dtype.kind in "fc"
+            and not (isinstance(support.data, np.ndarray) and bool(support.data.all()))
+        ):
+            plain = xr.DataArray(
+                array.variable,
+                array._coords,
+                name=array.name,
+                indexes=array._indexes,
+                fastpath=True,
+            )
+            array = plain.where(support)
+            array.attrs = dict(plain.attrs)
         variable = array.variable
         if role is not None:
             normalized = validate_variable_role(array, role)
@@ -3878,7 +4013,7 @@ class InSARDataArray(ArrayViewerMixin, FanInSARDisplayMixin, xr.DataArray):
         if operation in {"fillna", "astype", "interp", "interp_like"}:
             result.attrs = dict(result.attrs)
             result.attrs.pop("faninsar:role", None)
-        return InSARDataArray.from_array(result)
+        return InSARDataArray.from_array(result, _already_decoded=True)
 
     # These native operations can invalidate the bound physical selection.
     def transpose(self, *args: Any, **kwargs: Any) -> InSARDataArray:
@@ -3989,7 +4124,7 @@ class InSARDataArray(ArrayViewerMixin, FanInSARDisplayMixin, xr.DataArray):
         result = super()._unary_op(f, *args, **kwargs)
         result.attrs = dict(result.attrs)
         result.attrs.pop("faninsar:role", None)
-        return InSARDataArray.from_array(result)
+        return InSARDataArray.from_array(result, _already_decoded=True)
 
     @property
     def real(self) -> InSARDataArray:
@@ -3997,7 +4132,7 @@ class InSARDataArray(ArrayViewerMixin, FanInSARDisplayMixin, xr.DataArray):
         result = super().real
         result.attrs = dict(result.attrs)
         result.attrs.pop("faninsar:role", None)
-        return InSARDataArray.from_array(result)
+        return InSARDataArray.from_array(result, _already_decoded=True)
 
     @property
     def imag(self) -> InSARDataArray:
@@ -4005,7 +4140,7 @@ class InSARDataArray(ArrayViewerMixin, FanInSARDisplayMixin, xr.DataArray):
         result = super().imag
         result.attrs = dict(result.attrs)
         result.attrs.pop("faninsar:role", None)
-        return InSARDataArray.from_array(result)
+        return InSARDataArray.from_array(result, _already_decoded=True)
 
     def __array_ufunc__(
         self, ufunc: Any, method: str, *inputs: Any, **kwargs: Any
@@ -4075,6 +4210,12 @@ class InSARDataArray(ArrayViewerMixin, FanInSARDisplayMixin, xr.DataArray):
                 "boolean validity support is unavailable for this view"
             )
         return _managed_boolean_array(support)
+
+    @property
+    def valid_region(self) -> xr.DataArray | None:
+        """Return the shared boolean region when one is known."""
+        region = self.coords.get("valid_region")
+        return None if region is None else _managed_boolean_array(region)
 
     def compute(self, **kwargs: Any) -> InSARDataArray:
         """Compute values and their independently stored support together."""
@@ -4660,14 +4801,18 @@ _ProductDataArray = InSARDataArray
 
 def _managed_boolean_array(array: xr.DataArray) -> InSARDataArray:
     """Expose boolean values without treating false as missing support."""
+    coords = {
+        name: coord for name, coord in array._coords.items() if name != "valid_region"
+    }
     raw = xr.DataArray(
         array.variable.copy(deep=False),
-        array._coords,
+        coords,
         name=array.name,
         indexes=array._indexes,
         fastpath=True,
     )
     raw.attrs = {**raw.attrs, "faninsar:role": "mask"}
+    raw.attrs.pop("faninsar:valid_mask", None)
     return InSARDataArray.from_array(raw)
 
 
@@ -4750,12 +4895,13 @@ def _shared_dataset_support(
     if getattr(dataset, "_faninsar_look_leaves", None) is not None:
         # Inventory variables are object references, not a common raster grid.
         return None
-    if array.name == "valid_mask" or "valid_mask" not in dataset.variables:
+    name = "valid_region" if "valid_region" in dataset.coords else "valid_mask"
+    if array.name == name or name not in dataset.variables:
         return None
-    mask = dataset.variables["valid_mask"]
+    mask = dataset.variables[name]
     from faninsar.core.dataset_reductions import _is_reduced_mask
 
-    if mask.dtype.kind != "b" and _is_reduced_mask(dataset, "valid_mask"):
+    if mask.dtype.kind != "b" and _is_reduced_mask(dataset, name):
         return None
     if not set(mask.dims).issubset(array.dims):
         return None
@@ -4780,6 +4926,20 @@ class _ProductDataset(DatasetViewerMixin, FanInSARDisplayMixin, xr.Dataset):
         "_faninsar_supports",
         "_faninsar_view_evidence",
     )
+
+    @property
+    def valid_mask(self) -> xr.DataArray:
+        """Return legacy mask data or a known shared region for compatibility.
+
+        This accessor creates no variable or coordinate. An unknown shared
+        region raises ``AttributeError``.
+        """
+        if "valid_mask" in self.variables:
+            return self["valid_mask"]
+        if "valid_region" in self.coords:
+            return self["valid_region"]
+        name = "valid_mask"
+        raise AttributeError(name)
 
     @property
     def default(self) -> Self:
@@ -4895,6 +5055,7 @@ class _ProductDataset(DatasetViewerMixin, FanInSARDisplayMixin, xr.Dataset):
         *,
         source: IndexedCollection | None = None,
         supports: Mapping[str, xr.DataArray] | None = None,
+        valid_region: xr.DataArray | None = None,
     ) -> Self:
         """Expose native variables and indexes through the typed Dataset.
 
@@ -4907,6 +5068,9 @@ class _ProductDataset(DatasetViewerMixin, FanInSARDisplayMixin, xr.Dataset):
             Proven reader selection when the caller already holds it.
         supports : mapping of str to xarray.DataArray, optional
             Effective per-variable validity on the current grid.
+        valid_region : xarray.DataArray, optional
+            Shared boolean region on a subset of detached dataset dimensions.
+            Qualified physical datasets cannot replace their source region.
 
         Returns
         -------
@@ -4914,7 +5078,45 @@ class _ProductDataset(DatasetViewerMixin, FanInSARDisplayMixin, xr.Dataset):
             Native xarray product Dataset.
 
         """
-        copied = dataset.copy(deep=True)
+        if source is None:
+            source = _source_view(dataset)
+        if source is not None and valid_region is not None:
+            reject_invalid_state("explicit valid_region requires a detached dataset")
+        copied = _plain_dataset(dataset, deep=True)
+        if valid_region is not None:
+            if valid_region.dtype.kind != "b" or not set(valid_region.dims).issubset(
+                copied.dims
+            ):
+                reject_invalid_state(
+                    "valid_region must be boolean on dataset dimensions"
+                )
+            for dim in valid_region.dims:
+                if valid_region.sizes[dim] != copied.sizes[dim] or (
+                    dim in valid_region.coords
+                    and dim in copied.coords
+                    and not valid_region.coords[dim].variable.equals(
+                        copied.coords[dim].variable
+                    )
+                ):
+                    reject_invalid_state("valid_region labels must match the dataset")
+            copied = copied.assign_coords(valid_region=valid_region.variable)
+        effective_supports = dict(supports or {})
+        if source is None:
+            for name in copied.data_vars:
+                array = copied[name]
+                support = effective_supports.get(name)
+                reference = array.attrs.get("faninsar:valid_mask")
+                if support is None and isinstance(reference, str) and reference:
+                    support = copied.coords.get(reference)
+                if support is None and reference is None:
+                    support = _shared_dataset_support(copied, array)
+                if support is not None:
+                    _validate_array_support(array, support)
+                    effective_supports[str(name)] = support
+                    if array.dtype.kind in "fc":
+                        masked = array.where(support)
+                        masked.attrs = dict(array.attrs)
+                        copied[name] = masked
         if cls.__name__ == "InterferogramDataset":
             copied = decode_product_indexes(copied)
         result = cls._construct_direct(
@@ -4926,7 +5128,7 @@ class _ProductDataset(DatasetViewerMixin, FanInSARDisplayMixin, xr.Dataset):
             copied._encoding,
         )
         result._faninsar_source = source
-        result._faninsar_supports = dict(supports or {})
+        result._faninsar_supports = effective_supports
         for name, support in result._faninsar_supports.items():
             if name not in result.data_vars:
                 reject_invalid_state(f"validity support variable {name!r} is absent")
@@ -4985,6 +5187,8 @@ class _ProductDataset(DatasetViewerMixin, FanInSARDisplayMixin, xr.Dataset):
                 support = _array_support(source, key, result, cache)
             if support is None and source is None:
                 support = _shared_dataset_support(self, result)
+            if support is not None and "valid_region" in support.coords:
+                support = support.drop_vars("valid_region")
             if (
                 support is not None
                 and support.dims == result.dims
@@ -5017,7 +5221,9 @@ class _ProductDataset(DatasetViewerMixin, FanInSARDisplayMixin, xr.Dataset):
                         fastpath=True,
                     )
             return bind_array(
-                _ProductDataArray.from_array(result, source=source, support=support),
+                _ProductDataArray.from_array(
+                    result, source=source, support=support, _already_decoded=True
+                ),
                 self,
                 key,
             )
@@ -5175,7 +5381,34 @@ class _ProductDataset(DatasetViewerMixin, FanInSARDisplayMixin, xr.Dataset):
             for name in self.data_vars
             if name != "valid_mask"
         }
-        return native_dataset_with_supports(_plain_dataset(self, deep=False), supports)
+        source = _source_view(self)
+        decoded_names = {
+            str(name)
+            for name in self.data_vars
+            if source is not None
+            and str(name) in source._sources
+            and str(name)
+            in {
+                "slc",
+                "complex",
+                "complex_ion",
+                "amplitude",
+                "intensity",
+                "phase",
+                "wrapped_phase",
+                "amplitude_ion",
+                "wrapped_ion",
+                "coherence",
+                "unwrapped_phase",
+                "unwrapped_ion",
+            }
+            and str(name) not in getattr(self, "_faninsar_supports", {})
+            and self[name].dtype.kind in "fc"
+            and _indexed_array(self[name].data, str(name)) is not None
+        }
+        return native_dataset_with_supports(
+            _plain_dataset(self, deep=False), supports, already_decoded=decoded_names
+        )
 
     def compute(self, **kwargs: Any) -> Self:
         """Compute dataset values and external per-variable support together."""
@@ -5189,6 +5422,16 @@ class _ProductDataset(DatasetViewerMixin, FanInSARDisplayMixin, xr.Dataset):
                     if support is not None:
                         supports[str(name)] = support
         names = list(supports)
+        from faninsar.core.xarray_support import _same_support
+
+        shared_names = {}
+        for coord_name in ("valid_region", "valid_mask"):
+            if coord_name not in self.variables:
+                continue
+            shared = xr.Dataset.__getitem__(self, coord_name)
+            for name, support in supports.items():
+                if _same_support(shared, support):
+                    shared_names[name] = coord_name
         computed = dask.compute(
             _plain_dataset(self, deep=False),
             *(supports[name] for name in names),
@@ -5211,6 +5454,8 @@ class _ProductDataset(DatasetViewerMixin, FanInSARDisplayMixin, xr.Dataset):
 
         _carry_reduced_masks(self, result)
         result._faninsar_supports = dict(zip(names, computed[1:], strict=True))
+        for name, coord_name in shared_names.items():
+            result._faninsar_supports[name] = xr.Dataset.__getitem__(result, coord_name)
         result = cast("Self", _classify_dataset(result))
         if isinstance(self, InterferogramDataset) and isinstance(
             result, InterferogramDataset

@@ -52,7 +52,14 @@ def test_lazy_values_equal_eager_and_keep_millimetres(tmp_path: Path) -> None:
         lazy.isel(dates=1).los_displacement.compute(),
         eager.isel(dates=1).los_displacement,
     )
-    np.testing.assert_array_equal(lazy.valid_mask.compute(), eager.valid_mask)
+    assert "valid_mask" not in lazy.variables
+    np.testing.assert_array_equal(
+        np.isnan(lazy.cumulative_phase.compute()), np.isnan(eager.cumulative_phase)
+    )
+    np.testing.assert_array_equal(
+        np.isfinite(lazy.cumulative_phase.isel(dates=0).compute()),
+        _result().valid_pixel_mask,
+    )
 
 
 @pytest.mark.parametrize("has_solution_mask", [True, False])

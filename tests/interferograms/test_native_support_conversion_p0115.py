@@ -63,10 +63,12 @@ def test_native_array_explicit_support_overrides_conflicting_coordinate() -> Non
     native = managed.to_xarray()
     assert type(native) is xr.DataArray
     assert native.name == raw.name
-    np.testing.assert_array_equal(native.coords["valid_mask"], chosen)
-    assert native.data is values
+    assert "valid_region" not in native.coords
     assert isinstance(native.data, da.Array)
-    assert any(isinstance(coord.data, da.Array) for coord in native.coords.values())
+    np.testing.assert_allclose(
+        native.compute(), [[0.0, np.nan], [2.0, 3.0]], equal_nan=True
+    )
+    assert set(native.coords) == {"valid_mask"}
     np.testing.assert_array_equal(raw.coords["valid_mask"], old)
     assert raw.attrs == {"units": "rad"}
     _assert_native_viewers(
@@ -91,9 +93,8 @@ def test_native_dataset_preserves_distinct_and_absent_support(tmp_path: Path) ->
     assert {name: dict(managed[name].attrs) for name in managed.data_vars} == before
     assert type(native) is xr.Dataset
     assert set(native.data_vars) == {"a", "b", "c"}
-    assert native.a.data is managed.a.data
     assert isinstance(native.a.data, da.Array)
-    assert any(isinstance(coord.data, da.Array) for coord in native.coords.values())
+    assert not any(name.endswith("valid_mask") for name in native.coords)
     assert set(raw.variables) == {"a", "b", "c"}
     assert all(not raw[name].attrs for name in raw.data_vars)
     expected = {"a": first, "b": second, "c": np.ones((2, 2), dtype=bool)}
@@ -144,6 +145,20 @@ def test_native_support_names_reuse_coordinates_and_avoid_collisions() -> None:
     assert native.b.attrs["faninsar:valid_mask"] == "b_valid_mask_2"
     xr.testing.assert_equal(native.b_valid_mask.variable, raw.b_valid_mask.variable)
     np.testing.assert_array_equal(native.coords["b_valid_mask_2"], second)
+
+
+def test_native_viewers_honor_legacy_support_reference() -> None:
+    """An external legacy reference takes priority over the shared fallback."""
+    values = np.arange(4.0).reshape(2, 2)
+    chosen = np.array([[True, False], [True, True]])
+    dataset = xr.Dataset(
+        {"a": (("y", "x"), values, {"faninsar:valid_mask": "local"})},
+        coords={
+            "local": (("y", "x"), chosen),
+            "valid_mask": (("y", "x"), [[False, True], [True, True]]),
+        },
+    )
+    _assert_native_viewers(dataset, "a", values, chosen)
 
 
 def test_timeseries_native_support_keeps_residual_override() -> None:
@@ -197,16 +212,12 @@ def test_native_source_backed_support_is_lazy(tmp_path: Path) -> None:
     assert not tasks
     assert set(native.data_vars) == {"amplitude"}
     assert isinstance(native.amplitude.data, da.Array)
-    assert any(isinstance(coord.data, da.Array) for coord in native.coords.values())
+    assert "valid_region" in native.coords
     selected = source.amplitude
     assert selected.valid_mask is not None
     # Observe both paths after leaving the no-computation assertion.
-    actual = native.amplitude.to_dataset()
-    np.testing.assert_array_equal(
-        actual[
-            next(name for name in actual.coords if name not in source.coords)
-        ].compute(),
-        selected.valid_mask.compute(),
+    np.testing.assert_allclose(
+        native.amplitude.compute(), selected.compute(), equal_nan=True
     )
 
 
@@ -224,23 +235,41 @@ def test_native_ifg_reuses_lazy_support_for_derived_variables(tmp_path: Path) ->
         html_repr = native._repr_html_()
     assert not tasks
     for representation in (text_repr, html_repr):
-        assert "shared_valid_mask" in representation
+        assert "valid_region" in representation
+        assert "shared_valid_mask" not in representation
         assert "__faninsar_valid_mask" not in representation
     variables = ("complex", "wrapped_phase", "amplitude", "coherence")
     assert all(isinstance(native[name].data, da.Array) for name in variables)
-    references = {native[name].attrs["faninsar:valid_mask"] for name in variables}
-    assert len(references) == 1
-    reference = references.pop()
-    assert reference == "shared_valid_mask"
-    assert reference in native.variables
-    assert isinstance(native[reference].data, da.Array)
+    assert all("faninsar:valid_mask" not in native[name].attrs for name in variables)
+    assert isinstance(native.valid_region.data, da.Array)
     assert not any(name.startswith("__faninsar_valid_mask") for name in native.coords)
-    expected = source.valid_mask.compute().values
-    np.testing.assert_array_equal(native[reference].compute(), expected)
+    expected = source.valid_region.compute().values
+    np.testing.assert_array_equal(native.valid_region.compute(), expected)
     for name in variables:
         np.testing.assert_allclose(
             native[name].compute(), source[name].compute(), equal_nan=True
         )
+
+
+def test_native_uint64_support_survives_extraction_and_netcdf(tmp_path: Path) -> None:
+    """Exact labels and independently missing zeros remain distinguishable."""
+    from faninsar.core.xarray_support import native_dataset_with_supports
+
+    values = np.array([[0, 0], [2**63 + 1, 2**63 + 3]], dtype=np.uint64)
+    support = xr.DataArray([[True, False], [True, True]], dims=("y", "x"))
+    dataset = xr.Dataset({"labels": (("y", "x"), values)})
+    native = native_dataset_with_supports(dataset, {"labels": support})
+    selected = native.labels
+    reference = selected.attrs["faninsar:valid_mask"]
+    assert selected.dtype == np.uint64
+    np.testing.assert_array_equal(selected, values)
+    np.testing.assert_array_equal(selected.coords[reference], support)
+    path = tmp_path / "labels.nc"
+    selected.to_dataset().to_netcdf(path, engine="h5netcdf")
+    with xr.open_dataset(path, engine="h5netcdf") as reopened:
+        assert reopened.labels.dtype == np.uint64
+        np.testing.assert_array_equal(reopened.labels, values)
+        np.testing.assert_array_equal(reopened.coords[reference], support)
 
 
 def test_native_selected_ifg_keeps_distinct_coherence_support(tmp_path: Path) -> None:
@@ -257,6 +286,8 @@ def test_native_selected_ifg_keeps_distinct_coherence_support(tmp_path: Path) ->
     support[0, 0] = False
     coherence_support = support.copy()
     coherence_support[1, 1] = False
+    coherence = np.full(SHAPE, 0.5, dtype=np.float32)
+    coherence[1, 2] = 0.0
     write_ifg_artifact(
         stack.config.work_dir / "ifg" / "ml_1x1" / "20240101_20240113",
         pair=("20240101", "20240113"),
@@ -269,7 +300,7 @@ def test_native_selected_ifg_keeps_distinct_coherence_support(tmp_path: Path) ->
             "secondary": secondary.write_id,
         },
         complex_ifg=np.full(SHAPE, np.exp(0.7j), dtype=np.complex64),
-        coherence=np.full(SHAPE, 0.5, dtype=np.float32),
+        coherence=coherence,
         valid_mask=support,
         coherence_valid_mask=coherence_support,
         replace_existing=True,
@@ -282,21 +313,16 @@ def test_native_selected_ifg_keeps_distinct_coherence_support(tmp_path: Path) ->
         native = source.to_xarray()
     assert not tasks
     variables = ("complex", "wrapped_phase", "amplitude")
-    references = {native[name].attrs["faninsar:valid_mask"] for name in variables}
-    assert len(references) == 1
-    ifg_reference = references.pop()
-    coherence_reference = native.coherence.attrs["faninsar:valid_mask"]
-    assert ifg_reference == "shared_valid_mask"
-    assert coherence_reference == "coherence_valid_mask"
     assert not any(name.startswith("__faninsar_valid_mask") for name in native.coords)
-    assert isinstance(native[ifg_reference].data, da.Array)
-    assert isinstance(native[coherence_reference].data, da.Array)
+    assert set(native.coords) - set(source.coords) == set()
+    assert isinstance(native.valid_region.data, da.Array)
+    np.testing.assert_array_equal(native.valid_region.compute(), support[None, :3, :3])
+    sampled = native.isel(y=[0, 2], x=[1, 2])
     np.testing.assert_array_equal(
-        native[ifg_reference].compute(), support[None, :3, :3]
+        sampled.valid_region.compute(), support[None, :3, :3][:, [0, 2]][:, :, [1, 2]]
     )
-    np.testing.assert_array_equal(
-        native[coherence_reference].compute(), coherence_support[None, :3, :3]
-    )
+    assert np.isnan(native.coherence.compute().values[0, 1, 1])
+    assert native.coherence.compute().values[0, 1, 2] == 0.0
     for name in (*variables, "coherence"):
         for key, value in source[name].attrs.items():
             assert native[name].attrs[key] == value

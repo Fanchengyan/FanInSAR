@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 import xarray as xr
@@ -15,10 +17,42 @@ def _fill(writer, key, values):
         writer[key][region] = values[region]
 
 
+def test_direct_named_region_and_float_support_reopen(tmp_path: Path) -> None:
+    """An explicit common region and independent float support survive reopen."""
+    from faninsar.interferograms.readers._indexed import InterferogramDataset
+
+    stack = _scene_stack(tmp_path)
+    dims = ("pairs", "y", "x")
+    coords = {"pairs": ["20240101_20240113"], "y": [0], "x": [0, 1, 2]}
+    region = xr.DataArray([[[True, True, False]]], dims=dims, coords=coords)
+    support = xr.DataArray([[[True, False, False]]], dims=dims, coords=coords)
+    phase = xr.DataArray(
+        np.array([[[0, 5, 7]]], dtype=np.float32),
+        dims=dims,
+        coords=coords,
+        attrs={"faninsar:role": "linear_phase", "units": "rad"},
+    )
+    source = InterferogramDataset.from_dataset(
+        xr.Dataset({"unwrapped_phase": phase}, coords={"valid_region": region}),
+        supports={"unwrapped_phase": support},
+    )
+    stack.add_interferograms("region", source)
+    reopened = ProductGroup(stack.interferograms._root, "interferograms", lambda: None)[
+        "region"
+    ]
+    np.testing.assert_array_equal(reopened.valid_region, region)
+    native = reopened.to_xarray()
+    np.testing.assert_array_equal(native.valid_region, region)
+    assert "valid_mask" not in native.variables
+    assert "unwrapped_phase_valid_mask" not in native.variables
+    assert native.unwrapped_phase.dtype == np.float32
+    np.testing.assert_allclose(native.unwrapped_phase, [[[0, np.nan, np.nan]]])
+
+
 def test_manual_scene_writes_only_independent_arrays_and_new_mask(tmp_path):
     stack = _scene_stack(tmp_path)
     source = stack.scenes.default
-    mask = source.valid_mask.values.copy()
+    mask = source.valid_region.values.copy()
     mask[..., 0, 0] = False
     slc = source.slc.values * np.complex64(2j)
     with stack.add_scenes("manual", like=source) as writer:
@@ -26,10 +60,13 @@ def test_manual_scene_writes_only_independent_arrays_and_new_mask(tmp_path):
         _fill(writer, "valid_mask", mask)
     saved = stack.scenes.manual
     np.testing.assert_array_equal(saved.slc.valid_mask, mask)
-    np.testing.assert_allclose(saved.slc.values, slc, equal_nan=True)
-    np.testing.assert_allclose(saved.amplitude.values, np.abs(slc), equal_nan=True)
-    np.testing.assert_allclose(saved.intensity.values, np.abs(slc) ** 2, equal_nan=True)
-    np.testing.assert_allclose(saved.phase.values, np.angle(slc), equal_nan=True)
+    expected = np.where(mask, slc, np.nan)
+    np.testing.assert_allclose(saved.slc.values, expected, equal_nan=True)
+    np.testing.assert_allclose(saved.amplitude.values, np.abs(expected), equal_nan=True)
+    np.testing.assert_allclose(
+        saved.intensity.values, np.abs(expected) ** 2, equal_nan=True
+    )
+    np.testing.assert_allclose(saved.phase.values, np.angle(expected), equal_nan=True)
     assert hasattr(saved, "merge_bursts")
     reopened = ProductGroup(stack.scenes._root, "scenes", lambda: None)["manual"]
     np.testing.assert_array_equal(reopened.phase.valid_mask, mask)
@@ -54,7 +91,7 @@ def test_manual_missing_mask_or_independent_support_cannot_publish(tmp_path):
     with pytest.raises(ValueError, match="Incomplete coverage"):
         with stack.add_scenes("independent", like=source) as writer:
             _fill(writer, "slc", source.slc.values)
-            _fill(writer, "valid_mask", source.valid_mask.values)
+            _fill(writer, "valid_mask", source.valid_region.values)
             _fill(writer, "phase", source.phase.values)
     assert "independent" not in list(stack.scenes)
 
@@ -83,7 +120,7 @@ def test_manual_unwrap_labels_share_native_support_and_zero_fill(tmp_path):
     """Named unwrap values and labels use one mask without narrowing labels."""
     stack = _scene_stack(tmp_path)
     phase = xr.DataArray(
-        np.array([[[1.0, 9.0], [2.0, 3.0]]], dtype=np.float32),
+        np.array([[[0.0, 9.0], [2.0, 3.0]]], dtype=np.float32),
         dims=("pairs", "y", "x"),
         coords={"pairs": ["20240101_20240113"], "y": [0, 1], "x": [0, 1]},
         attrs={"faninsar:role": "unwrapped_phase", "units": "rad"},
@@ -101,9 +138,14 @@ def test_manual_unwrap_labels_share_native_support_and_zero_fill(tmp_path):
         attrs={"faninsar:role": "mask"},
     )
     with stack.add_interferograms(
-        "masked", schema=xr.Dataset(
-            {"unwrapped_phase": phase, "connected_components": labels, "valid_mask": mask}
-        )
+        "masked",
+        schema=xr.Dataset(
+            {
+                "unwrapped_phase": phase,
+                "connected_components": labels,
+                "valid_mask": mask,
+            }
+        ),
     ) as writer:
         _fill(writer, "unwrapped_phase", phase.values)
         _fill(writer, "connected_components", labels.values)
@@ -112,7 +154,11 @@ def test_manual_unwrap_labels_share_native_support_and_zero_fill(tmp_path):
     assert saved.connected_components.dtype == np.dtype("uint64")
     assert int(saved.connected_components.values[0, 0, 0]) == 0
     assert int(saved.connected_components.values[0, 0, 1]) == 0
-    assert float(saved.unwrapped_phase.values[0, 0, 1]) == 0.0
+    assert float(saved.unwrapped_phase.values[0, 0, 0]) == 0.0
+    assert np.isnan(saved.unwrapped_phase.values[0, 0, 1])
+    raw = saved._faninsar_binding[0].dataset
+    assert float(raw.unwrapped_phase.values[0, 0, 1]) == 0.0
+    assert int(raw.connected_components.values[0, 0, 1]) == 0
     np.testing.assert_array_equal(saved.connected_components.valid_mask, mask)
 
 
@@ -120,7 +166,7 @@ def test_manual_independent_variable_has_its_own_support(tmp_path):
     """An explicitly written phase cannot silently inherit the SLC mask."""
     stack = _scene_stack(tmp_path)
     source = stack.scenes.default
-    mask = source.valid_mask.values
+    mask = source.valid_region.values
     phase_support = mask.copy()
     phase_support[..., 1, 1] = False
     with stack.add_scenes("explicit", like=source) as writer:
@@ -190,7 +236,7 @@ def test_manual_product_complete_stack_reopen_and_source_change(tmp_path):
     stack.prepare_data()
     source = stack.scenes.default
     values = source.slc.values * np.complex64(3)
-    mask = source.valid_mask.values.copy()
+    mask = source.valid_region.values.copy()
     mask[..., 0, 0] = False
     with stack.add_scenes("manual", like=source) as writer:
         _fill(writer, "slc", values)
@@ -207,9 +253,14 @@ def test_manual_product_complete_stack_reopen_and_source_change(tmp_path):
         grid_shape=(2, 2),
     )
     reopened = Stack.open(stack.config.work_dir, device="cpu")
-    np.testing.assert_allclose(reopened.scenes.manual.slc.values, values)
+    expected = np.where(mask, values, np.nan)
+    np.testing.assert_allclose(
+        reopened.scenes.manual.slc.values, expected, equal_nan=True
+    )
     np.testing.assert_array_equal(reopened.scenes.manual.slc.valid_mask.values, mask)
-    np.testing.assert_allclose(reopened.scenes.manual.amplitude.values, abs(values))
+    np.testing.assert_allclose(
+        reopened.scenes.manual.amplitude.values, abs(expected), equal_nan=True
+    )
 
 
 def test_schema_without_common_mask_requires_independent_support(tmp_path):
@@ -242,14 +293,16 @@ def test_bare_schema_does_not_inherit_geometry_from_template_arrays(tmp_path):
     """Schema data graphs do not authorize copying source layout evidence."""
     stack = _scene_stack(tmp_path)
     source = stack.scenes.default
-    schema = source[["slc", "valid_mask"]]
+    schema = source[["slc"]]
     with stack.add_scenes("bare", schema=schema) as writer:
         _fill(writer, "slc", source.slc.values)
-        _fill(writer, "valid_mask", source.valid_mask.values)
+        _fill(writer, "valid_mask", source.valid_region.values)
     saved = stack.scenes.bare
     assert getattr(saved, "_faninsar_source", None) is None
     assert not hasattr(saved, "merge_bursts")
-    np.testing.assert_array_equal(saved.slc.valid_mask.values, source.valid_mask.values)
+    np.testing.assert_array_equal(
+        saved.slc.valid_mask.values, source.valid_region.values
+    )
 
 
 def test_manual_ifg_reconstructs_derived_views_from_complex(tmp_path):
@@ -259,15 +312,16 @@ def test_manual_ifg_reconstructs_derived_views_from_complex(tmp_path):
     stack = _stack_with_ifg(tmp_path, coherence=False)
     source = stack.interferograms.default
     values = source.complex.values * np.complex64(2j)
-    mask = source.valid_mask.values.copy()
+    mask = source.valid_region.values.copy()
     mask[..., 1, 1] = False
     with stack.add_interferograms("manual", like=source) as writer:
         _fill(writer, "complex", values)
         _fill(writer, "valid_mask", mask)
     saved = stack.interferograms.manual
-    np.testing.assert_allclose(saved.amplitude.values, abs(values), equal_nan=True)
+    expected = np.where(mask, values, np.nan)
+    np.testing.assert_allclose(saved.amplitude.values, abs(expected), equal_nan=True)
     np.testing.assert_allclose(
-        saved.wrapped_phase.values, np.angle(values), equal_nan=True
+        saved.wrapped_phase.values, np.angle(expected), equal_nan=True
     )
     np.testing.assert_array_equal(saved.wrapped_phase.valid_mask.values, mask)
     assert {"amplitude", "wrapped_phase"}.isdisjoint(

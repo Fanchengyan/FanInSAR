@@ -106,9 +106,8 @@ def test_stack_interferograms_is_an_indexed_dataset(tmp_path: Path) -> None:
     view = stack.interferograms.default
     assert isinstance(view, xr.Dataset)
     assert view.sizes == {"pairs": 1, "y": 12, "x": 16}
-    assert {"complex", "wrapped_phase", "amplitude", "coherence", "valid_mask"} <= set(
-        view.data_vars
-    )
+    assert {"complex", "wrapped_phase", "amplitude", "coherence"} <= set(view.data_vars)
+    assert "valid_region" in view.coords
     assert view.coords["primary"].values[0] == np.datetime64("2024-01-01", "ns")
     assert view.coords["secondary"].values[0] == np.datetime64("2024-01-13", "ns")
     assert view.coords["reference"].values == np.datetime64("2024-01-01", "ns")
@@ -121,7 +120,7 @@ def test_stack_interferograms_is_an_indexed_dataset(tmp_path: Path) -> None:
     np.testing.assert_allclose(values["amplitude"].values[1, 1], 1.0, rtol=1e-5)
     np.testing.assert_allclose(values["coherence"].values[1, 1], 0.5, rtol=1e-5)
     np.testing.assert_array_equal(
-        values["valid_mask"].values,
+        values["valid_region"].values,
         [[False, True], [True, True]],
     )
 

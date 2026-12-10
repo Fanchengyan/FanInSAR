@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from pathlib import Path
 
+import numpy as np
 import xarray as xr
 
 from faninsar.logging import reject, setup_logger
@@ -17,8 +18,11 @@ logger = setup_logger(__name__)
 class NetCDFInterferogramReader:
     """Read FanInSAR-labeled NetCDF, without probing or guessing a format.
 
-    The file must contain a boolean ``valid_mask`` on the same ``pairs``,
-    ``y``, ``x`` grid as ``unwrapped_phase``. The phase variable must declare
+    The file must contain a boolean ``valid_region`` coordinate with dimensions
+    drawn from the phase grid, or a legacy boolean ``valid_mask`` on the same
+    ``pairs``, ``y``, ``x`` grid. When both exist, ``valid_region`` is the
+    shared support unless a variable explicitly references another coordinate.
+    The phase variable must declare
     ``units='rad'`` and ``faninsar:role='linear_phase'`` (legacy
     ``'unwrapped_phase'`` is also accepted). Optional
     ``faninsar:phase_convention`` controls signed LOS conversion, and optional
@@ -36,16 +40,44 @@ class NetCDFInterferogramReader:
         )
         from faninsar.interferograms.readers._indexed import InterferogramDataset
 
-        dataset = xr.open_dataset(path, engine="h5netcdf", chunks={})
-        if "unwrapped_phase" not in dataset or "valid_mask" not in dataset:
+        # Inspect headers before CF can promote large integer labels to float.
+        with xr.open_dataset(
+            path, engine="h5netcdf", decode_cf=False, create_default_indexes=False
+        ) as header:
+            labels = {
+                name: dict(variable.attrs)
+                for name, variable in header.variables.items()
+                if variable.dtype.kind in "iu"
+                and (
+                    variable.attrs.get("faninsar:role") == "labels"
+                    or name in {"connected_components", "connected_components_ion"}
+                )
+            }
+        for name, attrs in labels.items():
+            if "scale_factor" in attrs or "add_offset" in attrs:
+                reject(
+                    f"NetCDF categorical variable {name!r} cannot use CF scaling",
+                    ValueError,
+                    logger=logger,
+                )
+        dataset = xr.open_dataset(
+            path,
+            engine="h5netcdf",
+            chunks={},
+            mask_and_scale=dict.fromkeys(labels, False),
+        )
+        if "unwrapped_phase" not in dataset or not (
+            {"valid_region", "valid_mask"} & set(dataset.variables)
+        ):
             dataset.close()
             reject(
-                "NetCDF requires unwrapped_phase and valid_mask",
+                "NetCDF requires unwrapped_phase and valid_region or valid_mask",
                 ValueError,
                 logger=logger,
             )
         phase = dataset["unwrapped_phase"]
-        mask = dataset["valid_mask"]
+        region = dataset.get("valid_region")
+        legacy_mask = dataset.get("valid_mask")
         if (
             normalize_variable_role(phase.attrs.get("faninsar:role"))
             != VariableRole.LINEAR_PHASE
@@ -57,17 +89,86 @@ class NetCDFInterferogramReader:
                 logger=logger,
             )
         validate_variable_role(phase, VariableRole.LINEAR_PHASE)
-        if (
-            phase.dims != ("pairs", "y", "x")
-            or mask.dims != phase.dims
-            or mask.dtype.kind != "b"
-        ):
+        invalid_region = region is not None and (
+            region.dtype.kind != "b" or not set(region.dims).issubset(phase.dims)
+        )
+        invalid_mask = legacy_mask is not None and (
+            legacy_mask.dtype.kind != "b" or legacy_mask.dims != phase.dims
+        )
+        if phase.dims != ("pairs", "y", "x") or invalid_region or invalid_mask:
             dataset.close()
             reject(
-                "NetCDF valid_mask must be boolean and align with the phase grid",
+                "NetCDF validity support must be boolean and align with the phase grid",
                 ValueError,
                 logger=logger,
             )
-        return InterferogramDataset.from_dataset(
-            dataset, supports={"unwrapped_phase": mask, "valid_mask": mask}
-        )
+        if region is not None:
+            dataset = dataset.set_coords("valid_region")
+            if legacy_mask is not None:
+                logger.info(
+                    "NetCDF valid_region is the shared support; valid_mask is retained"
+                )
+        reference = phase.attrs.get("faninsar:valid_mask")
+        if reference:
+            if not isinstance(reference, str) or reference not in dataset.coords:
+                dataset.close()
+                reject(
+                    "NetCDF support reference must name a boolean coordinate",
+                    ValueError,
+                    logger=logger,
+                )
+            mask = dataset.coords[reference]
+            if mask.dtype.kind != "b" or not set(mask.dims).issubset(phase.dims):
+                dataset.close()
+                reject(
+                    "NetCDF support reference must align with the phase grid",
+                    ValueError,
+                    logger=logger,
+                )
+        else:
+            mask = region if region is not None else legacy_mask
+        mask = mask.broadcast_like(phase).transpose(*phase.dims)
+        supports = {"unwrapped_phase": mask}
+        for name, attrs in labels.items():
+            array = dataset[name]
+            support = xr.ones_like(array, dtype=bool)
+            for key in ("_FillValue", "missing_value"):
+                if key in attrs:
+                    for value in np.atleast_1d(attrs[key]):
+                        support = support & (array != value)
+            reference = attrs.get("faninsar:valid_mask")
+            if reference:
+                if not isinstance(reference, str) or reference not in dataset.coords:
+                    dataset.close()
+                    reject(
+                        "NetCDF label support reference must name a coordinate",
+                        ValueError,
+                        logger=logger,
+                    )
+                candidate = dataset.coords[reference]
+                if candidate.dtype.kind != "b" or not set(candidate.dims).issubset(
+                    array.dims
+                ):
+                    dataset.close()
+                    reject(
+                        "NetCDF label support must align with the labels",
+                        ValueError,
+                        logger=logger,
+                    )
+                support = support & candidate
+            if region is not None and set(region.dims).issubset(array.dims):
+                support = support & region
+            elif (
+                region is None
+                and reference is None
+                and legacy_mask is not None
+                and set(legacy_mask.dims).issubset(array.dims)
+            ):
+                support = support & legacy_mask
+            dataset[name].attrs = {
+                key: value
+                for key, value in array.attrs.items()
+                if key not in {"_FillValue", "missing_value"}
+            }
+            supports[name] = support
+        return InterferogramDataset.from_dataset(dataset, supports=supports)

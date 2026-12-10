@@ -110,8 +110,8 @@ def test_scenes_returns_indexed_dataset_with_scientific_variables(
         "amplitude",
         "intensity",
         "phase",
-        "valid_mask",
     ]
+    assert "valid_region" in scenes.coords
     assert "dates" in scenes.sizes
     assert scenes.sizes["dates"] == 3
     assert "bursts" not in scenes.sizes
@@ -132,9 +132,7 @@ def test_scenes_returns_indexed_dataset_with_scientific_variables(
 
 
 @pytest.mark.parametrize("keep_mask", [True, False])
-def test_public_scene_reads_optional_support(
-    tmp_path: Path, keep_mask: bool
-) -> None:
+def test_public_scene_reads_optional_support(tmp_path: Path, keep_mask: bool) -> None:
     """Public scene views preserve zero and use stored support when present."""
     stack = _stack_with_scenes(tmp_path)
     import zarr
@@ -156,7 +154,8 @@ def test_public_scene_reads_optional_support(
 
     scene = stack.scenes.default.sel(dates=stack.reference)
     slc = np.asarray(scene["slc"].values)
-    support = np.asarray(scene["valid_mask"].values)
+    assert ("valid_region" in scene.coords) == keep_mask
+    support = np.asarray(scene["slc"].valid_mask.values)
     assert slc[0, 0] == 0j
     assert support[0, 0]
     assert support[0, 1] == (not keep_mask)
@@ -301,7 +300,6 @@ def test_unknown_mission_public_view_is_collapsed_mosaic(tmp_path: Path) -> None
         "amplitude",
         "intensity",
         "phase",
-        "valid_mask",
     ]
 
 

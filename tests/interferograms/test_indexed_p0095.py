@@ -11,14 +11,17 @@ import xarray as xr
 
 from faninsar import Pairs
 from faninsar.core.acquisition import Acquisition, AcquisitionRecord, Acquisitions
-from faninsar.io.storage.ifg_store import InterferogramArtifactStore, ifg_artifact_dir
-from faninsar.io.storage.scene_store import write_scene
 from faninsar.interferograms.products import AcquisitionKey
 from faninsar.interferograms.readers._indexed import InSARDataArray
+from faninsar.io.storage.ifg_store import InterferogramArtifactStore, ifg_artifact_dir
+from faninsar.io.storage.scene_store import write_scene
 from faninsar.processing.errors import InvalidProcessingStateError
 from faninsar.stack import StackConfig
 from faninsar.stack.catalog import SceneCatalog
-from tests.interferograms.test_indexed_collections import _S1LocalStack, _stack_with_bursts
+from tests.interferograms.test_indexed_collections import (
+    _S1LocalStack,
+    _stack_with_bursts,
+)
 from tests.stack.test_indexed_stack import _stack_with_ifg
 from tests.support.local_stack import LocalStack
 
@@ -177,7 +180,8 @@ def test_getattr_forwards_data_vars_and_coords_but_keeps_methods(
     assert type(native.dates) is xr.DataArray
     xr.testing.assert_equal(view.dates.to_xarray(), native.dates)
     np.testing.assert_array_equal(
-        native.dates.values, np.array(["2024-01-01", "2024-01-13"], dtype="datetime64[ns]")
+        native.dates.values,
+        np.array(["2024-01-01", "2024-01-13"], dtype="datetime64[ns]"),
     )
     assert view.sel(dates=native.dates.values[1]).dates.values == native.dates.values[1]
     assert not isinstance(view.dates, Acquisition)
@@ -273,7 +277,8 @@ def test_reference_available_labels_and_hidden_source_coords(
     assert view["amplitude"].attrs["long_name"] == "SLC amplitude"
     assert view["intensity"].attrs["long_name"] == "SLC intensity"
     assert view["phase"].attrs["long_name"] == "SLC phase"
-    assert view["valid_mask"].attrs["long_name"] == "Valid pixel mask"
+    assert view["valid_region"].attrs["long_name"] == "Valid pixel mask"
+    assert "valid_mask" not in view.variables
 
 
 def test_provenance_is_detached_selection_aligned_metadata(
