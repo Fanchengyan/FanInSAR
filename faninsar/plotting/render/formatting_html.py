@@ -1024,7 +1024,13 @@ def _model_node(
     )
 
 
-def render_html(model: DisplayModel, settings: DisplaySettings | None = None) -> str:
+def render_html(
+    model: DisplayModel,
+    settings: DisplaySettings | None = None,
+    *,
+    array_graphic: str = "",
+    section_options: dict[str, tuple[int, bool]] | None = None,
+) -> str:
     """Render an owned metadata snapshot as self-contained notebook HTML.
 
     Parameters
@@ -1033,6 +1039,10 @@ def render_html(model: DisplayModel, settings: DisplaySettings | None = None) ->
         A bounded snapshot produced by the owned public metadata projection.
     settings : DisplaySettings, optional
         Initial expansion states and text formatting limits.
+    array_graphic : str, optional
+        Trusted SVG markup displayed with the array data.
+    section_options : dict, optional
+        Additional section names mapped to item count and collapsed state.
 
     Returns
     -------
@@ -1065,16 +1075,29 @@ def render_html(model: DisplayModel, settings: DisplaySettings | None = None) ->
         control = f"section-{uuid.uuid4()}"
         checked = " checked" if settings.expand_data else ""
         var = model.variable
+        graphic = (
+            f"<div class='xr-array-graphic'>{array_graphic}</div>"
+            if array_graphic
+            else ""
+        )
         array = (
             "<li class='xr-section-item'><div class='xr-array-wrap'>"
             f"<input id='{control}' class='xr-array-in' type='checkbox'{checked} aria-label='Show data'>"  # noqa: E501
             f"<label for='{control}' title='Show/Hide data repr'>{_icon('icon-database')}</label>"  # noqa: E501
             f"<div class='xr-array-preview xr-preview'><span>{escape(var.preview)}</span></div>"  # noqa: E501
-            f"<div class='xr-array-data'><pre>{escape(var.details)}</pre></div></div></li>"  # noqa: E501
+            f"<div class='xr-array-data'><pre>{escape(var.details)}</pre></div>"
+            f"{graphic}</div></li>"
         )
         body = array + body
     for label, content in model.sections:
-        body += f"<li class='xr-section-item'>{collapsible_section(escape(label), details=f'<pre>{escape(content)}</pre>', n_items=1)}</li>"  # noqa: E501
+        count, collapsed = (section_options or {}).get(label, (1, False))
+        section = collapsible_section(
+            escape(label),
+            details=f"<pre>{escape(content)}</pre>",
+            n_items=count,
+            collapsed=collapsed,
+        )
+        body += f"<li class='xr-section-item'>{section}</li>"
     return (
         "<div class='faninsar-display'>"
         f"<style>{css}</style><pre class='xr-text-repr-fallback'>{fallback}</pre>"

@@ -66,6 +66,10 @@ def _rows(
         )
         preview = variable.preview
         available = max(0, settings.width - len(prefix))
+        if variable.dtype.startswith("datetime64") and available < 10 and preview:
+            lines.append(prefix.rstrip())
+            prefix = "    "
+            available = settings.width - len(prefix)
         if len(preview) > available and not preview.startswith("dask.array<"):
             preview = preview[: max(0, available - 3)] + "..."
         lines.append(prefix + preview)

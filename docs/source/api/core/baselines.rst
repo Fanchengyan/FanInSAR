@@ -21,6 +21,9 @@ selected pairs. Values missing from a selection remain ``NaN``.
 
 Stack interferogram baselines represent signed perpendicular distance in
 metres relative to the Stack reference. NISAR GUNW temporal baselines represent
-days relative to the first acquisition. Notebook and text displays summarize
-the available provenance and values, including missing values; their previews
-are bounded by xarray display settings.
+days relative to the first acquisition. The notebook display uses the familiar
+DataArray layout: a ``baseline(dates)`` array, date coordinates and index,
+and provenance attributes. Its array section includes a graph of finite
+acquisition values and, when bound, the corresponding pair connections.
+Pair details and array previews respect xarray display settings. The plain-text
+display contains values and metadata without the graph.

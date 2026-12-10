@@ -43,22 +43,29 @@ def test_text_and_ipython_html_show_values_and_metadata() -> None:
         units="m",
         reference_date="2020-01-01",
     )
-    with xr.set_options(display_style="html"):
+    with xr.set_options(display_style="html", display_default_indexes=True):
         bundle, _ = DisplayFormatter().format(baseline)
     plain = bundle["text/plain"]
     html = bundle["text/html"]
     for content in (plain, html):
         assert "Baselines" in content
-        assert "2020-01-01" in content
-        assert "2020-01-03" in content
+        assert "baseline" in content
+        assert "dates" in content
         assert "perpendicular" in content
         assert "-2.5" in content
         assert "nan" in content.lower()
-        assert "Values" in content
+        assert "Coordinates" in content
+        assert "Attributes" in content
     assert "Pairs" in html
+    assert "Indexes" in html
     assert "2 / 3" in plain
-    assert "-2.5 to 0.0 m" in plain
-    assert "Baseline (m)" in plain
+    assert "-2.5 to 0.0" in plain
+    assert "<svg" in html
+    assert "<svg" not in plain
+    for content in (plain, html):
+        coordinates = content.split("Coordinates:", 1)[1].split("Attributes:", 1)[0]
+        assert "2020-01-01" in coordinates
+        assert "2020-01-03" in coordinates
 
 
 def test_display_bounds_and_text_style() -> None:
@@ -68,11 +75,11 @@ def test_display_bounds_and_text_style() -> None:
     with xr.set_options(display_max_rows=4, display_style="text"):
         plain = repr(baseline)
         bundle, _ = DisplayFormatter().format(baseline)
-    assert "2020-01-01" in plain
-    assert "2020-01-20" in plain
-    assert "2020-01-10" not in plain
-    assert "..." in plain or "…" in plain
+    assert "dates: 20" in plain
+    assert "Coordinates:" in plain
     assert "<pre>" in bundle["text/html"]
+    assert "<svg" not in bundle["text/html"]
+    assert "<svg" not in plain
 
 
 def test_empty_unknown_and_runtime_subclass_display() -> None:
@@ -101,7 +108,7 @@ def test_nisar_temporal_baselines_carry_first_acquisition_reference() -> None:
 
 
 def test_html_sections_and_metadata_are_safe() -> None:
-    """The value table starts open, pair details closed, and metadata is escaped."""
+    """Shared sections expose their controls and escape metadata."""
     from html.parser import HTMLParser
 
     class Sections(HTMLParser):
@@ -131,7 +138,7 @@ def test_html_sections_and_metadata_are_safe() -> None:
     html = baseline._repr_html_()
     parsed = Sections()
     parsed.feed(html)
-    assert parsed.inputs[parsed.labels["Values"]]
+    assert parsed.inputs[parsed.labels["Attributes"]]
     assert not parsed.inputs[parsed.labels["Pairs"]]
     assert "&lt;unsafe&gt;" in html
     assert "<unsafe>" not in html
@@ -186,9 +193,8 @@ def test_summary_handles_nonfinite_values_and_unsorted_duplicate_dates() -> None
         [np.nan, np.inf, -np.inf],
     )
     plain = repr(baseline)
-    assert "2020-01-01 to 2020-01-05" in plain
     assert "0 / 3" in plain
-    assert "Range:" in plain
+    assert "value_range:" in plain
     assert "inf to" not in plain.lower()
 
 
@@ -202,3 +208,96 @@ def test_bound_pair_html_preview_is_bounded() -> None:
     assert names[0] in html and names[-1] in html
     assert names[5] not in html
     assert "..." in html
+
+
+def test_graph_uses_finite_values_and_only_bound_pairs() -> None:
+    """Node positions reflect dates and signed values; missing endpoints have no edge."""
+    from xml.etree import ElementTree as ET
+
+    from faninsar.plotting.render._baseline_svg import baseline_svg
+
+    dates = pd.date_range("2020-01-01", periods=4)
+    pairs = Pairs.from_names(["20200101_20200103", "20200102_20200104"])
+    bound = Baselines(dates, [-2, np.nan, 4, 1], pairs)
+    graph = ET.fromstring(baseline_svg(bound))
+    ns = {"svg": "http://www.w3.org/2000/svg"}
+    nodes = graph.findall(".//svg:circle", ns)
+    edges = graph.findall(".//svg:line", ns)
+    assert len(nodes) == 3
+    assert len(edges) == 1
+    x = [float(node.attrib["cx"]) for node in nodes]
+    y = [float(node.attrib["cy"]) for node in nodes]
+    assert x[0] < x[1] < x[2]
+    assert y[1] < y[2] < y[0]
+    assert edges[0].get("x1") == nodes[0].get("cx")
+    assert edges[0].get("x2") == nodes[1].get("cx")
+    unbound = ET.fromstring(baseline_svg(Baselines(dates, [-2, np.nan, 4, 1])))
+    assert not unbound.findall(".//svg:line", ns)
+
+
+def test_graph_large_inputs_are_bounded_and_native_xarray_unchanged() -> None:
+    """A sampled graph announces its limit without modifying native xarray output."""
+    from xml.etree import ElementTree as ET
+
+    from faninsar.plotting.render._baseline_svg import baseline_svg
+
+    dates = pd.date_range("2020-01-01", periods=2000)
+    graph = ET.fromstring(baseline_svg(Baselines(dates, np.arange(2000))))
+    ns = {"svg": "http://www.w3.org/2000/svg"}
+    assert len(graph.findall(".//svg:circle", ns)) <= 501
+    assert "sampled" in graph.find("svg:desc", ns).text.lower()
+    native = xr.DataArray([1, 2], dims="dates", name="baseline")
+    assert "faninsar-display" not in native._repr_html_()
+
+
+def test_graph_keeps_sparse_finite_values_and_large_network_edges() -> None:
+    """Sampling preserves real sparse observations and representative edges."""
+    from xml.etree import ElementTree as ET
+
+    from faninsar.plotting.render._baseline_svg import baseline_svg
+
+    dates = pd.date_range("2020-01-01", periods=2000)
+    values = np.full(2000, np.nan)
+    values[[1, 501, 1001]] = [-1, 2, 5]
+    ns = {"svg": "http://www.w3.org/2000/svg"}
+    sparse = ET.fromstring(baseline_svg(Baselines(dates, values)))
+    assert len(sparse.findall(".//svg:circle", ns)) == 3
+    names = [
+        f"{a:%Y%m%d}_{b:%Y%m%d}" for a, b in zip(dates[:-1], dates[1:], strict=True)
+    ]
+    graph = ET.fromstring(
+        baseline_svg(Baselines(dates, np.arange(len(dates)), Pairs.from_names(names)))
+    )
+    assert 0 < len(graph.findall(".//svg:line", ns)) <= 200
+    assert len(graph.findall(".//svg:circle", ns)) <= 500
+
+
+def test_empty_graph_and_xarray_section_parity() -> None:
+    """Empty arrays omit the graph; nonempty arrays retain normal xarray sections."""
+    empty = Baselines([], [])
+    assert 'role="img"' not in empty._repr_html_()
+    dates = pd.date_range("2020-01-01", periods=2)
+    owned = Baselines(dates, [0, 1], units="m")
+    native = xr.DataArray(
+        [0, 1], dims="dates", coords={"dates": dates}, attrs={"units": "m"}
+    )
+    with xr.set_options(display_style="html", display_default_indexes=True):
+        for array in (owned, native):
+            plain = repr(array)
+            html = array._repr_html_()
+            for section in ("Coordinates", "Attributes"):
+                assert section in plain
+                assert section in html
+            assert "Indexes" in html
+            assert "Show/Hide data repr" in html
+
+
+def test_timezone_aware_coordinate_preview_keeps_local_offset() -> None:
+    """The date coordinate preview retains the actual timezone-aware labels."""
+    dates = pd.date_range("2020-01-01", periods=2, tz="Australia/Sydney")
+    baseline = Baselines(dates, [0, 1])
+    with xr.set_options(display_width=200):
+        for content in (repr(baseline), baseline._repr_html_()):
+            coordinates = content.split("Coordinates:", 1)[1].split("Attributes:", 1)[0]
+            assert "2020-01-01" in coordinates
+            assert "+11:00" in coordinates

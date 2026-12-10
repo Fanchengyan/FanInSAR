@@ -267,7 +267,10 @@ def _index_items(index: object, settings: DisplaySettings) -> list[str] | None:
         source = _index_source(index)
         if source is None:
             return None
-        items = [_scalar(source[i], settings.max_string) for i in range(count)]
+        if type(index) is pd.DatetimeIndex and index.tz is not None:
+            items = [_scalar(index[i], settings.max_string) for i in range(count)]
+        else:
+            items = [_scalar(source[i], settings.max_string) for i in range(count)]
     if len(index) > count:
         items.append("...")
     return items
