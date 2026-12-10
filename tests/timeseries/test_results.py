@@ -49,6 +49,8 @@ def test_invert_three_pair_network_and_write_zarr(tmp_path: Path) -> None:
 
     path = write_timeseries_product(result, tmp_path / "ts")
     assert path == tmp_path / "ts"
+    assert (path / "timeseries.zarr" / "zarr.json").is_file()
+    assert not (path / "timeseries.zarr" / ".zgroup").exists()
     reopened = read_timeseries(path)
     assert reopened.pair_ids == result.pair_ids
     np.testing.assert_array_equal(

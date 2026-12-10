@@ -139,6 +139,7 @@ class ChunkedZarrArrayStore:
             shape=value.shape,
             chunks=self.chunks,
             dtype=value.dtype,
+            zarr_format=3,
         )
         array[...] = value
         for key, item in metadata.items():

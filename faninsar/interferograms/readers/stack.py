@@ -1263,7 +1263,9 @@ class StackInterferogramCollection(InterferogramCollection):
         data = self.open_stack(name).chunk(
             {"pair": chunks[0], "y": chunks[1], "x": chunks[2]}
         )
-        data.to_dataset(name=name).to_zarr(str(out), mode="w", consolidated=False)
+        data.to_dataset(name=name).to_zarr(
+            str(out), mode="w", consolidated=False, zarr_format=3
+        )
         return out
 
     def to_cog(

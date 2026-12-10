@@ -552,7 +552,7 @@ class ProductWriter:
                         chunks=tuple(chunks),
                         dtype=variable.dtype,
                         fill_value=fill,
-                        zarr_format=2,
+                        zarr_format=3,
                     )
                     self.manifest["variables"][name] = spec
             self.manifest["name"] = self.name

@@ -103,7 +103,12 @@ def write_zarr_array(path: Path, value: np.ndarray) -> None:
     path.mkdir(parents=True, exist_ok=True)
     chunks = tuple(max(1, min(int(size), 256)) for size in value.shape)
     array = zarr.open_array(
-        store=str(path), mode="w", shape=value.shape, chunks=chunks, dtype=value.dtype
+        store=str(path),
+        mode="w",
+        shape=value.shape,
+        chunks=chunks,
+        dtype=value.dtype,
+        zarr_format=3,
     )
     array[...] = value
     array.attrs["faninsar:format"] = "stac-zarr"

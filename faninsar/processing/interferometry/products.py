@@ -188,7 +188,7 @@ def write_pair_zarr(
 
         shutil.rmtree(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    root = zarr.open_group(str(path), mode="w")
+    root = zarr.open_group(str(path), mode="w", zarr_format=3)
     phase, support = prepare_raster(
         product.unwrapped_phase, product.valid_mask, name="unwrapped_phase"
     )

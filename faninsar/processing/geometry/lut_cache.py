@@ -66,7 +66,7 @@ def write_transform_cache(
 
         shutil.rmtree(store_path)
 
-    root_group = zarr.open_group(str(store_path), mode="w")
+    root_group = zarr.open_group(str(store_path), mode="w", zarr_format=3)
     for name in result.fields:
         values = getattr(result, name)
         if values.dtype == np.dtype(bool):

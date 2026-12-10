@@ -139,6 +139,7 @@ def _write_payload(path: Path, value: np.ndarray) -> None:
         shape=value.shape,
         chunks=chunks,
         dtype=value.dtype,
+        zarr_format=3,
         config={"write_empty_chunks": True},
     )
     array[...] = value

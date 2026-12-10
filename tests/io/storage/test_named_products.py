@@ -17,8 +17,85 @@ import dask.array as da
 import numpy as np
 import pytest
 import xarray as xr
+import zarr
 
 from faninsar.io.storage.named_products import NamedProductStore
+
+
+def test_v3_publish_preserves_existing_v2_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep old v2 bytes and exact labels while publishing explicit v3."""
+    store = NamedProductStore(tmp_path)
+    values = np.array([0, 2**63 + 7, 0], dtype="uint64")
+    supported = np.array([True, True, False], dtype="bool")
+    data = xr.Dataset(
+        {
+            "labels": (("x",), values),
+            "valid_mask": (("x",), supported),
+        },
+        coords={"x": np.array([2**53 + 1, 2**53 + 2, 2**53 + 3], dtype="uint64")},
+    )
+    data.labels.attrs["_FillValue"] = np.uint64(0)
+    data.labels.attrs["faninsar:role"] = "labels"
+    original_open_array = zarr.open_array
+
+    def old_writer(*args: object, **kwargs: object) -> zarr.Array:
+        if kwargs.get("mode") == "w":
+            kwargs["zarr_format"] = 2
+        return original_open_array(*args, **kwargs)
+
+    with monkeypatch.context() as legacy:
+        legacy.setattr(zarr, "open_array", old_writer)
+        old = store.add("item", data)
+    old_path = tmp_path / "versions" / old.version
+    before = {
+        path.relative_to(old_path): path.read_bytes()
+        for path in old_path.rglob("*")
+        if path.is_file()
+    }
+    assert (old_path / "labels" / ".zarray").is_file()
+
+    with zarr.config.set({"default_zarr_format": 2}):
+        new = store.add("new", data)
+        revision = store.add_variable(
+            "item", old.version, "extra", xr.DataArray(values, dims=("x",))
+        )
+    new_path = tmp_path / "versions" / new.version
+    metadata = json.loads((new_path / "labels" / "zarr.json").read_text())
+    assert metadata["zarr_format"] == 3
+    assert new.version != old.version
+    assert store.open("new").version == new.version
+    assert store.open("item").version == revision.version
+    assert revision.version != old.version
+    old_assets = store._manifest(old.version)["variables"]
+    revised_assets = store._manifest(revision.version)["variables"]
+    for name in ("labels", "valid_mask", "x"):
+        assert revised_assets[name]["asset"] == old_assets[name]["asset"]
+    extra_path = tmp_path / revised_assets["extra"]["asset"] / "zarr.json"
+    assert json.loads(extra_path.read_text())["zarr_format"] == 3
+
+    reopened_old = store.open("item", version=old.version)
+    for snapshot in (
+        reopened_old,
+        store.open("new", version=new.version),
+        store.open("item"),
+    ):
+        assert snapshot.dataset.labels.dtype == np.dtype("uint64")
+        assert snapshot.dataset.valid_mask.dtype == np.dtype("bool")
+        np.testing.assert_array_equal(snapshot.dataset.labels.compute(), values)
+        np.testing.assert_array_equal(snapshot.dataset.valid_mask.compute(), supported)
+        np.testing.assert_array_equal(snapshot.dataset.x.values, data.x.values)
+        assert snapshot.dataset.labels.attrs["_FillValue"] == 0
+    np.testing.assert_array_equal(revision.dataset.extra.compute(), values)
+    assert "extra" not in reopened_old.dataset
+    assert reopened_old.version == old.version
+    after = {
+        path.relative_to(old_path): path.read_bytes()
+        for path in old_path.rglob("*")
+        if path.is_file()
+    }
+    assert after == before
 
 
 def test_direct_fork_and_variable_snapshot(tmp_path: Path) -> None:
@@ -410,7 +487,7 @@ def test_nested_zarr_symlinks_are_rejected_at_open_and_lazy_read(
     source = xr.Dataset({"v": (("x",), np.arange(4, dtype="float32"))})
     original = store.add("item", source)
     asset = store.root / store._manifest(original.version)["variables"]["v"]["asset"]
-    chunk = asset / "0"
+    chunk = asset / "c" / "0"
     outside_chunk = tmp_path / "outside-chunk"
     lazy = store.open("item")
     np.testing.assert_array_equal(lazy.dataset.v.compute(), source.v)
@@ -433,7 +510,7 @@ def test_nested_zarr_symlinks_are_rejected_at_open_and_lazy_read(
         store.open("item").dataset.v.compute()
     chunk.unlink()
     outside_chunk.rename(chunk)
-    metadata = asset / ".zarray"
+    metadata = asset / "zarr.json"
     outside_metadata = tmp_path / "outside-metadata"
     metadata.rename(outside_metadata)
     metadata.symlink_to(outside_metadata)
@@ -451,7 +528,7 @@ def test_large_metadata_is_readable_and_oversized_chunk_cannot_publish(
     snapshot = store.add("valid", source)
     assert len(snapshot.dataset.attrs["description"]) == 17 * 1024 * 1024
     asset = store.root / store._manifest(snapshot.version)["variables"]["v"]["asset"]
-    metadata = asset / ".zarray"
+    metadata = asset / "zarr.json"
     with metadata.open("ab") as output:
         for _ in range(17):
             output.write(b" " * (1024 * 1024))
@@ -460,6 +537,6 @@ def test_large_metadata_is_readable_and_oversized_chunk_cannot_publish(
         with store.create("invalid", like=source) as writer:
             for region in writer["v"].regions():
                 writer["v"][region] = source.v.data[region]
-            with (writer.stage / "v" / "0").open("wb") as chunk:
+            with (writer.stage / "v" / "c" / "0").open("wb") as chunk:
                 chunk.truncate(16 * 1024 * 1024 + 1)
     assert "invalid" not in store.names()

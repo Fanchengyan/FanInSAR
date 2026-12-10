@@ -111,6 +111,53 @@ def test_commit_and_load_return_one_validated_unit(tmp_path: Path) -> None:
     np.testing.assert_array_equal(reopened.read_valid(), payloads.valid)
 
 
+def test_checkpoint_writes_v3_with_v2_global_default(tmp_path: Path) -> None:
+    """All checkpoint payloads use v3 and preserve zero samples and masks."""
+    import zarr
+
+    store = UnitCheckpointStore(tmp_path / "units")
+    payloads = _sparse_payloads(rows=3, cols=4)
+    with zarr.config.set(default_zarr_format=2):
+        committed = store.commit("20240113-IW1_b0", _specification(), payloads=payloads)
+    for path in (committed.slc_path, committed.phase_path, committed.valid_path):
+        assert path is not None
+        assert zarr.open_array(str(path), mode="r").metadata.zarr_format == 3
+    reopened = store.load("20240113-IW1_b0", _specification())
+    assert reopened is not None
+    np.testing.assert_array_equal(reopened.read_slc(), payloads.slc)
+    np.testing.assert_array_equal(reopened.read_phase(), payloads.phase)
+    np.testing.assert_array_equal(reopened.read_valid(), payloads.valid)
+
+
+def test_legacy_v2_checkpoint_reopens_without_migration(tmp_path: Path) -> None:
+    """An existing receipt can still load its original v2 payloads."""
+    import zarr
+
+    store = UnitCheckpointStore(tmp_path / "units")
+    payloads = _payloads()
+    committed = store.commit("20240113-IW1_b0", _specification(), payloads=payloads)
+    for path, values in (
+        (committed.slc_path, payloads.slc),
+        (committed.phase_path, payloads.phase),
+        (committed.valid_path, payloads.valid),
+    ):
+        assert path is not None
+        assert values is not None
+        shutil.rmtree(path)
+        array = zarr.open_array(
+            str(path), mode="w", shape=values.shape, dtype=values.dtype, zarr_format=2
+        )
+        array[:] = values
+    reopened = UnitCheckpointStore(tmp_path / "units").load(
+        "20240113-IW1_b0", _specification()
+    )
+    assert reopened is not None
+    np.testing.assert_array_equal(reopened.read_slc(), payloads.slc)
+    np.testing.assert_array_equal(reopened.read_phase(), payloads.phase)
+    np.testing.assert_array_equal(reopened.read_valid(), payloads.valid)
+    assert (committed.slc_path / ".zarray").is_file()
+
+
 def test_interrupted_later_unit_is_absent_and_retryable(tmp_path: Path) -> None:
     """A crash before publication leaves the first unit and no second receipt."""
     store = UnitCheckpointStore(tmp_path / "units")

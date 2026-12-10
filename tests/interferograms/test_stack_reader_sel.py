@@ -166,6 +166,14 @@ def test_sel_looks_open_stack_uses_the_selected_tree(tmp_path: Path) -> None:
         np.exp(1j * phase_10x4).astype(np.complex64),
     )
 
+    import xarray as xr
+
+    path = view.to_zarr_stack("complex", zarr_path=tmp_path / "cube.zarr")
+    assert (path / "zarr.json").is_file()
+    assert not (path / ".zgroup").exists()
+    with xr.open_zarr(path, consolidated=False) as reopened:
+        np.testing.assert_allclose(reopened["complex"].values, cube.values)
+
 
 def test_sel_pair_scalar_demotes_to_layers(coregistered_stack: Stack) -> None:
     """sel(pairs=scalar) returns the same InterferogramLayers as __getitem__."""

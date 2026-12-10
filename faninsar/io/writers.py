@@ -30,7 +30,7 @@ def write_pair(
     if format == "zarr":
         import zarr
 
-        root = zarr.open_group(store.uri, mode="w")
+        root = zarr.open_group(store.uri, mode="w", zarr_format=3)
         if hasattr(product, "items"):
             for key, value in product.items():
                 root[key] = value

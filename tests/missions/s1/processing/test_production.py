@@ -1378,6 +1378,8 @@ def test_stage_write_with_synthetic(tmp_path: Path) -> None:
     result = stage_write(state, tmp_path)
     assert result.zarr_path is not None
     assert result.zarr_path.exists()
+    assert (result.zarr_path / "zarr.json").is_file()
+    assert not (result.zarr_path / ".zgroup").exists()
     assert result.stac_path is not None
     assert result.stac_path.exists()
     assert "WRITE" in " ".join(result.log)
@@ -1424,12 +1426,65 @@ def test_stage_write_persists_geocoded_slcs(tmp_path: Path) -> None:
 
     assert result.zarr_path is not None
     root = zarr.open_group(str(result.zarr_path), mode="r")
+    assert root.metadata.zarr_format == 3
+    assert root["slc"].metadata.zarr_format == 3
     assert np.asarray(root["slc/reference"]).shape == (8, 8)
     assert np.asarray(root["slc/secondary"]).shape == (8, 8)
     assert np.asarray(root["slc/valid"]).shape == (8, 8)
     assert root["slc"].attrs["crs"] == "EPSG:32647"
     np.testing.assert_array_equal(root["slc/x"][:], 446_125.0 + 10.0 * np.arange(8))
     np.testing.assert_array_equal(root["slc/y"][:], 4_133_980.0 - 40.0 * np.arange(8))
+
+
+@pytest.mark.parametrize("branch", ["slc", "geocoded"])
+def test_stage_write_rejects_legacy_group_without_modifying_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, branch: str
+) -> None:
+    """An unexpected legacy group cannot acquire new-format metadata or children."""
+    store = tmp_path / "legacy.zarr"
+    zarr.open_group(str(store), mode="w", zarr_format=2)
+    before = {
+        path.relative_to(store): path.read_bytes()
+        for path in store.rglob("*")
+        if path.is_file()
+    }
+    monkeypatch.setattr(
+        "faninsar.missions.s1.processing.write_pair_zarr", lambda *_: store
+    )
+    state = ProductionPairState(
+        pair_id="LEGACY",
+        primary=_make_mock_scene((4, 4)),
+        secondary=_make_mock_scene((4, 4)),
+        dem=ConstantDEM(0.0),
+    )
+    state.complex = np.ones((4, 4), dtype=np.complex64)
+    state.complex_ifg_flat = state.complex
+    state.coherence = np.ones((4, 4), dtype=np.float32)
+    state.wrapped_phase = np.zeros((4, 4), dtype=np.float32)
+    state.unwrapped_phase = np.zeros((4, 4), dtype=np.float32)
+    state.connected_components = np.zeros((4, 4), dtype=np.int32)
+    state.unwrapped_valid_mask = np.ones((4, 4), dtype=bool)
+    if branch == "slc":
+        state.primary_geocoded_slc = state.complex
+        state.secondary_geocoded_slc = state.complex
+        state.geo_grid = GeoGridSpec(
+            crs="EPSG:32647",
+            transform=(0.0, 10.0, 0.0, 0.0, 0.0, 10.0),
+            width=4,
+            height=4,
+            resolution_m=(10.0, 10.0),
+        )
+    else:
+        state.geocoded = {"coherence": state.coherence}
+
+    with pytest.raises(zarr.errors.GroupNotFoundError):
+        stage_write(state, tmp_path)
+    after = {
+        path.relative_to(store): path.read_bytes()
+        for path in store.rglob("*")
+        if path.is_file()
+    }
+    assert after == before
 
 
 @pytest.mark.skipif(len(SCENES) < 1, reason="local S1 ZIP corpus unavailable")

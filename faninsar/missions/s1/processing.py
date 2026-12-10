@@ -2912,7 +2912,7 @@ def stage_write(
     ):
         import zarr
 
-        root = zarr.open_group(str(zarr_path), mode="a")
+        root = zarr.open_group(str(zarr_path), mode="r+", zarr_format=3)
         slc = root.require_group("slc")
         slc.create_array(
             "reference",
@@ -2981,7 +2981,7 @@ def stage_write(
     if state.geocoded is not None:
         import zarr
 
-        root = zarr.open_group(str(zarr_path), mode="a")
+        root = zarr.open_group(str(zarr_path), mode="r+", zarr_format=3)
         geo = root.require_group("geocoded")
         for name, array in state.geocoded.items():
             geo.create_array(name, data=array, overwrite=True)

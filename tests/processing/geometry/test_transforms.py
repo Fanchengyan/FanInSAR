@@ -150,6 +150,8 @@ def test_constant_dem_and_transform_cache_round_trip(tmp_path: Path) -> None:
         grid_shape=(2, 1),
     )
     store = write_transform_cache(tmp_path, key, result)
+    assert (store / "zarr.json").is_file()
+    assert not (store / ".zgroup").exists()
     loaded_key, loaded = read_transform_cache(store)
     assert loaded_key.product_id == "synthetic"
     assert isinstance(loaded, TransformResult)

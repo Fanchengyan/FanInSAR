@@ -396,7 +396,7 @@ def write_timeseries_product(
         attrs["spatial"] = result.spatial.to_dict()
 
     def write(staging: Path) -> dict[str, dict[str, Any]]:
-        group = zarr.open_group(str(staging / _ZARR_NAME), mode="w")
+        group = zarr.open_group(str(staging / _ZARR_NAME), mode="w", zarr_format=3)
         for name, array in arrays.items():
             if array.ndim == 3:
                 chunks = (1, *(min(512, max(1, size)) for size in array.shape[1:]))
