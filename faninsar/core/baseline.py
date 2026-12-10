@@ -526,37 +526,6 @@ class Baselines:
             reference_date=pairs.dates[0] if len(pairs.dates) else None,
         )
 
-    def to_pair_wise(self, pairs: Pairs) -> pd.Series:
-        """Generate the pair-wise baseline from the Baselines object.
-
-        Parameters
-        ----------
-        pairs : Pairs
-            The pairs of the interferograms.
-
-        Returns
-        -------
-        values : np.ndarray
-            The values of the baselines.
-
-        """
-        # ``Pairs.primary`` and ``Pairs.secondary`` intentionally repeat
-        # acquisition dates when a network has more than one edge touching a
-        # date.  Indexing a Series with those repeated labels is interpreted
-        # as a reindex operation by newer pandas versions and can fail (or
-        # produce an ambiguous index).  Resolve each endpoint explicitly and
-        # compute in the Pair order instead.
-        values_by_date = self.series
-        primary_dates = pd.to_datetime(pairs.primary.to_numpy())
-        secondary_dates = pd.to_datetime(pairs.secondary.to_numpy())
-        primary_values = values_by_date.loc[primary_dates].to_numpy()
-        secondary_values = values_by_date.loc[secondary_dates].to_numpy()
-        baselines = secondary_values - primary_values
-        bs = pd.Series(np.asarray(baselines), index=pairs.to_names())
-        bs.index.name = "pairs"
-        bs.name = "baseline"
-        return bs
-
     def _create_pairs_collection(
         self,
         segments: np.ndarray,
@@ -626,70 +595,6 @@ class Baselines:
             ls="--",
             alpha=0.5,
         )
-
-    def _create_legend(
-        self,
-        ax: Axes,
-        pairs_collection: Collection | None,
-        pairs_removed_lines: list,
-        acq_collection: PathCollection,
-        gaps_lines: LineCollection | None,
-        cmap: str | None,
-    ) -> tuple[Legend, list[str]]:
-        """Create legend for the plot.
-
-        Returns
-        -------
-        tuple[Legend, list[str]]
-            A tuple of (legend, legend_order) where legend_order is a list
-            of keys like ["pairs", "pairs_removed", "acquisitions", "gaps"].
-
-        """
-        from faninsar.plotting.utils import HandlerGradientLine
-
-        handles = []
-        labels = []
-        legend_order = []
-        handler_map = {}
-
-        # Add acquisitions
-        handles.append(acq_collection)
-        labels.append("Acquisitions")
-        legend_order.append("acquisitions")
-
-        # Add pairs
-        if pairs_collection is not None:
-            if cmap:
-                # Use a dummy handle and custom handler for gradient
-                proxy = Line2D([], [], color="gray")  # dummy, not used directly
-                handler_map[proxy] = HandlerGradientLine(
-                    pairs_collection.get_cmap(), pairs_collection.norm
-                )
-            else:
-                proxy = Line2D(
-                    [],
-                    [],
-                    color=pairs_collection.get_colors()[0],
-                    linestyle="-",
-                )
-            handles.append(proxy)
-            pairs_valid = "Valid pairs" if pairs_removed_lines else "Pairs"
-            labels.append(pairs_valid)
-            legend_order.append("pairs")
-
-        # Add removed pairs
-        if len(pairs_removed_lines) > 0:
-            handles.append(pairs_removed_lines[0])
-            labels.append("Removed pairs")
-            legend_order.append("pairs_removed")
-
-        # Add gaps
-        if gaps_lines is not None:
-            handles.append(gaps_lines)
-            labels.append("Gaps")
-            legend_order.append("gaps")
-
-        return ax.legend(handles, labels, handler_map=handler_map), legend_order
 
     @notebook_plot
     def plot(
@@ -767,10 +672,10 @@ class Baselines:
         """
         from faninsar.core.pair import Pairs
 
-        pairs = self._pairs if pairs is None else pairs
+        pairs = self.pairs if pairs is None else pairs
         if pairs is None:
             reject(
-                "pairs are required unless baselines are bound",
+                "pairs are required when plotting baselines",
                 ValueError,
                 logger=logger,
             )
@@ -913,7 +818,7 @@ class Baselines:
         # Create legend
         legend_order = []
         if legend:
-            _, legend_order = self._create_legend(
+            _, legend_order = _create_legend(
                 ax,
                 pairs_collection,
                 pairs_removed_lines,
@@ -1185,3 +1090,67 @@ class BaselinePlotResult:
                 if i < len(texts) and key in label_map and label_map[key] is not None:
                     texts[i].set_text(label_map[key])
         return self
+
+
+def _create_legend(
+    ax: Axes,
+    pairs_collection: Collection | None,
+    pairs_removed_lines: list,
+    acq_collection: PathCollection,
+    gaps_lines: LineCollection | None,
+    cmap: str | None,
+) -> tuple[Legend, list[str]]:
+    """Create legend for the plot.
+
+    Returns
+    -------
+    tuple[Legend, list[str]]
+        A tuple of (legend, legend_order) where legend_order is a list
+        of keys like ["pairs", "pairs_removed", "acquisitions", "gaps"].
+
+    """
+    from faninsar.plotting.utils import HandlerGradientLine
+
+    handles = []
+    labels = []
+    legend_order = []
+    handler_map = {}
+
+    # Add acquisitions
+    handles.append(acq_collection)
+    labels.append("Acquisitions")
+    legend_order.append("acquisitions")
+
+    # Add pairs
+    if pairs_collection is not None:
+        if cmap:
+            # Use a dummy handle and custom handler for gradient
+            proxy = Line2D([], [], color="gray")  # dummy, not used directly
+            handler_map[proxy] = HandlerGradientLine(
+                pairs_collection.get_cmap(), pairs_collection.norm
+            )
+        else:
+            proxy = Line2D(
+                [],
+                [],
+                color=pairs_collection.get_colors()[0],
+                linestyle="-",
+            )
+        handles.append(proxy)
+        pairs_valid = "Valid pairs" if pairs_removed_lines else "Pairs"
+        labels.append(pairs_valid)
+        legend_order.append("pairs")
+
+    # Add removed pairs
+    if len(pairs_removed_lines) > 0:
+        handles.append(pairs_removed_lines[0])
+        labels.append("Removed pairs")
+        legend_order.append("pairs_removed")
+
+    # Add gaps
+    if gaps_lines is not None:
+        handles.append(gaps_lines)
+        labels.append("Gaps")
+        legend_order.append("gaps")
+
+    return ax.legend(handles, labels, handler_map=handler_map), legend_order
