@@ -9,6 +9,9 @@ from MintPy dismph. The Deep variants use a custom lightness profile shaped
 with reference to romaO and have darker minima and wider L* ranges. These are
 independently named derived designs, not official Scientific Colour Maps.
 The O suffix denotes a cyclic palette and does not imply SCM affiliation.
+All four traverse from cyan/blue at -90 degrees to red/orange at +90 degrees.
+The nacre tables use cyclic reflection around index 127 to align that direction
+while retaining their original lightness peak and opposite sample at index 255.
 
 MintPy: https://github.com/insarlab/MintPy
 License: https://github.com/insarlab/MintPy/blob/main/LICENSE

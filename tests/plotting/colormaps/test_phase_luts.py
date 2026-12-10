@@ -14,10 +14,43 @@ from faninsar.plotting.colormaps.picker import catalog, resolve_palette
 TABLE_HASHES = {
     "coronaO": "f3ca70906a08c038f3500c07716ae103c1ebdc9903dbed53ab12ce8bc3ed5277",
     "coronaDeepO": "a9515bf1913455a3377d66f1c7fbb4471271813c976df8e00a53da4f63750e97",
-    "nacreO": "acfcd68c6747f0ebb9c0ed404358a12a0002b2a49c5d1cc858b332e38ce1fdb6",
-    "nacreDeepO": "b478bfc5c591bd685601f642de0bfde63bad955ea9d5ef60e7748771937ec6e7",
+    "nacreO": "0d84b62d51a4b97bea17dbd756f0d3e23659a925afec50daabc42ea322238bda",
+    "nacreDeepO": "97f6cfe47b1c45751fce33b90b4c4e8e5d06849697a5cec1b8426fe02b37edda",
 }
 DATA_DIR = Path(__file__).parents[3] / "faninsar/plotting/colormaps/builtin"
+
+
+@pytest.mark.parametrize("name", TABLE_HASHES)
+def test_phase_lut_hue_direction(name: str) -> None:
+    """Negative quadrature is blue-cyan and positive quadrature is red."""
+    colors = np.loadtxt(DATA_DIR / name / f"{name}.txt")
+    negative, positive = colors[[64, 192]]
+    assert negative[2] > negative[0]
+    assert positive[0] > positive[2]
+
+
+@pytest.mark.parametrize(
+    ("name", "peak", "opposite"),
+    [
+        (
+            "nacreO",
+            (0.747766426, 0.959517396, 0.515422156),
+            (0.822680958, 0.443762561, 0.960173346),
+        ),
+        (
+            "nacreDeepO",
+            (0.786269779, 0.944631329, 0.429408960),
+            (0.617227269, 0.312630236, 0.832782424),
+        ),
+    ],
+)
+def test_nacre_fixed_reflection_samples(
+    name: str, peak: tuple[float, ...], opposite: tuple[float, ...]
+) -> None:
+    """Reflection retains the original peak and opposite cyclic sample."""
+    colors = np.loadtxt(DATA_DIR / name / f"{name}.txt")
+    np.testing.assert_array_equal(colors[127], peak)
+    np.testing.assert_array_equal(colors[255], opposite)
 
 
 @pytest.mark.parametrize("name", TABLE_HASHES)
