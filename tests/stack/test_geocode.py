@@ -255,9 +255,9 @@ def test_selected_scene_expression_merge_geocode_and_cog(
     assert geo.dates.values.tolist() == source.dates.values.tolist()
     assert geo.data.chunks is not None
     one = geo.isel(dates=0)
-    mask = one.valid_mask.values
+    mask = one._faninsar_support.values
     assert mask.any() and not mask.all()
-    masked = one.where(one.valid_mask)
+    masked = one.where(one._faninsar_support)
     np.testing.assert_allclose(masked.values[mask], 2, atol=1e-5)
     masked.plot()
     plt.close("all")
@@ -278,7 +278,7 @@ def test_direct_dataset_geocode_executes_without_product_write(stack: Stack) -> 
     assert geo.amplitude.data.chunks is not None
     assert geo.amplitude.rio.crs == target.crs
     result = geo.compute()
-    mask = geo.amplitude.valid_mask.compute().values
+    mask = geo.amplitude._faninsar_support.compute().values
     assert mask.any()
     np.testing.assert_allclose(result.amplitude.values[mask], 2, atol=1e-5)
     np.testing.assert_allclose(result.coherence.values[mask], 1, atol=1e-5)
@@ -911,9 +911,7 @@ def test_unwrapped_valid_zero_and_masked_zero_geocode_by_explicit_support(
         method="test",
         method_parameters={},
         ifg_manifest_digest=store.write_id,
-        extra_layers={
-            "valid_mask": np.indices(RADAR_SHAPE)[1] < RADAR_SHAPE[1] // 2
-        },
+        extra_layers={"valid_mask": np.indices(RADAR_SHAPE)[1] < RADAR_SHAPE[1] // 2},
     )
     unwrapped = stack._interferogram_provider()["20240101_20240113"].unwrapped_phase
     raster = stack.geocode(unwrapped)
@@ -1792,9 +1790,8 @@ def test_scene_export_entry_points_agree(stack: Stack, tmp_path: Path) -> None:
 
     selected = stack.scenes.default.sel(dates="20240101")
     assert "dates" not in selected.dims
-    assert {"slc", "amplitude", "intensity", "phase", "valid_mask"} <= set(
-        selected.data_vars
-    )
+    assert {"slc", "amplitude", "intensity", "phase"} <= set(selected.data_vars)
+    assert selected.valid_region.dims == ("y", "x")
     scene = stack._scene_provider()["20240101"]
     assert isinstance(scene, SceneLayers)
     assert isinstance(scene.store, CoregisteredSceneStore)

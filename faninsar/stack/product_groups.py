@@ -155,6 +155,7 @@ def _with_supports(dataset: xr.Dataset) -> tuple[xr.Dataset, dict[str, str]]:
         their one shared support asset.
 
     """
+    from faninsar.core.xarray_support import _same_support
     from faninsar.timeseries.dataset import TimeSeriesDataset
 
     result = xr.Dataset(dataset, attrs=dict(dataset.attrs))
@@ -191,6 +192,25 @@ def _with_supports(dataset: xr.Dataset) -> tuple[xr.Dataset, dict[str, str]]:
             result[name].attrs = {**array.attrs, **evidence}
         support = getattr(array, "_faninsar_support", None)
         if support is None or name == "valid_mask" or name in aliases:
+            continue
+        region = result.coords.get("valid_region")
+        if (
+            isinstance(dataset, TimeSeriesDataset)
+            and region is not None
+            and _same_support(support, region)
+            and set(support.dims).issubset(array.dims)
+        ):
+            continue
+        reference = array.attrs.get("faninsar:valid_mask")
+        if (
+            isinstance(dataset, TimeSeriesDataset)
+            and isinstance(reference, str)
+            and reference in result.coords
+            and support.dtype.kind == "b"
+            and _same_support(support, result.coords[reference])
+            and set(support.dims).issubset(array.dims)
+        ):
+            # The native coordinate already carries this variable's support.
             continue
         if (
             native_mask is not None
@@ -317,12 +337,21 @@ def _manual_restore(
         ):
             _fail(f"Manual support does not match {name}")
         supports[name] = mask
+    if "valid_mask" in refs and "valid_region" not in dataset.coords:
+        from faninsar.core.xarray_support import spatial_valid_region
+
+        region = spatial_valid_region(dataset[refs["valid_mask"]].variable)
+        if region is not None:
+            dataset = dataset.assign_coords(valid_region=region)
     for name, support in supports.items():
         if name in dataset.data_vars and dataset[name].dtype.kind in "fc":
             value = dataset[name]
             masked = value.where(xr.DataArray(support.variable))
             masked.attrs = dict(value.attrs)
             dataset[name] = masked
+    if refs.get("valid_mask") == "valid_mask":
+        dataset = dataset.drop_vars("valid_mask")
+        supports.pop("valid_mask", None)
     return dataset, supports
 
 
@@ -436,9 +465,24 @@ def _manual_product(
     assets, physical = capture(template) if capture_source else ({}, None)
     output = xr.Dataset(template, attrs=dict(template.attrs)).copy(deep=False)
     if "valid_region" in output.coords and "valid_mask" not in output.variables:
-        region = output.coords["valid_region"].variable.copy(deep=False)
+        primary = (
+            "slc"
+            if family == "scenes"
+            else "complex"
+            if family == "interferograms"
+            else None
+        )
+        science = list(output.data_vars)
+        if primary not in output and "unwrapped_phase" in output:
+            primary = "unwrapped_phase"
+        primary = (
+            primary
+            if primary in output
+            else (science[0] if len(science) == 1 else None)
+        )
         output = output.drop_vars("valid_region")
-        output["valid_mask"] = region
+        if primary is not None:
+            output["valid_mask"] = xr.zeros_like(output[primary], dtype=bool)
     for variable_name in template.data_vars:
         array = template[variable_name]
         role = array.attrs.get("faninsar:role")

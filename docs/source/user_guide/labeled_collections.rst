@@ -173,18 +173,20 @@ with an explicit role and optional boolean pixel support:
        raw, role=fi.VariableRole.CIRCULAR_PHASE, support=support
    )
 
-Omit ``support`` when no mask is available; no validity mask is invented.
+Omit ``support`` when no mask is available. No validity mask is invented.
 An indexed product exposes its shared physical footprint as a boolean
-``valid_region`` coordinate. Selection and cropping select this coordinate
-alongside the data. Floating-point and complex values use NaN for additional
-variable-specific missing samples; a valid zero remains zero. Boolean and
-integer variables retain their exact dtype and use separate support when their
-validity differs from the shared region. ``to_xarray()`` preserves these
-semantics in a native xarray object.
+``valid_region`` coordinate on ``(y, x)``. Read it with ``leaf.valid_region``.
+It is the union of known common observation masks. Selection and cropping
+select this coordinate alongside the data. Floating-point and complex values
+use NaN for additional variable-specific missing samples. A valid zero remains
+zero. Boolean and integer variables retain their exact dtype and use separate
+support when their validity differs from the shared region. ``to_xarray()``
+preserves these semantics in a native xarray object.
 
 For detached arrays, pass ``valid_region=`` when the shared region is known,
 and use ``support=`` for independent variable validity. Legacy external
-``valid_mask`` references remain supported.
+``valid_mask`` references remain supported. Managed arrays and datasets expose
+the shared spatial region through the ``valid_region`` coordinate.
 
 Ordinary xarray ``assign`` constructs an in-memory or
 lazy result and does not publish it. ``add_variable`` requires the complete
@@ -209,9 +211,11 @@ Dataset and ``read_block`` supplies each array region:
            writer["valid_mask"][region] = read_block("valid_mask", region)
    external = stack.interferograms["external"]
 
-The context validates coverage before publication. A failed or incomplete
-transaction leaves the previous visible version intact. Streaming the output
-does not by itself bound memory used by the upstream computation.
+The writer's legacy ``valid_mask`` field takes explicit per-observation support
+on the full observation grid. The context validates coverage before publication.
+A failed or incomplete transaction leaves the previous visible version intact.
+Streaming the output does not by itself bound memory used by the upstream
+computation.
 
 Standalone interferograms and time series
 ------------------------------------------
@@ -404,12 +408,8 @@ can differ from ``circular_mean``. Pass ``keep_attrs=True`` to retain a
 compatible declared role, or ``keep_attrs=False`` to drop it. These options do
 not change the numerical operation or confer scientific provenance.
 
-To calculate a per-pixel coverage fraction, reduce the region explicitly when
-it has a ``pairs`` dimension::
-
-    coverage = leaf.valid_region.mean("pairs")
-
-The result is a numeric fraction, not a boolean validity region.
+The shared ``leaf.valid_region`` remains a boolean coordinate on ``(y, x)``
+after a mean over observations. Its values describe the spatial union.
 
 Other nonspatial data has no raster viewer; convert explicitly to use an
 xarray plotting method.

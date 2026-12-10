@@ -97,7 +97,7 @@ def test_registered_netcdf_reader_honors_explicit_legacy_support(
 ) -> None:
     """An explicit legacy support can differ from the declared common region."""
     phase = xr.DataArray(
-        [[[1.0, 2.0]]],
+        [[[0.0, 2.0]]],
         dims=("pairs", "y", "x"),
         attrs={
             "units": "rad",
@@ -116,7 +116,16 @@ def test_registered_netcdf_reader_honors_explicit_legacy_support(
     dataset.to_netcdf(path, engine="h5netcdf")
     leaf = InterferogramDataset.open(path, reader="netcdf")
     np.testing.assert_array_equal(leaf.valid_region, [[False, True]])
-    np.testing.assert_allclose(leaf.unwrapped_phase, [[[1.0, np.nan]]], equal_nan=True)
+    np.testing.assert_allclose(leaf.unwrapped_phase, [[[0.0, np.nan]]], equal_nan=True)
+    native = leaf.to_xarray()
+    assert native.unwrapped_phase.attrs["faninsar:valid_mask"] == ""
+    assert set(native.coords) == set(leaf.coords)
+    roundtrip = InterferogramDataset.from_dataset(native)
+    np.testing.assert_allclose(roundtrip.unwrapped_phase, [[[0.0, np.nan]]])
+    output = tmp_path / "roundtrip.nc"
+    native.to_netcdf(output, engine="h5netcdf")
+    reopened = InterferogramDataset.open(output, reader="netcdf")
+    np.testing.assert_allclose(reopened.unwrapped_phase, [[[0.0, np.nan]]])
 
 
 def test_registered_netcdf_reader_preserves_supported_uint64(tmp_path: Path) -> None:
@@ -151,7 +160,7 @@ def test_registered_netcdf_reader_preserves_supported_uint64(tmp_path: Path) -> 
     assert leaf.connected_components.dtype == np.uint64
     np.testing.assert_array_equal(leaf.connected_components, labels)
     np.testing.assert_array_equal(
-        leaf.connected_components.valid_mask, [[[True, False, True]]]
+        leaf.connected_components._faninsar_support, [[[True, False, True]]]
     )
     native = leaf.to_xarray()
     reference = native.connected_components.attrs["faninsar:valid_mask"]
@@ -193,7 +202,39 @@ def test_registered_netcdf_reader_legacy_label_support(
     expected = [[[False, True, True]]] if explicit else [[[True, False, True]]]
     assert leaf.connected_components.dtype == np.uint64
     np.testing.assert_array_equal(leaf.connected_components, labels)
-    np.testing.assert_array_equal(leaf.connected_components.valid_mask, expected)
+    np.testing.assert_array_equal(leaf.connected_components._faninsar_support, expected)
+    if explicit:
+        assert "valid_region" not in leaf.coords
+    else:
+        np.testing.assert_array_equal(leaf.valid_region, [[True, False, True]])
+
+
+def test_netcdf_shared_legacy_region_with_label_nodata(tmp_path: Path) -> None:
+    """Label NoData refines support without negating the shared region."""
+    dataset = xr.Dataset(
+        {
+            "unwrapped_phase": (
+                ("pairs", "y", "x"),
+                [[[1.0, 2.0, 3.0]]],
+                {"units": "rad", "faninsar:role": "linear_phase"},
+            ),
+            "connected_components": (
+                ("pairs", "y", "x"),
+                np.array([[[0, 2, 3]]], dtype=np.uint32),
+                {"faninsar:role": "labels"},
+            ),
+            "valid_mask": (("pairs", "y", "x"), [[[True, False, True]]]),
+        }
+    )
+    path = tmp_path / "legacy-nodata.nc"
+    dataset.to_netcdf(
+        path, engine="h5netcdf", encoding={"connected_components": {"_FillValue": 0}}
+    )
+    leaf = InterferogramDataset.open(path, reader="netcdf")
+    np.testing.assert_array_equal(leaf.valid_region, [[True, False, True]])
+    np.testing.assert_array_equal(
+        leaf.connected_components._faninsar_support, [[[False, False, True]]]
+    )
 
 
 def test_committed_ifg_unwrap_to_invert_keeps_lineage(tmp_path: Path) -> None:

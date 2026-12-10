@@ -197,7 +197,7 @@ def test_selected_uint64_components_keep_exact_labels_through_cog(
     selected = _public_pair(stack)[["connected_components"]]
     assert "valid_region" in selected.coords
     components = selected.connected_components
-    component_support = components.valid_mask
+    component_support = components._faninsar_support
     assert components.dtype == np.dtype(np.uint64)
     assert components.values[0, 0] == np.uint64(2**53 + 1)
     assert component_support.values[0, 0]

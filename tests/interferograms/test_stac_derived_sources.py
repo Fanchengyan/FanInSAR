@@ -131,13 +131,13 @@ def test_committed_geographic_scene_derived_window_matches_dataset(
     assert all(key.endswith("/c/0/0") for key in requests)
     dataset = stack.scenes.default.isel(dates=0, y=slice(2, 5), x=slice(2, 5))
     np.testing.assert_allclose(observed, dataset.amplitude.values, equal_nan=True)
-    np.testing.assert_array_equal(support, dataset.valid_mask.values)
+    np.testing.assert_array_equal(support, dataset.amplitude._faninsar_support.values)
     requests.clear()
     bands, iq_support = read_native_window(iq, window, read)
     expected = dataset.slc.values
     np.testing.assert_allclose(bands[0], expected.real, equal_nan=True)
     np.testing.assert_allclose(bands[1], expected.imag, equal_nan=True)
-    np.testing.assert_array_equal(iq_support, dataset.valid_mask.values)
+    np.testing.assert_array_equal(iq_support, dataset.slc._faninsar_support.values)
     assert len(requests) == 2
 
 

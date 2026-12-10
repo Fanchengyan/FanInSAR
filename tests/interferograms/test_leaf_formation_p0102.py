@@ -119,7 +119,7 @@ def test_selected_unwrap_preserves_zero_phase_and_component(
     pair = coords["pairs"][1]
     unwrapped = dataset.sel(pairs=pair).unwrap(method=method, **options).compute()
     expected = support.sel(pairs=[pair]).values
-    np.testing.assert_array_equal(unwrapped.valid_mask, expected)
+    np.testing.assert_array_equal(unwrapped.unwrapped_phase._faninsar_support, expected)
     np.testing.assert_allclose(unwrapped.unwrapped_phase.values[expected], 0, atol=1e-6)
     assert np.isnan(unwrapped.unwrapped_phase.values[~expected]).all()
     assert unwrapped.connected_components.dtype == np.dtype(np.uint32)
@@ -168,7 +168,7 @@ def test_selection_mask_and_invalid_inputs() -> None:
     unwrapped = formed.sel(pairs="20200101_20200102").unwrap(
         method="irls", irls_kwargs={"device": "cpu"}
     )
-    support = unwrapped.unwrapped_phase.valid_mask.compute().values
+    support = unwrapped.unwrapped_phase._faninsar_support.compute().values
     assert not support[0, 0, 0]
     assert support[0, 1, 1]
     with pytest.raises(ValueError, match="unique"):
@@ -274,14 +274,14 @@ def test_formation_look_inventory_and_selected_support() -> None:
     assert coarse.sizes["y"] == coarse.sizes["x"] == 4
     assert np.isnan(fine.coherence.compute()).all()
     assert np.isfinite(coarse.coherence.compute()).all()
-    assert not fine.valid_mask.compute().values[0, 0, 0]
-    assert coarse.valid_mask.compute().values[0, 0, 0]
-    assert fine.complex.valid_mask.compute().values[0, 0, 1]
-    assert not fine.coherence.valid_mask.compute().values.any()
-    assert coarse.coherence.valid_mask.compute().values.all()
+    assert not fine.complex._faninsar_support.compute().values[0, 0, 0]
+    assert coarse.complex._faninsar_support.compute().values[0, 0, 0]
+    assert fine.complex._faninsar_support.compute().values[0, 0, 1]
+    assert not fine.coherence._faninsar_support.compute().values.any()
+    assert coarse.coherence._faninsar_support.compute().values.all()
     cropped = fine.isel(y=slice(1, 4), x=slice(1, 4))
     np.testing.assert_allclose(cropped.complex.compute(), 6 * np.exp(-0.4j), atol=1e-6)
-    assert cropped.valid_mask.compute().values.all()
+    assert cropped.complex._faninsar_support.compute().values.all()
 
 
 def test_bound_and_pinned_plan_survive_selection_and_reopen(tmp_path: object) -> None:

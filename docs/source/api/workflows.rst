@@ -28,11 +28,11 @@ A standalone external product requires an explicit reader that returns an
 
 The built-in ``netcdf`` reader accepts a labeled NetCDF file containing
 ``unwrapped_phase`` on ``(pairs, y, x)`` and a boolean ``valid_region``
-coordinate aligned to any subset of those dimensions. It also accepts the
-legacy boolean ``valid_mask`` on the full phase grid. If both are present,
-``valid_region`` supplies shared support unless a variable explicitly
-references another support coordinate. The phase
-must declare ``units="rad"`` and ``faninsar:role="linear_phase"`` (the legacy
+coordinate on ``(y, x)``. It also accepts the legacy boolean ``valid_mask`` on
+the full phase grid. If both are present, ``valid_region`` describes the shared
+spatial region, while a variable may reference a more specific support
+coordinate. The phase must declare ``units="rad"`` and
+``faninsar:role="linear_phase"`` (the legacy
 role ``"unwrapped_phase"`` is also accepted). Signed
 LOS requires its ``faninsar:phase_convention`` attribute to be
 ``primary_minus_secondary``; without this declaration only phase inversion is

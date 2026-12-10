@@ -12,6 +12,38 @@ if TYPE_CHECKING:
 SUPPORT_REFERENCE = "faninsar:valid_mask"
 
 
+def spatial_valid_region(
+    region: xr.Variable, *, keep_dims: Collection[str] | None = None
+) -> xr.Variable | None:
+    """Project a boolean region onto retained spatial dimensions lazily.
+
+    Parameters
+    ----------
+    region : xarray.Variable
+        Boolean validity evidence, potentially varying by observation.
+    keep_dims : collection of str, optional
+        Spatial dimensions surviving the operation. By default all supported
+        spatial dimensions in the region are retained.
+
+    Returns
+    -------
+    xarray.Variable or None
+        The union over all other dimensions, or None when no spatial axis
+        survives or the evidence is not boolean.
+
+    """
+    if region.dtype.kind != "b":
+        return None
+    spatial_dims = {"y", "x", "pixels"}
+    if keep_dims is not None:
+        spatial_dims.intersection_update(keep_dims)
+    retained = spatial_dims.intersection(region.dims)
+    if not retained:
+        return None
+    reduced = tuple(dim for dim in region.dims if dim not in retained)
+    return region.any(dim=reduced) if reduced else region.copy(deep=False)
+
+
 def _same_support(left: xr.DataArray, right: xr.DataArray) -> bool:
     """Compare backing arrays without evaluating lazy support values."""
     a, b = left.variable._data, right.variable._data
@@ -66,7 +98,11 @@ def native_array_with_support(
         )
         attrs = dict(result.attrs)
         attrs.pop(SUPPORT_REFERENCE, None)
-        if "valid_mask" in result.coords:
+        region = result.coords.get("valid_region")
+        if "valid_mask" in result.coords or (
+            region is not None
+            and (support is None or not _same_support(region, support))
+        ):
             attrs[SUPPORT_REFERENCE] = ""
         result.attrs = attrs
         return result

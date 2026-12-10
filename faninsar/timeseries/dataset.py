@@ -33,6 +33,89 @@ def _decode_support(values: Any, support: Any) -> Any:
     return np.where(support, values, missing)
 
 
+def _normalize_legacy_support(dataset: xr.Dataset) -> xr.Dataset:
+    """Consume legacy boolean masks while preserving each variable's support."""
+    from faninsar.core.xarray_support import (
+        _same_support,
+        native_dataset_with_supports,
+        spatial_valid_region,
+    )
+
+    shared = dataset.get("valid_mask")
+    residual = dataset.get("residual_valid_mask")
+    shared = shared if shared is not None and shared.dtype.kind == "b" else None
+    residual = residual if residual is not None and residual.dtype.kind == "b" else None
+    if shared is None and residual is None:
+        return dataset
+    supports: dict[str, xr.DataArray | None] = {}
+    region = dataset.coords.get("valid_region")
+    for name, array in dataset.data_vars.items():
+        if name in {"valid_mask", "residual_valid_mask"}:
+            continue
+        reference = array.attrs.get("faninsar:valid_mask")
+        support = dataset.get(reference) if reference else None
+        if reference is None:
+            support = (
+                residual
+                if name == "residual_phase" and residual is not None
+                else region
+                if region is not None
+                else shared
+            )
+        if support is not None and not set(support.dims).issubset(array.dims):
+            support = None
+        supports[str(name)] = support
+    consumed = [
+        name
+        for name, value in (("valid_mask", shared), ("residual_valid_mask", residual))
+        if value is not None
+    ]
+    dataset = dataset.drop_vars(consumed)
+    common = (
+        shared is not None
+        and residual is None
+        and bool(supports)
+        and all(
+            support is not None and _same_support(shared, support)
+            for support in supports.values()
+        )
+    )
+    if common and shared is not None and "valid_region" not in dataset.coords:
+        region = spatial_valid_region(shared.variable)
+        if region is not None:
+            dataset = dataset.assign_coords(valid_region=region)
+    return native_dataset_with_supports(dataset, supports)
+
+
+def _normalize_dynamic_region(dataset: xr.Dataset) -> xr.Dataset:
+    """Retain exact input support while exposing only its spatial union."""
+    from faninsar.core.xarray_support import (
+        SUPPORT_REFERENCE,
+        native_dataset_with_supports,
+        spatial_valid_region,
+    )
+
+    if "valid_region" not in dataset.coords:
+        return dataset
+    original = dataset.coords["valid_region"]
+    region = spatial_valid_region(original.variable)
+    if region is None or region.dims == original.dims:
+        return dataset
+    supports: dict[str, xr.DataArray | None] = {}
+    for name, array in dataset.data_vars.items():
+        reference = array.attrs.get(SUPPORT_REFERENCE)
+        support = dataset.coords.get(reference) if reference else None
+        if reference is None and set(original.dims).issubset(array.dims):
+            support = original
+        supports[str(name)] = support
+    dataset = dataset.drop_vars("valid_region").assign_coords(valid_region=region)
+    dataset = native_dataset_with_supports(dataset, supports)
+    for name, support in supports.items():
+        if support is None:
+            dataset[name].attrs[SUPPORT_REFERENCE] = ""
+    return dataset
+
+
 class TimeSeriesDataset(DatasetViewerMixin, FanInSARDisplayMixin, xr.Dataset):
     """Native labeled view of a cumulative time-series result."""
 
@@ -46,7 +129,14 @@ class TimeSeriesDataset(DatasetViewerMixin, FanInSARDisplayMixin, xr.Dataset):
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         """Construct a time-series view and qualify known physical variables."""
-        super().__init__(*args, **kwargs)
+        normalized = xr.Dataset(*args, **kwargs)
+        if (
+            "valid_region" in normalized.data_vars
+            and normalized["valid_region"].dtype.kind == "b"
+        ):
+            normalized = normalized.set_coords("valid_region")
+        normalized = _normalize_dynamic_region(_normalize_legacy_support(normalized))
+        super().__init__(normalized.data_vars, normalized.coords, normalized.attrs)
         from faninsar.core.variable_role import VariableRole
 
         roles = {
@@ -93,7 +183,8 @@ class TimeSeriesDataset(DatasetViewerMixin, FanInSARDisplayMixin, xr.Dataset):
                 _shared_dataset_support,
             )
 
-            support = result.coords.get("valid_mask")
+            reference = result.attrs.get("faninsar:valid_mask")
+            support = result.coords.get(reference) if reference else None
             if key == "residual_phase" and "residual_valid_mask" in self:
                 candidate = super().__getitem__("residual_valid_mask")
                 if candidate.dtype.kind == "b" or not _is_reduced_mask(
@@ -102,7 +193,7 @@ class TimeSeriesDataset(DatasetViewerMixin, FanInSARDisplayMixin, xr.Dataset):
                     support = candidate
             elif key in {"valid_mask", "residual_valid_mask"}:
                 support = None
-            elif support is None:
+            elif support is None and reference is None:
                 support = _shared_dataset_support(self, result)
             return bind_array(
                 InSARDataArray.from_array(result, support=support),
@@ -387,5 +478,13 @@ def result_to_dataset(result: TimeSeries) -> TimeSeriesDataset:
                 )
             else:
                 # Integer samples need their original lossless support bitmap.
-                coords["valid_mask"] = (spatial_dims, mask)
+                coords["_faninsar_solution_support"] = (spatial_dims, mask)
+                data_vars[name] = (
+                    variable_dims,
+                    data,
+                    {
+                        **variable_attrs,
+                        "faninsar:valid_mask": "_faninsar_solution_support",
+                    },
+                )
     return TimeSeriesDataset(data_vars=data_vars, coords=coords, attrs=attrs)

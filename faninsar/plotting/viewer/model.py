@@ -64,7 +64,7 @@ def _optional_support(array: Any, dataset: Any) -> Any:
             raise ValueError(message)
         return support
     if isinstance(array, InSARDataArray):
-        managed_support = array.valid_mask
+        managed_support = getattr(array, "_faninsar_support", None)
         if managed_support is not None:
             return managed_support
     support = None

@@ -229,7 +229,7 @@ def test_date_phase_screen_preserves_validity_and_forms_after_reopen(tmp_path):
         attrs={"units": "rad"},
     )
     reduced = fresh.phase - nan_screen
-    assert not reduced.valid_mask.isel(dates=1).values.any()
+    assert not reduced._faninsar_support.isel(dates=1).values.any()
     unitless = screen.copy()
     unitless.attrs = {}
     for wrong in (screen.assign_attrs(units="m"), unitless):

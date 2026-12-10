@@ -57,15 +57,13 @@ def test_timeseries_shared_mask_data_variable_and_selection() -> None:
             "valid_mask": (("y", "x"), [[True, False], [True, True]]),
         }
     )
-    assert np.shares_memory(
-        dataset.cumulative_phase.valid_mask.data, dataset.valid_mask.data
-    )
-    assert np.shares_memory(dataset.other.valid_mask.data, dataset.valid_mask.data)
-    assert dataset.valid_mask.valid_mask is None
-    np.testing.assert_array_equal(dataset.isel(x=1).other.valid_mask, [False, True])
+    assert "valid_mask" not in dataset.variables
+    np.testing.assert_array_equal(dataset.valid_region, [[True, False], [True, True]])
+    np.testing.assert_array_equal(dataset.isel(x=1).other.valid_region, [False, True])
     np.testing.assert_array_equal(
-        dataset[["other"]].other.valid_mask, dataset.valid_mask
+        dataset[["other"]].other.valid_region, dataset.valid_region
     )
+    np.testing.assert_allclose(dataset.other, [[[1, np.nan], [1, 1]]] * 2)
     plot = dataset.cumulative_phase.isel(time=0).plot(
         ref_points=None, interactive=False
     )
@@ -87,10 +85,81 @@ def test_timeseries_subset_preserves_independent_residual_support() -> None:
         }
     )
     selected = dataset[["residual_phase"]]
-    np.testing.assert_array_equal(selected.residual_phase.valid_mask, [[[False, True]]])
-    assert np.shares_memory(
-        selected.residual_phase.valid_mask.data, dataset.residual_valid_mask.data
+    assert "valid_region" not in dataset.coords
+    assert "valid_mask" not in dataset.variables
+    assert "residual_valid_mask" not in dataset.variables
+    np.testing.assert_allclose(selected.residual_phase, [[[np.nan, 1]]])
+    np.testing.assert_allclose(selected.to_xarray().residual_phase, [[[np.nan, 1]]])
+
+
+def test_timeseries_legacy_integer_support_survives_native_conversion() -> None:
+    """Integer values retain exact support through a private native reference."""
+    dataset = TimeSeriesDataset(
+        {
+            "counts": (("y", "x"), [[1, 2]]),
+            "valid_mask": (("y", "x"), [[True, False]]),
+        }
     )
+    assert "valid_mask" not in dataset.variables
+    native = dataset.to_xarray()
+    reference = native.counts.attrs["faninsar:valid_mask"]
+    np.testing.assert_array_equal(native.coords[reference], [[True, False]])
+    np.testing.assert_array_equal(native.counts, [[1, 2]])
+
+
+def test_timeseries_dynamic_region_retains_exact_support() -> None:
+    """Dynamic support becomes a lazy spatial union without losing validity."""
+    support = da.from_array(np.array([[[True, False]], [[False, True]]]), chunks=1)
+    dataset = TimeSeriesDataset(
+        {
+            "phase": (("dates", "y", "x"), np.ones((2, 1, 2))),
+            "labels": (("dates", "y", "x"), np.array([[[1, 2]], [[3, 4]]])),
+        },
+        coords={"valid_region": (("dates", "y", "x"), support)},
+        attrs={"example": "preserved"},
+    )
+    assert dataset.attrs["example"] == "preserved"
+    assert dataset.valid_region.dims == ("y", "x")
+    assert isinstance(dataset.valid_region.data, da.Array)
+    np.testing.assert_array_equal(dataset.valid_region.compute(), [[True, True]])
+    np.testing.assert_allclose(dataset.phase.compute(), [[[1, np.nan]], [[np.nan, 1]]])
+    native = dataset.to_xarray()
+    reference = native.labels.attrs["faninsar:valid_mask"]
+    np.testing.assert_array_equal(native.coords[reference].compute(), support.compute())
+
+
+def test_timeseries_dynamic_region_respects_no_support_reference() -> None:
+    """An explicitly unsupported variable is not masked by a shared region."""
+    dataset = TimeSeriesDataset(
+        {
+            "phase": (("dates", "y", "x"), [[[1.0, 2.0]], [[3.0, 4.0]]]),
+            "independent": (
+                ("dates", "y", "x"),
+                [[[5.0, 6.0]], [[7.0, 8.0]]],
+                {"faninsar:valid_mask": ""},
+            ),
+        },
+        coords={
+            "valid_region": (("dates", "y", "x"), [[[True, False]], [[False, False]]])
+        },
+    )
+    np.testing.assert_allclose(dataset.independent, [[[5, 6]], [[7, 8]]])
+    np.testing.assert_allclose(dataset.to_xarray().independent, [[[5, 6]], [[7, 8]]])
+
+
+def test_timeseries_region_data_variable_precedes_legacy_fallback() -> None:
+    """Boolean region data is canonical even when a legacy mask is present."""
+    dataset = TimeSeriesDataset(
+        {
+            "phase": (("dates", "y", "x"), [[[1.0, 2.0]]]),
+            "valid_region": (("y", "x"), [[True, False]]),
+            "valid_mask": (("dates", "y", "x"), [[[False, True]]]),
+        }
+    )
+    assert "valid_region" in dataset.coords
+    assert "valid_mask" not in dataset.variables
+    np.testing.assert_array_equal(dataset.valid_region, [[True, False]])
+    np.testing.assert_allclose(dataset.phase, [[[1, np.nan]]])
 
 
 @pytest.mark.parametrize("dataset_type", [TimeSeriesDataset, SceneDataset])

@@ -114,7 +114,7 @@ def test_named_multigrid_snapshot_roundtrip(tmp_path):
         trial.sel(looks=(2, 2)).complex.values,
         equal_nan=True,
     )
-    assert fresh.sel(looks=(1, 1)).valid_mask.dtype == bool
+    assert fresh.sel(looks=(1, 1)).valid_region.dtype == bool
 
 
 def test_named_unwrap_shares_one_proven_support_asset(tmp_path: Path) -> None:
@@ -130,10 +130,11 @@ def test_named_unwrap_shares_one_proven_support_asset(tmp_path: Path) -> None:
     assert "__faninsar_support_unwrapped_phase" not in snapshot.dataset
     assert "__faninsar_support_connected_components" in snapshot.dataset
     np.testing.assert_array_equal(
-        saved.unwrapped_phase.valid_mask.values,
-        saved.connected_components.valid_mask.values,
+        saved.unwrapped_phase._faninsar_support.values,
+        saved.connected_components._faninsar_support.values,
     )
-    assert saved.unwrapped_phase.values[0, 0, 0] == 0
+    assert not saved.unwrapped_phase._faninsar_support.values[0, 0, 0]
+    assert np.isnan(saved.unwrapped_phase.values[0, 0, 0])
     assert saved.connected_components.values[0, 0, 0] == 0
 
 
@@ -203,8 +204,8 @@ def test_named_ion_unwrap_shares_one_proven_support_asset(tmp_path: Path) -> Non
     assert aliases["unwrapped_ion"] == "__faninsar_support_connected_components_ion"
     assert "__faninsar_support_unwrapped_ion" not in snapshot.dataset
     np.testing.assert_array_equal(
-        saved.unwrapped_ion.valid_mask.values,
-        saved.connected_components_ion.valid_mask.values,
+        saved.unwrapped_ion._faninsar_support.values,
+        saved.connected_components_ion._faninsar_support.values,
     )
 
 

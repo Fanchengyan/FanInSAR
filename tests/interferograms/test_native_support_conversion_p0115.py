@@ -68,7 +68,7 @@ def test_native_array_explicit_support_overrides_conflicting_coordinate() -> Non
     np.testing.assert_allclose(
         native.compute(), [[0.0, np.nan], [2.0, 3.0]], equal_nan=True
     )
-    assert set(native.coords) == {"valid_mask"}
+    assert "valid_mask" not in native.coords
     np.testing.assert_array_equal(raw.coords["valid_mask"], old)
     assert raw.attrs == {"units": "rad"}
     _assert_native_viewers(
@@ -124,10 +124,31 @@ def test_native_dataset_shared_support_and_variable_override() -> None:
         raw, supports={"a": xr.DataArray(override, dims=("y", "x"))}
     )
     native = managed.to_xarray()
-    assert set(native.data_vars) == set(raw.data_vars)
+    assert set(native.data_vars) == {"a", "b"}
+    assert "valid_region" not in native.coords
     np.testing.assert_array_equal(raw.valid_mask, shared)
     _assert_native_viewers(native, "a", values, override)
     _assert_native_viewers(native, "b", values, shared)
+
+
+def test_native_roundtrip_keeps_values_outside_shared_region() -> None:
+    """An explicit independent support must not fall back to the shared region."""
+    shared = np.array([[False, True], [True, True]])
+    values = np.array([[0.0, 1.0], [2.0, 3.0]])
+    raw = xr.Dataset(
+        {"a": (("y", "x"), values)},
+        coords={"valid_region": (("y", "x"), shared)},
+    )
+    independent = xr.DataArray(np.ones((2, 2), dtype=bool), dims=("y", "x"))
+    managed = SceneDataset.from_dataset(raw, supports={"a": independent})
+    native = managed.to_xarray()
+    assert native.a.attrs["faninsar:valid_mask"] == ""
+    reopened = SceneDataset.from_dataset(native)
+    for view in (reopened, reopened.isel(y=slice(None))):
+        assert view.a._faninsar_support is None
+        np.testing.assert_array_equal(view.a, values)
+        np.testing.assert_array_equal(view.valid_region, shared)
+        assert view.a.values[0, 0] == 0.0
 
 
 def test_native_support_names_reuse_coordinates_and_avoid_collisions() -> None:
@@ -214,7 +235,7 @@ def test_native_source_backed_support_is_lazy(tmp_path: Path) -> None:
     assert isinstance(native.amplitude.data, da.Array)
     assert "valid_region" in native.coords
     selected = source.amplitude
-    assert selected.valid_mask is not None
+    assert selected._faninsar_support is not None
     # Observe both paths after leaving the no-computation assertion.
     np.testing.assert_allclose(
         native.amplitude.compute(), selected.compute(), equal_nan=True
@@ -240,7 +261,10 @@ def test_native_ifg_reuses_lazy_support_for_derived_variables(tmp_path: Path) ->
         assert "__faninsar_valid_mask" not in representation
     variables = ("complex", "wrapped_phase", "amplitude", "coherence")
     assert all(isinstance(native[name].data, da.Array) for name in variables)
-    assert all("faninsar:valid_mask" not in native[name].attrs for name in variables)
+    assert all(
+        native[name].attrs.get("faninsar:valid_mask") in (None, "")
+        for name in variables
+    )
     assert isinstance(native.valid_region.data, da.Array)
     assert not any(name.startswith("__faninsar_valid_mask") for name in native.coords)
     expected = source.valid_region.compute().values
@@ -312,14 +336,25 @@ def test_native_selected_ifg_keeps_distinct_coherence_support(tmp_path: Path) ->
     with Callback(pretask=lambda key, *_: tasks.append(key)):
         native = source.to_xarray()
     assert not tasks
+    for view in (source, source.coherence, native, native.coherence):
+        assert view.coords["valid_region"].dims == ("y", "x")
+        assert not hasattr(view, "valid_mask")
+        averaged = view.mean("pairs")
+        assert averaged.coords["valid_region"].dims == ("y", "x")
+        np.testing.assert_array_equal(averaged.valid_region.compute(), support[:3, :3])
+    np.testing.assert_allclose(
+        source.coherence.mean("pairs").compute(),
+        native.coherence.mean("pairs").compute(),
+        equal_nan=True,
+    )
     variables = ("complex", "wrapped_phase", "amplitude")
     assert not any(name.startswith("__faninsar_valid_mask") for name in native.coords)
     assert set(native.coords) - set(source.coords) == set()
     assert isinstance(native.valid_region.data, da.Array)
-    np.testing.assert_array_equal(native.valid_region.compute(), support[None, :3, :3])
+    np.testing.assert_array_equal(native.valid_region.compute(), support[:3, :3])
     sampled = native.isel(y=[0, 2], x=[1, 2])
     np.testing.assert_array_equal(
-        sampled.valid_region.compute(), support[None, :3, :3][:, [0, 2]][:, :, [1, 2]]
+        sampled.valid_region.compute(), support[:3, :3][[0, 2]][:, [1, 2]]
     )
     assert np.isnan(native.coherence.compute().values[0, 1, 1])
     assert native.coherence.compute().values[0, 1, 2] == 0.0

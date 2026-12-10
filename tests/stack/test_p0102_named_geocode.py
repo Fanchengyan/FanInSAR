@@ -27,18 +27,19 @@ def test_named_radar_geocode_reopens_with_frozen_reference_and_dem(stack):
     actual = named.coherence.geocode(grid=destination)
     np.testing.assert_allclose(actual.compute(), expected.compute(), equal_nan=True)
     np.testing.assert_array_equal(
-        actual.valid_mask.compute(), expected.valid_mask.compute()
+        actual._faninsar_support.compute(), expected._faninsar_support.compute()
     )
-    assert expected.valid_mask.any().compute()
+    assert expected._faninsar_support.any().compute()
     frozen_expected = expected.compute()
     cropped_source = source.isel(y=slice(10, 54), x=slice(10, 110))
     cropped_named = stack.add_interferograms("cropped", cropped_source)
     current_source = (cropped_source.coherence * np.float32(2)).geocode(grid=grid)
     current_named = (cropped_named.coherence * np.float32(2)).geocode(grid=grid)
     np.testing.assert_array_equal(
-        current_named.valid_mask.compute(), current_source.valid_mask.compute()
+        current_named._faninsar_support.compute(),
+        current_source._faninsar_support.compute(),
     )
-    assert current_source.valid_mask.any().compute()
+    assert current_source._faninsar_support.any().compute()
     np.testing.assert_allclose(
         current_named.compute(), current_source.compute(), equal_nan=True
     )
@@ -177,8 +178,8 @@ def test_named_bursts_merge_then_geocode_with_current_support(stack):
         .merge_bursts()
         .geocode(grid=grid)
     )
-    source_mask = current_source.valid_mask.compute()
-    named_mask = current_named.valid_mask.compute()
+    source_mask = current_source._faninsar_support.compute()
+    named_mask = current_named._faninsar_support.compute()
     assert source_mask.any()
     np.testing.assert_array_equal(named_mask, source_mask)
     np.testing.assert_allclose(
@@ -200,7 +201,7 @@ def test_cross_stack_fork_preserves_pinned_geometry_and_plan(stack, tmp_path):
     expected = {}
     for field in ("complex", "wrapped_phase", "coherence"):
         result = getattr(saved, field).where(saved.x < 80).geocode()
-        expected[field] = (result.compute(), result.valid_mask.compute())
+        expected[field] = (result.compute(), result._faninsar_support.compute())
         assert expected[field][1].any()
     pairs = saved._faninsar_source._pinned_pairs
     assert pairs == ["20240101_20240113"]
@@ -222,7 +223,7 @@ def test_cross_stack_fork_preserves_pinned_geometry_and_plan(stack, tmp_path):
     np.testing.assert_array_equal(reopened.available("coherence"), availability)
     for field, (values, support) in expected.items():
         actual = getattr(reopened, field).where(reopened.x < 80).geocode()
-        np.testing.assert_array_equal(actual.valid_mask.compute(), support)
+        np.testing.assert_array_equal(actual._faninsar_support.compute(), support)
         np.testing.assert_allclose(actual.compute(), values, equal_nan=True, atol=1e-6)
 
 
@@ -234,7 +235,7 @@ def test_manual_radar_scene_geocode_reopens_with_written_support(stack):
     _write_ifg(stack)
     source = stack.scenes.default
     values = source.slc.values * np.complex64(2)
-    mask = source.valid_mask.values.copy()
+    mask = source.slc._faninsar_support.values.copy()
     mask[..., :8, :8] = False
     with stack.add_scenes("manual_geo", like=source) as writer:
         _fill(writer, "slc", values)
@@ -243,11 +244,11 @@ def test_manual_radar_scene_geocode_reopens_with_written_support(stack):
     assert isinstance(saved, SceneDataset)
     assert saved.sizes == source.sizes
     assert saved.dates.values.tolist() == source.dates.values.tolist()
-    np.testing.assert_array_equal(saved.slc.valid_mask, mask)
+    np.testing.assert_array_equal(saved.slc._faninsar_support, mask)
     grid = stack._geocode_destination_grid(None)
     expected = (source.slc * np.complex64(2)).where(mask).geocode(grid=grid)
     values_expected = expected.compute()
-    support_expected = expected.valid_mask.compute()
+    support_expected = expected._faninsar_support.compute()
     assert support_expected.any()
     reopened = ProductGroup(stack.scenes._root, "scenes", lambda: None)["manual_geo"]
     stack.config.dem = ConstantDEM(5000)
@@ -255,5 +256,5 @@ def test_manual_radar_scene_geocode_reopens_with_written_support(stack):
     assert isinstance(reopened, SceneDataset)
     assert reopened.sizes == source.sizes
     assert reopened.dates.values.tolist() == source.dates.values.tolist()
-    np.testing.assert_array_equal(actual.valid_mask.compute(), support_expected)
+    np.testing.assert_array_equal(actual._faninsar_support.compute(), support_expected)
     np.testing.assert_allclose(actual.compute(), values_expected, equal_nan=True)

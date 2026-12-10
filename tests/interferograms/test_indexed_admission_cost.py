@@ -319,7 +319,7 @@ def test_ifg_display_and_support_do_not_tokenize_reader(
     monkeypatch.setattr(dask_core, "tokenize", _guard_tokenize)
     assert "InterferogramDataset" in repr(view)
     assert "InterferogramDataset" in view._repr_html_()
-    support = view["complex"].valid_mask.compute()
+    support = view["complex"]._faninsar_support.compute()
     assert support.shape == (len(PAIR_NAMES), *SHAPE)
     assert bool(support.all())
 
@@ -348,4 +348,4 @@ def test_legacy_ifg_stack_admits_signed_labels_without_mask(tmp_path: Path) -> N
     view = stack.interferograms.default
     selected = view.connected_components.sel(pairs=pair)
     np.testing.assert_array_equal(selected.values, labels)
-    assert selected.valid_mask.values.all()
+    assert selected._faninsar_support.values.all()

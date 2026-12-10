@@ -359,11 +359,14 @@ def form_leaf(
             coherence_support = ok & (count >= 2) & np.isfinite(coherence)
             coh = coherence.where(coherence_support)
             row = xr.Dataset(
-                {"complex": cross.where(ok), "coherence": coh, "valid_region": ok}
+                {"complex": cross.where(ok), "coherence": coh, "_support": ok}
             )
             rows.append(row.expand_dims(pairs=[label]))
             coherence_support_rows.append(coherence_support.expand_dims(pairs=[label]))
-        result = xr.concat(rows, dim="pairs").set_coords("valid_region")
+        result = xr.concat(rows, dim="pairs")
+        mask = result["_support"]
+        result = result.drop_vars("_support")
+        result = result.assign_coords(valid_region=mask.any("pairs"))
         coherence_support = xr.concat(coherence_support_rows, dim="pairs")
         result["wrapped_phase"] = xr.apply_ufunc(
             np.angle, result["complex"], dask="allowed"
@@ -419,13 +422,13 @@ def form_leaf(
             result[name].attrs = {**common, "faninsar:role": role_name}
         result["wrapped_phase"].attrs["units"] = "rad"
         result["coherence"].attrs["units"] = "1"
-        mask = result["valid_region"]
         supports = dict.fromkeys(result.data_vars, mask)
         supports["coherence"] = coherence_support
         leaf = InterferogramDataset.from_dataset(result, supports=supports)
-        indexed_mask = leaf["valid_region"]
-        indexed_supports = dict.fromkeys(result.data_vars, indexed_mask)
-        indexed_supports["coherence"] = leaf["coherence"].valid_mask
+        indexed_supports = {
+            name: getattr(leaf[name], "_faninsar_support", None)
+            for name in result.data_vars
+        }
         leaf._faninsar_supports = indexed_supports
         leaves[look] = leaf
     if scalar:
@@ -531,11 +534,12 @@ def unwrap_leaf(dataset: xr.Dataset, *, method: str = "snaphu", **kwargs: Any) -
             "unwrapped_phase": phase,
             "connected_components": components,
         },
-        coords={"valid_region": effective},
+        coords={"valid_region": effective.any("pairs")},
     )
     leaf = InterferogramDataset.from_dataset(
         plain, supports=dict.fromkeys(plain.data_vars, effective)
     )
-    indexed_mask = leaf["valid_region"]
-    leaf._faninsar_supports = dict.fromkeys(plain.data_vars, indexed_mask)
+    leaf._faninsar_supports = {
+        name: getattr(leaf[name], "_faninsar_support", None) for name in plain.data_vars
+    }
     return leaf

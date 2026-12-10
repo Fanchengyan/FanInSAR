@@ -212,7 +212,7 @@ def test_empty_reference_does_not_leave_stale_frame() -> None:
     """A reference with no valid point fails instead of keeping old data."""
     ds = _timeseries()
     model = FrameModel(ds, ref_points=Points([[0.5, 1.5]], crs="EPSG:4326"))
-    ds.coords["valid_mask"].data[:] = False
+    ds.coords["valid_region"].data[:] = False
     with pytest.raises(ValueError, match="no requested reference point"):
         model.set_reference_policy("common")
     assert model.current is None

@@ -36,7 +36,7 @@ def test_pair_selection_orders_complete_rows_and_preserves_identity() -> None:
     for result in (ds.sel(pairs=[C, A, A]), ds.isel(pairs=[2, 0, 0])):
         assert result.pairs.names.tolist() == [C, A, A]
         assert result.v.values.tolist() == [3, 1, 1]
-        assert result.v.valid_mask.values.tolist() == [True, True, True]
+        assert result.v._faninsar_support.values.tolist() == [True, True, True]
         assert result.pairs is result.xindexes["pairs"]
         assert result.coords["pairs"].xindexes["pairs"] is result.pairs
         assert result["pairs"].xindexes["pairs"] is result.pairs
@@ -76,7 +76,7 @@ def test_bound_pair_collection_selection_and_index_protocol() -> None:
         bound.isel([0])
     view = ds.sel(pairs=[C, A])
     assert view.pairs is view.xindexes["pairs"]
-    assert view.v.valid_mask.values.tolist() == [True, True]
+    assert view.v._faninsar_support.values.tolist() == [True, True]
     assert ds.sel(pairs=B).sel(pairs=B).v.item() == 2
 
 
@@ -118,7 +118,7 @@ def test_array_pair_index_identity_and_coordinate_fallback() -> None:
         )
     assert views[0].pairs.sbas_matrix().shape == (3, 3)
     np.testing.assert_equal(views[-1].values, [3, 1, 1])
-    np.testing.assert_equal(views[-1].valid_mask.values, [True, True, True])
+    np.testing.assert_equal(views[-1]._faninsar_support.values, [True, True, True])
     ordinary = xr.DataArray([1, 2], dims="pairs", coords={"pairs": ["x", "y"]})
     typed = InSARDataArray.from_array(ordinary)
     assert isinstance(typed.pairs, xr.DataArray)
@@ -184,7 +184,7 @@ def test_array_alignment_and_concat_keep_index_and_fail_closed_support() -> None
         assert result.pairs is result.xindexes["pairs"]
         assert result.coords["pairs"].xindexes["pairs"] is result.pairs
         np.testing.assert_equal(result.values, values)
-        assert result.valid_mask is None
+        assert getattr(result, "_faninsar_support", None) is None
 
 
 def test_look_collection_is_distinct_from_one_look() -> None:

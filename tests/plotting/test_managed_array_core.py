@@ -88,11 +88,11 @@ def test_roundtrip_plot_and_changed_metadata_invalidate_full_view():
     assert trusted_full_view(adapted) is adapted
 
 
-def test_public_mask_is_managed_and_false_remains_valid():
+def test_shared_region_is_managed_and_false_remains_valid():
     raw = xr.DataArray(np.ones((2, 2)), dims=("y", "x"), name="phase")
     support = xr.DataArray([[True, False], [False, True]], dims=("y", "x"))
-    array = InSARDataArray.from_array(raw, support=support)
-    mask = array.valid_mask
+    array = InSARDataArray.from_array(raw, support=support, valid_region=support)
+    mask = array.valid_region
     assert isinstance(mask, InSARDataArray)
     assert mask.role == "mask"
     assert type(mask.to_xarray()) is xr.DataArray
@@ -123,7 +123,7 @@ def test_renamed_dataset_keeps_effective_support():
     support = xr.DataArray([[True, False], [True, True]], dims=("y", "x"))
     array = InSARDataArray.from_array(raw, support=support)
     renamed = array.to_dataset(name="renamed")
-    np.testing.assert_array_equal(renamed["renamed"].valid_mask, support)
+    np.testing.assert_array_equal(renamed["renamed"]._faninsar_support, support)
     plot = renamed.plot(variable="renamed", interactive=False)
     np.testing.assert_array_equal(plot.model.current.valid_mask, support)
     plot.close()
@@ -143,14 +143,17 @@ def test_timeseries_shared_support_stays_factored_on_publication(tmp_path):
         },
     )
     prepared, aliases = _with_supports(ds)
-    assert not any(name.startswith("__faninsar_support_") for name in prepared.data_vars)
-    assert prepared.valid_mask.dims == ("y", "x")
+    assert not any(
+        name.startswith("__faninsar_support_") for name in prepared.data_vars
+    )
+    assert prepared.valid_region.dims == ("y", "x")
     assert not aliases
     stack = _stack_with_ifg(tmp_path)
     stack.add_timeseries("shared", ds)
     reopened = stack.timeseries["shared"]
     np.testing.assert_allclose(
-        reopened["cumulative_phase"].values, np.where(mask, values, np.nan), equal_nan=True
+        reopened["cumulative_phase"].values,
+        np.where(mask, values, np.nan),
+        equal_nan=True,
     )
-    np.testing.assert_array_equal(reopened["valid_mask"].values, mask)
-    assert reopened["valid_mask"].dims == ("y", "x")
+    np.testing.assert_array_equal(reopened["cumulative_phase"]._faninsar_support, mask)

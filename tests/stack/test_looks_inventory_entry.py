@@ -177,9 +177,8 @@ def test_default_and_snapshot_expose_committed_looks(
 
     assert inventory.sizes["looks"] == 2
     assert inventory.xindexes["looks"].values == (Look(1, 1), Look(2, 2))
-    assert {"complex", "wrapped_phase", "amplitude", "valid_mask"} <= set(
-        inventory.data_vars
-    )
+    assert {"complex", "wrapped_phase", "amplitude"} <= set(inventory.data_vars)
+    assert {"valid_mask", "valid_region"}.isdisjoint(inventory.variables)
     assert {"x", "y"}.isdisjoint(inventory.dims)
     assert {"x", "y"}.isdisjoint(inventory.coords)
     assert not any(name.startswith("available_") for name in inventory.variables)
@@ -189,6 +188,8 @@ def test_default_and_snapshot_expose_committed_looks(
         assert "looks" not in scalar.dims
         assert scalar.xindexes["looks"].values == (Look(*look),)
         assert scalar.complex.shape[-2:] == shape
+        assert scalar.valid_region.dims == ("y", "x")
+        assert scalar.valid_region.shape == shape
         assert inventory.sel(looks=look).complex.shape[-2:] == shape
         xr.testing.assert_equal(inventory.complex.sel(looks=look), scalar.complex)
         xr.testing.assert_equal(inventory.complex.isel(looks=index), scalar.complex)
@@ -209,10 +210,13 @@ def test_default_and_snapshot_expose_committed_looks(
         assert "complex" in view.data_vars
         assert {"x", "y"}.isdisjoint(view.dims)
         assert {"x", "y"}.isdisjoint(view.coords)
+        assert {"valid_mask", "valid_region"}.isdisjoint(view.variables)
         assert not any(name.startswith("available_") for name in view.variables)
         assert view.available("complex").values.tolist() == [[True], [True]]
         assert view.xindexes["looks"].values == (Look(1, 1), Look(2, 2))
         assert view.sel(looks=(2, 2)).complex.shape[-2:] == (6, 8)
+        for look in ((1, 1), (2, 2)):
+            assert view.sel(looks=look).valid_region.dims == ("y", "x")
     tree = stack.children["interferograms"]
     for node in (tree.children["default"], tree.children["saved"]):
         assert "complex" in node.dataset.data_vars

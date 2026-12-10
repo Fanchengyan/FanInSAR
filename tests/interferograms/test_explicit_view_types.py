@@ -166,7 +166,7 @@ def test_geocode_returns_geographic_type(
         output = xr.DataArray(
             view.data, dims=view.dims, coords=view.coords, name=view.name
         ).rio.write_crs("EPSG:4326")
-        return output, view.valid_mask
+        return output, view._faninsar_support
 
     monkeypatch.setattr(_geocode_views, "_build", build)
     result = array.geocode()
@@ -202,7 +202,7 @@ def test_geocode_dataset_retains_family_and_geographic_grid(
         output = output.rio.write_crs("EPSG:4326").rio.write_transform(
             Affine(1, 0, 0, 0, -1, 8)
         )
-        return output, view.valid_mask
+        return output, view._faninsar_support
 
     monkeypatch.setattr(_geocode_views, "_build", build)
     result = dataset.geocode()
@@ -380,7 +380,7 @@ def test_committed_geographic_bursts_preserve_grid_and_export(
     merged_array = ifgs.complex.merge_bursts()
     assert isinstance(merged_array, GeoDataArray)
     assert not hasattr(type(merged_array), "merge_bursts")
-    assert merged_array.valid_mask.dtype == np.dtype(bool)
+    assert merged_array._faninsar_support.dtype == np.dtype(bool)
     np.testing.assert_allclose(merged_array.isel(pairs=0).values[:, :8], 1)
     np.testing.assert_allclose(merged_array.isel(pairs=0).values[:, 8:], 2)
 

@@ -22,7 +22,7 @@ def test_transformed_array_merge_uses_current_values(tmp_path: Path) -> None:
     assert merged.dates.values.tolist() == amplitude.dates.values.tolist()
     np.testing.assert_allclose(merged.values[:, :, :8], 2)
     np.testing.assert_allclose(merged.values[:, :, 8:], 4)
-    assert merged.valid_mask.values.all()
+    assert merged._faninsar_support.values.all()
 
 
 def test_array_selection_and_where_preserve_support(tmp_path: Path) -> None:
@@ -32,10 +32,10 @@ def test_array_selection_and_where_preserve_support(tmp_path: Path) -> None:
     assert "dates" not in selected.coords
     assert selected.sizes["bursts"] == 1
     masked = selected.where(selected.x < 4)
-    assert not masked.valid_mask.isel(x=slice(4, None)).values.any()
+    assert not masked._faninsar_support.isel(x=slice(4, None)).values.any()
     merged = masked.merge_bursts()
-    assert merged.valid_mask.isel(x=slice(0, 4)).values.all()
-    assert not merged.valid_mask.isel(x=slice(4, None)).values.any()
+    assert merged._faninsar_support.isel(x=slice(0, 4)).values.all()
+    assert not merged._faninsar_support.isel(x=slice(4, None)).values.any()
 
 
 def test_binary_expression_intersects_independent_support(tmp_path: Path) -> None:
@@ -44,7 +44,7 @@ def test_binary_expression_intersects_independent_support(tmp_path: Path) -> Non
     left = amplitude.where(amplitude.x < 6)
     right = amplitude.where(amplitude.x >= 2)
     result = (left + right).merge_bursts()
-    mask = result.valid_mask.values
+    mask = result._faninsar_support.values
     assert not mask[:, :2].any()
     assert mask[:, 2:6].all()
     assert not mask[:, 6:].any()
@@ -64,7 +64,7 @@ def test_geographic_dataset_support_follows_selection() -> None:
     view = SceneDataset.from_dataset(data, supports={"amplitude": support})
     selected = view.isel(dates=1, drop=True).amplitude
     np.testing.assert_array_equal(
-        selected.valid_mask.values, support.isel(dates=1).values
+        selected._faninsar_support.values, support.isel(dates=1).values
     )
 
 
@@ -76,7 +76,7 @@ def test_dataset_expression_merges_current_variable_values(tmp_path: Path) -> No
     amplitude = result.amplitude
     np.testing.assert_allclose(amplitude.values[:, :, :8], 3)
     np.testing.assert_allclose(amplitude.values[:, :, 8:10], 6)
-    assert not amplitude.valid_mask.values[:, :, 10:].any()
+    assert not amplitude._faninsar_support.values[:, :, 10:].any()
 
 
 def test_merge_reads_only_selected_layout_chunks(

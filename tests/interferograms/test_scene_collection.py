@@ -155,7 +155,7 @@ def test_public_scene_reads_optional_support(tmp_path: Path, keep_mask: bool) ->
     scene = stack.scenes.default.sel(dates=stack.reference)
     slc = np.asarray(scene["slc"].values)
     assert ("valid_region" in scene.coords) == keep_mask
-    support = np.asarray(scene["slc"].valid_mask.values)
+    support = np.asarray(scene["slc"]._faninsar_support.values)
     assert slc[0, 0] == 0j
     assert support[0, 0]
     assert support[0, 1] == (not keep_mask)

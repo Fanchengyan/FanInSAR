@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dask.array as da
 import numpy as np
 import pytest
 import xarray as xr
@@ -9,6 +10,69 @@ import xarray as xr
 from faninsar import VariableRole
 from faninsar.interferograms import InterferogramDataset, SceneDataset
 from faninsar.timeseries.dataset import TimeSeriesDataset
+
+
+@pytest.mark.parametrize(
+    ("dataset_type", "dimension"),
+    [
+        (InterferogramDataset, "pairs"),
+        (SceneDataset, "dates"),
+        (TimeSeriesDataset, "dates"),
+    ],
+)
+def test_mean_retains_lazy_spatial_valid_region(
+    dataset_type: type, dimension: str
+) -> None:
+    """Observation and spatial means preserve the projected spatial region."""
+    region = da.from_array(np.array([[True, False], [False, True]]), chunks=(1, 2))
+    values = da.from_array(
+        np.array([[[1.0, np.nan], [np.nan, 3.0]], [[3.0, np.nan], [np.nan, 5.0]]]),
+        chunks=(1, 1, 2),
+    )
+    dataset = dataset_type(
+        xr.Dataset(
+            {
+                "coherence": (
+                    (dimension, "y", "x"),
+                    values,
+                    {"faninsar:role": "coherence"},
+                )
+            },
+            coords={"valid_region": (("y", "x"), region)},
+        )
+    )
+    result = dataset.mean(dimension)
+    assert isinstance(result.coords["valid_region"].data, da.Array)
+    assert result.coords["valid_region"].dtype.kind == "b"
+    np.testing.assert_array_equal(
+        result.coords["valid_region"].compute(), region.compute()
+    )
+    np.testing.assert_allclose(result.coherence.compute(), [[2, np.nan], [np.nan, 4]])
+    assert result.coherence.role == VariableRole.COHERENCE
+    native = dataset.to_xarray().mean(dimension)
+    assert type(native) is xr.Dataset
+    np.testing.assert_array_equal(native.valid_region.compute(), region.compute())
+    np.testing.assert_allclose(native.coherence.compute(), [[2, np.nan], [np.nan, 4]])
+    projected = result.mean("y")
+    assert projected.coords["valid_region"].dims == ("x",)
+    np.testing.assert_array_equal(
+        projected.coords["valid_region"].compute(), [True, True]
+    )
+    assert "valid_region" not in projected.mean("x").coords
+
+
+def test_dynamic_region_is_projected_lazily() -> None:
+    """Observation-dependent validity becomes a spatial boolean union."""
+    from faninsar.core.xarray_support import spatial_valid_region
+
+    values = da.from_array(
+        np.array([[[True, False]], [[False, True]]]), chunks=(1, 1, 2)
+    )
+    region = spatial_valid_region(xr.Variable(("pairs", "y", "x"), values))
+    assert region is not None
+    assert region.dims == ("y", "x")
+    assert isinstance(region.data, da.Array)
+    np.testing.assert_array_equal(region.data.compute(), [[True, True]])
 
 
 @pytest.mark.parametrize(
@@ -133,7 +197,7 @@ def test_mean_of_valid_mask_data_variable_is_not_treated_as_support() -> None:
     result = dataset.mean("pairs", keep_attrs=True)
     np.testing.assert_allclose(result.to_xarray().valid_mask, [[0.5, 0.5]])
     assert result.coherence.role == VariableRole.COHERENCE
-    assert result.coherence.valid_mask is None
+    assert "valid_region" not in result.coherence.coords
     assert result.valid_mask.role is None
     model = FrameModel(result, variable="coherence", ref_points=None)
     assert model.current is not None
@@ -141,7 +205,7 @@ def test_mean_of_valid_mask_data_variable_is_not_treated_as_support() -> None:
     assert result.transpose().coherence.role == VariableRole.COHERENCE
     selected = result[["coherence", "valid_mask"]].copy().isel(x=slice(0, 1)).compute()
     assert selected.coherence.role == VariableRole.COHERENCE
-    assert selected.coherence.valid_mask is None
+    assert "valid_region" not in selected.coherence.coords
     view = selected.coherence.plot(interactive=False)
     try:
         assert view.model.current is not None

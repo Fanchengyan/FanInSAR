@@ -7,6 +7,24 @@ from typing import Any
 _DEFAULT_WHERE = object()
 
 
+def retain_valid_region(source: Any, result: Any) -> Any:
+    """Retain explicit validity evidence over surviving spatial dimensions."""
+    from faninsar.core.xarray_support import _same_support, spatial_valid_region
+
+    if "valid_region" not in source.coords:
+        return result
+    if "valid_region" in result.coords and _same_support(
+        source.coords["valid_region"], result.coords["valid_region"]
+    ):
+        return result
+    region = spatial_valid_region(
+        source.coords["valid_region"].variable, keep_dims=result.dims
+    )
+    if region is None:
+        return result
+    return result.assign_coords(valid_region=region)
+
+
 def _is_reduced_mask(dataset: Any, name: str) -> bool:
     """Identify the exact variable produced by a managed mask reduction."""
     return (
@@ -62,6 +80,7 @@ class DatasetReductionMixin:
             dim = tuple(dim)
             dimensions = set(dim)
         result = super().mean(dim=dim, skipna=skipna, keep_attrs=keep_attrs, **kwargs)
+        result = retain_valid_region(self, result)
         _carry_reduced_masks(self, result)
         reduced_masks = result._faninsar_reduced_masks
         for name in ("valid_mask", "residual_valid_mask"):

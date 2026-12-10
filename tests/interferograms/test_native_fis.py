@@ -129,8 +129,9 @@ def test_maskless_ifg_burst_padding_is_not_valid(tmp_path: Path) -> None:
         replace_existing=True,
     )
     selected = stack.interferograms.default.sel(bursts=SECOND_ID).isel(pairs=0)
-    np.testing.assert_array_equal(selected.valid_mask[:, :8].values, False)
-    np.testing.assert_array_equal(selected.valid_mask[:, 8:].values, True)
+    support = selected.complex._faninsar_support
+    np.testing.assert_array_equal(support[:, :8].values, False)
+    np.testing.assert_array_equal(support[:, 8:].values, True)
     np.testing.assert_array_equal(selected.complex[:, 8:].values, 0)
 
 
@@ -208,7 +209,7 @@ def test_empty_burst_observation_stays_missing_after_merge(tmp_path: Path) -> No
     assert missing.attrs["representation"] == "merged"
     assert scalar_burst.pairs.names.tolist() == pair_ids
     assert np.isnan(missing.complex.values).all()
-    assert not missing.valid_mask.values.any()
+    assert not missing.complex._faninsar_support.values.any()
     np.testing.assert_array_equal(scalar_burst.isel(pairs=1).complex[:, :8].values, 1)
 
 

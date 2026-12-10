@@ -22,6 +22,8 @@ class NetCDFInterferogramReader:
     drawn from the phase grid, or a legacy boolean ``valid_mask`` on the same
     ``pairs``, ``y``, ``x`` grid. When both exist, ``valid_region`` is the
     shared support unless a variable explicitly references another coordinate.
+    A legacy mask shared by all variables is exposed as the boolean spatial
+    union ``valid_region``, while per-observation support remains exact.
     The phase variable must declare
     ``units='rad'`` and ``faninsar:role='linear_phase'`` (legacy
     ``'unwrapped_phase'`` is also accepted). Optional
@@ -105,9 +107,7 @@ class NetCDFInterferogramReader:
         if region is not None:
             dataset = dataset.set_coords("valid_region")
             if legacy_mask is not None:
-                logger.info(
-                    "NetCDF valid_region is the shared support; valid_mask is retained"
-                )
+                logger.info("NetCDF valid_region is shared; legacy support is consumed")
         reference = phase.attrs.get("faninsar:valid_mask")
         if reference:
             if not isinstance(reference, str) or reference not in dataset.coords:
@@ -125,10 +125,15 @@ class NetCDFInterferogramReader:
                     ValueError,
                     logger=logger,
                 )
-        else:
+        elif reference is None:
             mask = region if region is not None else legacy_mask
-        mask = mask.broadcast_like(phase).transpose(*phase.dims)
-        supports = {"unwrapped_phase": mask}
+        else:
+            mask = None
+        supports = {}
+        if mask is not None:
+            supports["unwrapped_phase"] = mask.broadcast_like(phase).transpose(
+                *phase.dims
+            )
         for name, attrs in labels.items():
             array = dataset[name]
             support = xr.ones_like(array, dtype=bool)
@@ -171,4 +176,17 @@ class NetCDFInterferogramReader:
                 if key not in {"_FillValue", "missing_value"}
             }
             supports[name] = support
+        if region is None and legacy_mask is not None:
+            common = all(
+                variable.attrs.get("faninsar:valid_mask") in (None, "valid_mask")
+                and set(legacy_mask.dims).issubset(variable.dims)
+                for name, variable in dataset.data_vars.items()
+                if name != "valid_mask"
+            )
+            if common:
+                from faninsar.core.xarray_support import spatial_valid_region
+
+                spatial = spatial_valid_region(legacy_mask.variable)
+                if spatial is not None:
+                    dataset = dataset.assign_coords(valid_region=spatial)
         return InterferogramDataset.from_dataset(dataset, supports=supports)

@@ -53,7 +53,7 @@ def test_current_values_selection_and_integer_dtype(tmp_path: Path) -> None:
     dataset = stack.scenes.default.isel(dates=[2, 0], x=slice(2, 14))
     source = _source_view(dataset)
     raw = dataset.amplitude.astype(np.int16) * np.int16(3)
-    support = dataset.valid_mask
+    support = dataset.amplitude._faninsar_support
     view = _View.from_array(raw, source=source, support=support)
     result = merge_current_array(view)
     assert result.dtype == np.dtype("int16")
@@ -72,7 +72,7 @@ def test_scalar_burst_bool_support_is_not_resurrected(tmp_path: Path) -> None:
     dataset = stack.scenes.default.sel(bursts=[FIRST_ID]).isel(dates=0)
     source = _source_view(dataset)
     raw = dataset.amplitude > 0
-    support = dataset.valid_mask & (dataset.x != 3)
+    support = dataset.amplitude._faninsar_support & (dataset.x != 3)
     result = merge_current_array(_View.from_array(raw, source=source, support=support))
     assert result.dtype == np.dtype(bool)
     assert not result._faninsar_support.sel(x=3).compute().values.any()
@@ -118,7 +118,9 @@ def test_midpoint_and_fallback_follow_current_support(tmp_path: Path) -> None:
     dataset = stack.scenes.default.isel(dates=1, bursts=[1, 0], x=slice(6, 10))
     source = _source_view(dataset)
     values = dataset.amplitude * 10
-    valid = dataset.valid_mask & ~((dataset.bursts == FIRST_ID) & (dataset.x == 7))
+    valid = dataset.amplitude._faninsar_support & ~(
+        (dataset.bursts == FIRST_ID) & (dataset.x == 7)
+    )
     result = merge_current_array(_View.from_array(values, source=source, support=valid))
     np.testing.assert_array_equal(result.compute().values[0], [10, 20, 20, 20])
     assert result._faninsar_support.compute().values.all()
@@ -143,7 +145,9 @@ def test_layout_read_is_deferred_and_bounded(
     monkeypatch.setattr(_merge_views, "_layout_pixels", record)
     result = merge_current_array(
         _View.from_array(
-            dataset.amplitude * 2, source=source, support=dataset.valid_mask
+            dataset.amplitude * 2,
+            source=source,
+            support=dataset.amplitude._faninsar_support,
         )
     )
     assert calls == []
@@ -162,7 +166,9 @@ def test_current_values_do_not_reread_original_payload(
     source = _source_view(dataset)
     current = xr.full_like(dataset.amplitude, 7)
     result = merge_current_array(
-        _View.from_array(current, source=source, support=dataset.valid_mask)
+        _View.from_array(
+            current, source=source, support=dataset.amplitude._faninsar_support
+        )
     )
 
     def reject_read(*args: object, **kwargs: object) -> None:
