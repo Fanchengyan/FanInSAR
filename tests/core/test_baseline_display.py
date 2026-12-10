@@ -126,6 +126,10 @@ def test_primary_data_preview_and_expanded_details() -> None:
     assert "xr-array-data" in data
     assert "checked" not in data.split(">", 1)[0]
     assert "<table" in data
+    table_head = data.split("<thead>", 1)[1].split("</thead>", 1)[0]
+    assert table_head.count("<tr") == 1
+    assert "<th>Date</th>" in table_head
+    assert "<th>Baseline (m)</th>" in table_head
     assert "2020-01-01" in data
     assert "2020-01-10" in data
     assert "<svg" in data

@@ -102,7 +102,8 @@ def baselines_html(baselines: Baselines) -> str:
     assert variable is not None
     label = "Baseline" + (f" ({baselines.units})" if baselines.units else "")
     frame = baselines.series.to_frame(name=label)
-    frame.index.name = "Date"
+    frame.index.name = None
+    frame.columns.name = "Date"
     table = _dataframe_table(frame)
     graph = baseline_svg(baselines)
     details = add_svg_string(table, graph) if graph else table

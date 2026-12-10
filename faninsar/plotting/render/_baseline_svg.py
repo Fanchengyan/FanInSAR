@@ -109,40 +109,42 @@ def baseline_svg(baselines: Baselines) -> str:
 
     def x_pos(index: int) -> float:
         if x_min == x_max:
-            return 245.0
-        return 75 + 330 * ((int(date_numbers[index]) - x_min) / (x_max - x_min))
+            return 227.5
+        return 90 + 275 * ((int(date_numbers[index]) - x_min) / (x_max - x_min))
 
     def y_pos(index: int) -> float:
         if y_min == y_max:
-            return 66.0
-        return 115 - 95 * ((float(values[index]) - y_min) / (y_max - y_min))
+            return 90.0
+        return 160 - 140 * ((float(values[index]) - y_min) / (y_max - y_min))
 
     first = pd.Timestamp(dates[first_index])
     last = pd.Timestamp(dates[last_index])
     parts = [
         '<svg xmlns="http://www.w3.org/2000/svg" role="img" '
-        'viewBox="0 0 420 165" '
-        'style="width:100%;max-width:420px;height:auto;color:inherit">',
+        'viewBox="0 0 380 230" '
+        'style="width:100%;max-width:380px;height:auto;color:inherit">',
         "<title>Baseline values and bound acquisition pairs</title>",
         f"<desc>{_xml(description)}</desc>",
         '<g fill="none" stroke="currentColor" stroke-opacity="0.5">'
-        '<path d="M75 17 V115 H405"/></g>',
+        '<path d="M90 17 V160 H365"/></g>',
         '<g fill="currentColor" font-size="10">'
-        f'<text x="5" y="12">{_xml(label)}</text>',
+        f'<text x="12" y="90" text-anchor="middle" '
+        f'transform="rotate(-90 12 90)">{_xml(label)}</text>',
+        '<text x="227.5" y="218" text-anchor="middle">Dates</text>',
     ]
-    y_label = 69 if y_min == y_max else 24
-    parts.append(f'<text x="70" y="{y_label}" text-anchor="end">{y_max:.4g}</text>')
+    y_label = 93 if y_min == y_max else 24
+    parts.append(f'<text x="84" y="{y_label}" text-anchor="end">{y_max:.4g}</text>')
     if y_min != y_max:
-        parts.append(f'<text x="70" y="118" text-anchor="end">{y_min:.4g}</text>')
+        parts.append(f'<text x="84" y="163" text-anchor="end">{y_min:.4g}</text>')
     if x_min == x_max:
         parts.append(
-            f'<text x="245" y="130" text-anchor="middle">'
+            f'<text x="227.5" y="176" text-anchor="middle">'
             f"{_xml(_date_label(first))}</text>"
         )
     else:
-        parts.append(f'<text x="75" y="130">{_xml(_date_label(first))}</text>')
+        parts.append(f'<text x="90" y="176">{_xml(_date_label(first))}</text>')
         parts.append(
-            f'<text x="405" y="143" text-anchor="end">{_xml(_date_label(last))}</text>'
+            f'<text x="365" y="190" text-anchor="end">{_xml(_date_label(last))}</text>'
         )
     parts.append('</g><g stroke="currentColor" stroke-opacity="0.5" stroke-width="1">')
     parts.extend(
