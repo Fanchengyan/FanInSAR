@@ -69,11 +69,11 @@ def baseline_svg(baselines: Baselines) -> str:
     last_index = int(indices[valid_dates.argmax()])
 
     label = {
-        "perpendicular": "Perpendicular baseline",
-        "temporal": "Temporal baseline",
-        None: "Baseline",
+        "perpendicular": "B⊥",
+        "temporal": "Dates",
+        None: "Value",
     }[baselines.kind]
-    if baselines.units:
+    if baselines.units and baselines.kind != "temporal":
         label += f" ({baselines.units})"
     description = f"{len(indices)} finite acquisitions."
 

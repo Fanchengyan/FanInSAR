@@ -132,7 +132,7 @@ def test_primary_data_preview_and_expanded_details() -> None:
     table_head = data.split("<thead>", 1)[1].split("</thead>", 1)[0]
     assert table_head.count("<tr") == 1
     assert "<th>Date</th>" in table_head
-    assert "<th>Baseline (m)</th>" in table_head
+    assert "<th>Value (m)</th>" in table_head
     assert "2020-01-01" in data
     assert "2020-01-10" in data
     assert "<svg" in data
@@ -298,9 +298,11 @@ def test_graph_uses_finite_values_without_pair_lines() -> None:
 @pytest.mark.parametrize(
     ("kind", "units", "label"),
     [
-        ("perpendicular", "m", "Perpendicular baseline (m)"),
-        ("temporal", "days", "Temporal baseline (days)"),
-        (None, None, "Baseline"),
+        ("perpendicular", "m", "B⊥ (m)"),
+        ("perpendicular", None, "B⊥"),
+        ("temporal", "days", "Dates"),
+        (None, "m", "Value (m)"),
+        (None, None, "Value"),
     ],
 )
 def test_graph_axis_uses_baseline_type(
@@ -318,7 +320,7 @@ def test_graph_axis_uses_baseline_type(
     labels = [
         node.text for node in graph.findall(".//{http://www.w3.org/2000/svg}text")
     ]
-    assert label in labels
+    assert labels[0] == label
 
 
 def test_graph_large_inputs_are_omitted_and_native_xarray_unchanged() -> None:

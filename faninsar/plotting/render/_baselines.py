@@ -100,7 +100,7 @@ def baselines_html(baselines: Baselines) -> str:
     (css,) = _load_static_files()
     variable = model.variable
     assert variable is not None
-    label = "Baseline" + (f" ({baselines.units})" if baselines.units else "")
+    label = "Value" + (f" ({baselines.units})" if baselines.units else "")
     frame = baselines.series.to_frame(name=label)
     frame.index.name = None
     frame.columns.name = "Date"
