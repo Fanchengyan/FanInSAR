@@ -66,7 +66,7 @@ def test_text_and_ipython_html_show_values_and_metadata() -> None:
     assert "<svg" not in plain
     assert "Data variables" not in plain
     assert "Data variables" not in html
-    assert html.index("<svg") < html.index("<div class='xr-array-data'>")
+    assert html.index("<svg") < html.index("Values:")
     assert "dates: 3" in plain
     assert "(pairs)" in plain
     for content in (plain, html):
@@ -98,8 +98,66 @@ def test_empty_unknown_and_runtime_subclass_display() -> None:
     baseline = NamedBaselines([], [])
     for content in (repr(baseline), baseline._repr_html_()):
         assert "NamedBaselines" in content
-        assert "Reference" not in content
         assert "perpendicular" not in content
+    assert "<th scope='row'>Reference</th><td>—</td><td>—</td>" in (
+        baseline._repr_html_()
+    )
+
+
+@pytest.mark.parametrize(
+    ("pairs", "count"),
+    [(None, "None"), (Pairs([]), "0"), (Pairs.from_names(["20200101_20200102"]), "1")],
+)
+def test_summary_header_reports_pair_binding(pairs: Pairs | None, count: str) -> None:
+    """The title distinguishes unbound, empty and populated pair coordinates."""
+    dates = pd.date_range("2020-01-01", periods=2)
+    baseline = Baselines(dates, [1, 2], pairs)
+    for content in (repr(baseline), baseline._repr_html_()):
+        assert f"dates: 2, pairs: {count}" in content
+
+
+def test_summary_and_values_preview() -> None:
+    """Show extrema, reference and bounded head and tail in a collapsed table."""
+    dates = pd.date_range("2020-01-01", periods=10)
+    baseline = Baselines(
+        dates, [0, 4, 3, 2, 1, 6, 7, 8, 9, -5], units="m", reference_date=dates[1]
+    )
+    with xr.set_options(display_max_rows=4):
+        html = baseline._repr_html_()
+    summary = html.split("<div class='baseline-summary'>", 1)[1].split(
+        "<div class='baseline-graph'>", 1
+    )[0]
+    assert "<th scope='row'>Minimum</th><td>-5 m</td><td>2020-01-10</td>" in summary
+    assert "<th scope='row'>Maximum</th><td>9 m</td><td>2020-01-09</td>" in summary
+    assert "<th scope='row'>Reference</th><td>4 m</td><td>2020-01-02</td>" in summary
+    assert html.index("baseline-summary'>") < html.index("baseline-graph'>")
+    graph_position = html.index("<svg")
+    assert (
+        graph_position
+        < html.index("Values:")
+        < html.index("Coordinates:", graph_position)
+    )
+    values = html.split("<table class='baseline-values'>", 1)[1].split("</table>", 1)[0]
+    for date in ("2020-01-01", "2020-01-02", "2020-01-09", "2020-01-10"):
+        assert date in values
+    assert "2020-01-05" not in values
+    assert "…" in values
+    section = html.split("Values:", 1)[0].rsplit("<input", 1)[1]
+    assert "checked" not in section
+    assert "<div class='xr-section-inline-details'>float32</div>" in html
+
+
+@pytest.mark.parametrize("reference_date", [None, "2020-01-02", "2019-12-31"])
+def test_summary_unavailable_reference(reference_date: str | None) -> None:
+    """Unknown, nonfinite and absent reference values are not invented."""
+    baseline = Baselines(
+        pd.date_range("2020-01-01", periods=2),
+        [1, np.nan],
+        reference_date=reference_date,
+    )
+    html = baseline._repr_html_()
+    date = reference_date if reference_date is not None else "—"
+    assert f"<th scope='row'>Reference</th><td>—</td><td>{date}</td>" in html
 
 
 def test_nisar_temporal_baselines_carry_first_acquisition_reference() -> None:
