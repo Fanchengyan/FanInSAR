@@ -36,23 +36,17 @@ def _date_label(date: pd.Timestamp) -> str:
 
 
 def baseline_svg(baselines: Baselines) -> str:
-    """Render a bounded SVG preview of measured values and known pairs.
+    """Render a bounded SVG preview of measured baseline values.
 
     Parameters
     ----------
     baselines : Baselines
-        Eager acquisition values with an optional bound pair graph.
+        Eager acquisition values.
 
     Returns
     -------
     str
         Responsive inline SVG, or an empty string for over 500 dates.
-
-    Notes
-    -----
-    Pairs have day precision and are drawn only when each exact endpoint
-    identifies one measured acquisition. Ambiguous duplicate timestamps and
-    missing values never acquire inferred connections.
 
     """
     dates = baselines.dates
@@ -74,38 +68,8 @@ def baseline_svg(baselines: Baselines) -> str:
     first_index = int(indices[valid_dates.argmin()])
     last_index = int(indices[valid_dates.argmax()])
 
-    edges: list[tuple[int, int]] = []
-    pairs = baselines.pairs
-    if pairs is not None and len(pairs) and dates.tz is None:
-        # Sort the complete date axis before filtering missing values: an invalid
-        # middle acquisition must never cause its neighbours to be connected.
-        ordered = np.flatnonzero(~dates.isna())
-        ordered = ordered[np.argsort(date_numbers[ordered], kind="stable")]
-        unique = ~dates.duplicated(keep=False)
-        left, right = ordered[:-1], ordered[1:]
-        eligible = valid[left] & valid[right] & unique[left] & unique[right]
-        left, right = left[eligible], right[eligible]
-        if len(left):
-            timestamps = dates.to_numpy()
-            days = timestamps.astype("datetime64[D]")
-            exact = (timestamps[left] == days[left]) & (
-                timestamps[right] == days[right]
-            )
-            left, right = left[exact], right[exact]
-            candidates = np.ascontiguousarray(
-                np.column_stack((days[left], days[right]))
-            )
-            pair_values = np.ascontiguousarray(pairs.values)
-            row_type = np.dtype((np.void, candidates.dtype.itemsize * 2))
-            present = np.isin(
-                candidates.view(row_type).ravel(), pair_values.view(row_type).ravel()
-            )
-            edges = list(zip(left[present], right[present], strict=True))
-
     label = "Baseline" + (f" ({baselines.units})" if baselines.units else "")
-    description = (
-        f"{len(indices)} finite acquisitions; {len(edges)} adjacent pair lines."
-    )
+    description = f"{len(indices)} finite acquisitions."
 
     def x_pos(index: int) -> float:
         if x_min == x_max:
@@ -119,18 +83,24 @@ def baseline_svg(baselines: Baselines) -> str:
 
     first = pd.Timestamp(dates[first_index])
     last = pd.Timestamp(dates[last_index])
+    first_label = _date_label(first)
+    last_label = _date_label(last)
+    y_tick_width = max(len(f"{y_min:.4g}"), len(f"{y_max:.4g}")) * 7
+    y_title_x = max(8, 84 - y_tick_width - 10)
+    stagger_dates = x_min != x_max and (len(first_label) + len(last_label)) * 7 > 275
+    dates_title_y = 208 if stagger_dates else 194
     parts = [
         '<svg xmlns="http://www.w3.org/2000/svg" role="img" '
         'viewBox="0 0 380 230" '
         'style="width:100%;max-width:380px;height:auto;color:inherit">',
-        "<title>Baseline values and bound acquisition pairs</title>",
+        "<title>Baseline values</title>",
         f"<desc>{_xml(description)}</desc>",
         '<g fill="none" stroke="currentColor" stroke-opacity="0.5">'
         '<path d="M90 17 V160 H365"/></g>',
-        '<g fill="currentColor" font-size="10">'
-        f'<text x="12" y="90" text-anchor="middle" '
-        f'transform="rotate(-90 12 90)">{_xml(label)}</text>',
-        '<text x="227.5" y="218" text-anchor="middle">Dates</text>',
+        '<g fill="currentColor" font-size="12">'
+        f'<text x="{y_title_x}" y="90" text-anchor="middle" '
+        f'transform="rotate(-90 {y_title_x} 90)">{_xml(label)}</text>',
+        f'<text x="227.5" y="{dates_title_y}" text-anchor="middle">Dates</text>',
     ]
     y_label = 93 if y_min == y_max else 24
     parts.append(f'<text x="84" y="{y_label}" text-anchor="end">{y_max:.4g}</text>')
@@ -138,20 +108,14 @@ def baseline_svg(baselines: Baselines) -> str:
         parts.append(f'<text x="84" y="163" text-anchor="end">{y_min:.4g}</text>')
     if x_min == x_max:
         parts.append(
-            f'<text x="227.5" y="176" text-anchor="middle">'
-            f"{_xml(_date_label(first))}</text>"
+            f'<text x="227.5" y="176" text-anchor="middle">{_xml(first_label)}</text>'
         )
     else:
-        parts.append(f'<text x="90" y="176">{_xml(_date_label(first))}</text>')
+        parts.append(f'<text x="90" y="176">{_xml(first_label)}</text>')
+        last_y = 190 if stagger_dates else 176
         parts.append(
-            f'<text x="365" y="190" text-anchor="end">{_xml(_date_label(last))}</text>'
+            f'<text x="365" y="{last_y}" text-anchor="end">{_xml(last_label)}</text>'
         )
-    parts.append('</g><g stroke="currentColor" stroke-opacity="0.5" stroke-width="1">')
-    parts.extend(
-        f'<line x1="{x_pos(a):.2f}" y1="{y_pos(a):.2f}" '
-        f'x2="{x_pos(b):.2f}" y2="{y_pos(b):.2f}"/>'
-        for a, b in edges
-    )
     parts.append('</g><g fill="currentColor">')
     parts.extend(
         f'<circle cx="{x_pos(index):.2f}" cy="{y_pos(index):.2f}" r="2.4"/>'

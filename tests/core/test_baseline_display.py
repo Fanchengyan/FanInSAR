@@ -266,14 +266,14 @@ def test_bound_pair_html_preview_is_bounded() -> None:
     assert "..." in html
 
 
-def test_graph_uses_finite_values_and_only_bound_pairs() -> None:
-    """Node positions show signed values; missing endpoints have no edge."""
+def test_graph_uses_finite_values_without_pair_lines() -> None:
+    """Node positions show signed finite values independently of pairs."""
     from xml.etree import ElementTree as ET
 
     from faninsar.plotting.render._baseline_svg import baseline_svg
 
     dates = pd.date_range("2020-01-01", periods=4)
-    pairs = Pairs.from_names(["20200101_20200103", "20200102_20200104"])
+    pairs = Pairs.from_names(["20200103_20200104", "20200102_20200104"])
     bound = Baselines(dates, [-2, np.nan, 4, 1], pairs)
     graph = ET.fromstring(baseline_svg(bound))
     ns = {"svg": "http://www.w3.org/2000/svg"}
@@ -287,6 +287,9 @@ def test_graph_uses_finite_values_and_only_bound_pairs() -> None:
     assert y[1] < y[2] < y[0]
     unbound = ET.fromstring(baseline_svg(Baselines(dates, [-2, np.nan, 4, 1])))
     assert not unbound.findall(".//svg:line", ns)
+    assert [node.attrib for node in unbound.findall(".//svg:circle", ns)] == [
+        node.attrib for node in nodes
+    ]
 
 
 def test_graph_large_inputs_are_omitted_and_native_xarray_unchanged() -> None:
@@ -298,21 +301,6 @@ def test_graph_large_inputs_are_omitted_and_native_xarray_unchanged() -> None:
     assert "sampled" not in html.lower()
     native = xr.DataArray([1, 2], dims="dates", name="baseline")
     assert "faninsar-display" not in native._repr_html_()
-
-
-def test_graph_draws_only_consecutive_available_bound_edges() -> None:
-    """Long edges and edges crossing missing measurements are omitted."""
-    from xml.etree import ElementTree as ET
-
-    from faninsar.plotting.render._baseline_svg import baseline_svg
-
-    dates = pd.date_range("2020-01-01", periods=4)
-    pairs = Pairs.from_names(
-        ["20200101_20200102", "20200101_20200103", "20200103_20200104"]
-    )
-    graph = ET.fromstring(baseline_svg(Baselines(dates, [0, 1, np.nan, 3], pairs)))
-    ns = {"svg": "http://www.w3.org/2000/svg"}
-    assert len(graph.findall(".//svg:line", ns)) == 1
 
 
 def test_empty_graph_and_xarray_section_parity() -> None:

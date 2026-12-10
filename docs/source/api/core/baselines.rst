@@ -32,6 +32,6 @@ the acquisition graph. The coordinates and attributes follow below. The
 header reports both the date and pair counts;
 an unbound pair coordinate is ``None``, while a bound empty selection has a
 zero-length ``pairs`` dimension. Kind and units appear as attributes. For at
-most 500 dates, the graph shows finite observations and bound edges between
-consecutive distinct acquisition dates. Larger selections omit the graph.
+most 500 dates, the graph shows finite observations as points. Larger
+selections omit the graph.
 The plain-text display contains the coordinates and values without a graph.
