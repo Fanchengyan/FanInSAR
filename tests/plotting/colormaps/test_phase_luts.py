@@ -18,10 +18,25 @@ TABLE_HASHES = {
     "nacreDeepO": "97f6cfe47b1c45751fce33b90b4c4e8e5d06849697a5cec1b8426fe02b37edda",
 }
 OPAL_HASHES = {
+    "opalO": "43f9dde4c45e0909fc40c2b5218adc8e44ddb18ba5ef11bc5467d7866247925b",
+    "opalLCO": "9ca3d154de98fbb2a979375bfc66465884216b9b11d41aef5b81e8bc29d306ac",
     "opalDO": "fef3c66a6e22729e34c36ed256b91fe6c4b6746d02499d6fe937fbd513436640",
     "opalLCDO": "81d31fb7f74fe9d23682442bda1e1f957f4316939f4b7112dac6b1aed1559a69",
 }
 DATA_DIR = Path(__file__).parents[3] / "faninsar/plotting/colormaps/builtin"
+BASE_FILE_HASHES = {
+    "opalO": "c8c7129af779aaf993acdd62aafa1536b960356f25650d25952cefdafc0aa562",
+    "opalLCO": "18480a2d257bddeff8dcd6740bd56c3e442898a860af8ed8719569dad4d1dea3",
+}
+
+
+@pytest.mark.parametrize("name", BASE_FILE_HASHES)
+def test_opal_base_file_identity(name: str) -> None:
+    """The shipped base table is the exact approved candidate file."""
+    assert (
+        hashlib.sha256((DATA_DIR / name / f"{name}.txt").read_bytes()).hexdigest()
+        == (BASE_FILE_HASHES[name])
+    )
 
 
 @pytest.mark.parametrize("name", TABLE_HASHES)
@@ -99,33 +114,28 @@ def test_phase_lut_public_resolution(name: str) -> None:
 def test_phase_lut_discovery_is_lazy() -> None:
     """Listing names does not read or construct the lookup tables."""
     loader = ColormapLoader(DATA_DIR)
-    assert set(loader.names) == set(TABLE_HASHES) | {"opalDO", "opalLCDO"}
+    assert set(loader.names) == set(TABLE_HASHES) | set(OPAL_HASHES)
     assert not loader._cache
     assert loader.coronaO is loader.coronaO
     assert set(loader._cache) == {"coronaO"}
 
 
 @pytest.mark.parametrize(
-    ("name", "source"),
-    [
-        ("opalO", "coronaO"),
-        ("opalLCO", "nacreO"),
-        ("opalDO", "opalDO"),
-        ("opalLCDO", "opalLCDO"),
-    ],
+    "name",
+    OPAL_HASHES,
 )
-def test_opal_registry_and_samples(name: str, source: str) -> None:
+def test_opal_registry_and_samples(name: str) -> None:
     """Each qualified cyclic map and reverse preserves the source RGB samples."""
-    expected = np.loadtxt(DATA_DIR / source / f"{source}.txt")
+    expected = np.loadtxt(DATA_DIR / name / f"{name}.txt")
     assert expected.shape == (256, 3)
-    if name in OPAL_HASHES:
-        assert (
-            hashlib.sha256(expected.astype("<f8").tobytes()).hexdigest()
-            == OPAL_HASHES[name]
-        )
+    assert (
+        hashlib.sha256(expected.astype("<f8").tobytes()).hexdigest()
+        == OPAL_HASHES[name]
+    )
     assert np.isfinite(expected).all() and ((0 <= expected) & (expected <= 1)).all()
     assert expected[64, 2] > expected[64, 0]
     assert expected[192, 0] > expected[192, 2]
+    assert np.linalg.norm(expected[0] - expected[-1]) < 0.03
     positions = np.linspace(0, 1, 256)
     assert name in cmaps.names and name in dir(cmaps)
     assert f"{name}_r" in cmaps.__all__
@@ -180,6 +190,17 @@ def _srgb_to_lab(colors: np.ndarray) -> np.ndarray:
     return np.column_stack(
         (116 * f[:, 1] - 16, 500 * (f[:, 0] - f[:, 1]), 200 * (f[:, 1] - f[:, 2]))
     )
+
+
+@pytest.mark.parametrize(
+    ("name", "original"), [("opalO", "coronaO"), ("opalLCO", "nacreO")]
+)
+def test_opal_base_lightness_peak_and_distinct_design(name: str, original: str) -> None:
+    """Base designs retain the centered lightness peak and differ from the source."""
+    colors = np.loadtxt(DATA_DIR / name / f"{name}.txt")
+    baseline = np.loadtxt(DATA_DIR / original / f"{original}.txt")
+    assert np.argmax(_srgb_to_lab(colors)[:, 0]) == 127
+    assert not np.array_equal(colors, baseline)
 
 
 @pytest.mark.parametrize(

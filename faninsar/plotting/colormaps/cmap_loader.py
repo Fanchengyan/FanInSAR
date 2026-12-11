@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING
 
 import numpy as np
 from matplotlib.colors import to_rgb
@@ -194,25 +194,6 @@ class ColormapLoader:
         return names
 
 
-class _PhaseColormapLoader(ColormapLoader):
-    """Load phase maps, sharing identical tables across their public names."""
-
-    _aliases: ClassVar[dict[str, str]] = {"opalO": "coronaO", "opalLCO": "nacreO"}
-
-    @property
-    def names(self) -> list[str]:
-        """Return file-backed names and aliases with available source tables."""
-        file_names = super().names
-        aliases = (
-            name for name, source in self._aliases.items() if source in file_names
-        )
-        return sorted([*file_names, *aliases])
-
-    def _load_colormap_data(self, name: str) -> np.ndarray:
-        """Load an alias from the same high-precision source as its original."""
-        return super()._load_colormap_data(self._aliases.get(name, name))
-
-
 class _InMemoryColormapLoader(ColormapLoader):
     """Load built-in colormaps from immutable in-memory RGB samples."""
 
@@ -316,7 +297,7 @@ class Cmaps:
         self._colormap_map: dict[str, ColormapLoader] = {}
         for loader in self._loaders.values():
             self._register_loader(loader)
-        self._register_loader(_PhaseColormapLoader(Path(__file__).parent / "builtin"))
+        self._register_loader(ColormapLoader(Path(__file__).parent / "builtin"))
 
     def _register_loader(self, loader: ColormapLoader) -> None:
         """Register a loader's names in the unified lookup table."""
