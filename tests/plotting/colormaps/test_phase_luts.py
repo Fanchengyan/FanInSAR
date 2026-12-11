@@ -17,6 +17,10 @@ TABLE_HASHES = {
     "nacreO": "0d84b62d51a4b97bea17dbd756f0d3e23659a925afec50daabc42ea322238bda",
     "nacreDeepO": "97f6cfe47b1c45751fce33b90b4c4e8e5d06849697a5cec1b8426fe02b37edda",
 }
+OPAL_HASHES = {
+    "opalDO": "fef3c66a6e22729e34c36ed256b91fe6c4b6746d02499d6fe937fbd513436640",
+    "opalLCDO": "81d31fb7f74fe9d23682442bda1e1f957f4316939f4b7112dac6b1aed1559a69",
+}
 DATA_DIR = Path(__file__).parents[3] / "faninsar/plotting/colormaps/builtin"
 
 
@@ -95,7 +99,105 @@ def test_phase_lut_public_resolution(name: str) -> None:
 def test_phase_lut_discovery_is_lazy() -> None:
     """Listing names does not read or construct the lookup tables."""
     loader = ColormapLoader(DATA_DIR)
-    assert set(loader.names) == set(TABLE_HASHES)
+    assert set(loader.names) == set(TABLE_HASHES) | {"opalDO", "opalLCDO"}
     assert not loader._cache
     assert loader.coronaO is loader.coronaO
     assert set(loader._cache) == {"coronaO"}
+
+
+@pytest.mark.parametrize(
+    ("name", "source"),
+    [
+        ("opalO", "coronaO"),
+        ("opalLCO", "nacreO"),
+        ("opalDO", "opalDO"),
+        ("opalLCDO", "opalLCDO"),
+    ],
+)
+def test_opal_registry_and_samples(name: str, source: str) -> None:
+    """Each qualified cyclic map and reverse preserves the source RGB samples."""
+    expected = np.loadtxt(DATA_DIR / source / f"{source}.txt")
+    assert expected.shape == (256, 3)
+    if name in OPAL_HASHES:
+        assert (
+            hashlib.sha256(expected.astype("<f8").tobytes()).hexdigest()
+            == OPAL_HASHES[name]
+        )
+    assert np.isfinite(expected).all() and ((0 <= expected) & (expected <= 1)).all()
+    assert expected[64, 2] > expected[64, 0]
+    assert expected[192, 0] > expected[192, 2]
+    positions = np.linspace(0, 1, 256)
+    assert name in cmaps.names and name in dir(cmaps)
+    assert f"{name}_r" in cmaps.__all__
+    assert any(
+        entry.name == name for entry in catalog(family="builtin", category="cyclic")
+    )
+    fresh = Cmaps()
+    for loader in (cmaps, fresh):
+        assert getattr(loader, name).name == name
+        assert getattr(loader, f"{name}_r").name == f"{name}_r"
+        np.testing.assert_allclose(
+            getattr(loader, name)(positions)[:, :3], expected, atol=1e-14, rtol=0
+        )
+        np.testing.assert_allclose(
+            getattr(loader, f"{name}_r")(positions)[:, :3],
+            expected[::-1],
+            atol=1e-14,
+            rtol=0,
+        )
+    np.testing.assert_allclose(
+        resolve_palette("builtin", name)(positions)[:, :3], expected, atol=1e-14, rtol=0
+    )
+    np.testing.assert_allclose(
+        resolve_palette("builtin", name, reverse=True)(positions)[:, :3],
+        expected[::-1],
+        atol=1e-14,
+        rtol=0,
+    )
+    np.testing.assert_allclose(
+        resolve_palette("builtin", f"{name}_r")(positions)[:, :3],
+        expected[::-1],
+        atol=1e-14,
+        rtol=0,
+    )
+
+
+def _srgb_to_lab(colors: np.ndarray) -> np.ndarray:
+    """Convert sRGB to CIELAB with the fitting tool's D65 convention."""
+    linear = np.where(
+        colors <= 0.04045, colors / 12.92, ((colors + 0.055) / 1.055) ** 2.4
+    )
+    xyz_to_rgb = np.array(
+        [
+            [3.2406, -1.5372, -0.4986],
+            [-0.9689, 1.8758, 0.0415],
+            [0.0557, -0.2040, 1.0570],
+        ]
+    )
+    xyz = linear @ np.linalg.inv(xyz_to_rgb).T
+    xyz /= [0.95047, 1.0, 1.08883]
+    f = np.where(xyz > (6 / 29) ** 3, np.cbrt(xyz), xyz / (3 * (6 / 29) ** 2) + 4 / 29)
+    return np.column_stack(
+        (116 * f[:, 1] - 16, 500 * (f[:, 0] - f[:, 1]), 200 * (f[:, 1] - f[:, 2]))
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "original"), [("opalDO", "coronaDeepO"), ("opalLCDO", "nacreDeepO")]
+)
+def test_opal_deep_preserves_lightness_and_hue(name: str, original: str) -> None:
+    """Chromatic fitting retains the original deep profile and hue direction."""
+    fitted = _srgb_to_lab(np.loadtxt(DATA_DIR / name / f"{name}.txt"))
+    baseline = _srgb_to_lab(np.loadtxt(DATA_DIR / original / f"{original}.txt"))
+    np.testing.assert_allclose(fitted[:, 0], baseline[:, 0], atol=2e-5, rtol=0)
+    hue_difference = np.angle(
+        (fitted[:, 1] + 1j * fitted[:, 2]) / (baseline[:, 1] + 1j * baseline[:, 2])
+    )
+    assert np.max(np.abs(hue_difference)) < 2e-5
+    fitted_chroma = np.linalg.norm(fitted[:, 1:], axis=1)
+    baseline_chroma = np.linalg.norm(baseline[:, 1:], axis=1)
+    new_steps = np.abs(np.roll(fitted_chroma, -1) - fitted_chroma)
+    old_steps = np.abs(np.roll(baseline_chroma, -1) - baseline_chroma)
+    assert np.std(new_steps) / np.mean(new_steps) < np.std(old_steps) / np.mean(
+        old_steps
+    )

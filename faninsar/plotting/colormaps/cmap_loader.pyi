@@ -288,6 +288,14 @@ class Cmaps:
     nacreO_r: EnhancedLinearSegmentedColormap
     nacreDeepO: EnhancedLinearSegmentedColormap
     nacreDeepO_r: EnhancedLinearSegmentedColormap
+    opalO: EnhancedLinearSegmentedColormap
+    opalO_r: EnhancedLinearSegmentedColormap
+    opalLCO: EnhancedLinearSegmentedColormap
+    opalLCO_r: EnhancedLinearSegmentedColormap
+    opalDO: EnhancedLinearSegmentedColormap
+    opalDO_r: EnhancedLinearSegmentedColormap
+    opalLCDO: EnhancedLinearSegmentedColormap
+    opalLCDO_r: EnhancedLinearSegmentedColormap
     GMT: GMTColormaps
     SCM: SCMColormaps
     cmocean: CmoceanColormaps

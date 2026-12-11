@@ -13,6 +13,13 @@ All four traverse from cyan/blue at -90 degrees to red/orange at +90 degrees.
 The nacre tables use cyclic reflection around index 127 to align that direction
 while retaining their original lightness peak and opposite sample at index 255.
 
+The opal family uses the same phase alignment. opalO and opalLCO reuse the
+coronaO and nacreO tables exactly; LC means low chroma. D denotes a deeper
+lightness profile. opalDO and opalLCDO retain the respective coronaDeepO and
+nacreDeepO lightness and hue profiles while adjusting chroma smoothly to reduce
+variation in adjacent chromatic CIEDE2000 steps. A small Lab-space gamut
+retraction is applied where needed; these tables are not RGB-clipped.
+
 MintPy: https://github.com/insarlab/MintPy
 License: https://github.com/insarlab/MintPy/blob/main/LICENSE
 GPL-3.0-or-later; Copyright 2016 Zhang Yunjun and Heresh Fattahi;
